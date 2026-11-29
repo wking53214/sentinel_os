@@ -34,7 +34,7 @@ That is an order, not an import chain. The orchestrator path is [`observe-percei
 - **This repo's side:** `sentinel_os/governance/ledger_postgres.py` and `sentinel_os/twin_custody.py` import `cns.gate`. This is required: the ledger does not load without it. `sentinel_os/sage_k/graph_extractor.py` imports `cns.graph`, which is not on the custody path.
 - **CNS's side:** CNS's connection list (`contracts/cns-links.json`) carries this repo as **two-way**: `to_cns` is `sentinel_os/twin_custody.py` and `from_cns` is `cns_composition/consumers.py`, which pins the exact names this repo imports. The list names one of the three importing files.
 - **Built, tested, used:** built (the imports exist); tested (`Tests/test_verdict_receipts.py`, `Tests/test_dependency_provenance.py` and the full suite); used on the decision path: `PostgreSQLLedger.append_decision` records the gate identity through `cns.gate`. The older `PostgreSQLLedger.append(action_type, node, ...)` path does not go through `cns.gate` (INSPECTED 2026-11-15), so not every ledger write does.
-- **Checked** 2026-11-10 against CNS `03eca66` (v2.3.0 plus later commits). This repo pins v4.1.0.
+- **Checked** 2026-11-10 against CNS `03eca66` (v2.3.0 plus later commits). This repo pins v4.3.0.
 
 ## Role, authority and trust (summary)
 
@@ -97,7 +97,7 @@ Every governed decision is submitted to [`Conservation_Kernel`](https://github.c
 |---|---|
 | Root package metadata | Kernel `requirements.txt` exists under `sentinel_os/` (the package directory). Repo root does not install as a product. |
 | Required services | Postgres, Redis. Twin and live paths need `cryptography`, keys. |
-| `CNS` pin | `cns @ git+…/CNS.git@v4.1.0` (release tag). Public as of 2026-10-10: a clean install resolves it with no token. The ledger imports `cns.gate` and sage_k imports `cns.graph`. |
+| `CNS` pin | `cns @ git+…/CNS.git@v4.3.0` (release tag). Public as of 2026-10-10: a clean install resolves it with no token. The ledger imports `cns.gate` and sage_k imports `cns.graph`. |
 | DIT pin | `dit @ git+…/DIT.git@V0.1.0` (the tag points at commit `a690dc3`). Pinned to a tag so a squash merge cannot make it unreachable. DIT's own README names a different commit for this repo; trust `sentinel_os/requirements.txt`. |
 | Anthropic | Governor path. `httpx<0.28` pin required for anthropic 0.116.0. |
 | Conservation root attestation | Event-based root attestation applies only when `observed_events` are supplied. Without them, the boundary accepts an explicitly unguarded source root (`allow_unguarded_roots=True` default). Supplied events are caller claims, not independent proof of external reality. |
