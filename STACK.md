@@ -12,4 +12,6 @@ Orchestrator path: Admission → OBSERVE/Keys → Locks → PERCEIVE → Decisio
 
 **Not clone-and-run without services** (Postgres, etc.). See README for commercial status and dependencies.
 
+**Evidence rule (owner, 2026-11-30).** No result counts until the owner has seen the test output or the commit. A report from an AI reviewer with no access to the repository is not evidence.
+
 See [README.md](README.md) for full architecture.
