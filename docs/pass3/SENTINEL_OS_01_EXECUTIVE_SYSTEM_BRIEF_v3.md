@@ -68,6 +68,8 @@ Each is disclosed in this brief rather than discovered later.
 
 `UNKNOWN` Whether the builder intends it as a product, a platform, an internal control, or a research artifact is not stated in any source document.
 
+`FACT` Owner statement, 2026-11-30, added after this brief was written: STACK is intended as a commercial product. The statement does not change any evidence finding in this brief.
+
 ---
 
 ## 2. WHAT PROBLEM DOES IT APPEAR DESIGNED TO ADDRESS?

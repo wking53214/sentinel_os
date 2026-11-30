@@ -101,6 +101,8 @@ Only what the sources establish as existing.
 
 `UNKNOWN` Whether the builder intends a product, a platform, an internal control, a standard, or a research artifact. This is not a minor gap — it determines what the company would be.
 
+`FACT` Owner statement, 2026-11-30, added after this brief was written: STACK is intended as a commercial product. The statement does not change any evidence finding in this brief.
+
 ---
 
 ## 3. PROBLEM SPACE

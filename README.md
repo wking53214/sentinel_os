@@ -104,7 +104,7 @@ Every governed decision is submitted to [`Conservation_Kernel`](https://github.c
 | No Cassette SDK | Cassettes are in-tree modules, not a versioned SDK. |
 | OTLP | Optional if `OTEL_EXPORTER_OTLP_ENDPOINT` set; not a product telemetry plane. |
 | Open TODO markers | None in the code (checked 2026-11-10). |
-| Commercial | Product *candidate* in regulated industries; **least evidenced**. This repo documents no production customer. |
+| Commercial | Intended as a commercial product, as part of STACK (owner statement, 2026-11-30), aimed at regulated industries. **Least evidenced**: this repo documents no production customer. |
 | Vendored copy | GSA-815 vendors this kernel as a submodule at `vendor/sentinel_os`. Edit this repo, not the copy. |
 | Service-level keys | Attestation keys belong to the service, not to a person. A leaked key forges every signature made under it, and nothing identifies which key holder wrote a row. |
 | Human review | A human's concur, override or escalate can be recorded through the API. There is no review screen, and the automated decision path never calls it. |
