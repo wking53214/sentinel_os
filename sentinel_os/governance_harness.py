@@ -259,10 +259,12 @@ class GovernanceHarness:
             quality = governed.quality
             factors = self.regulatory_deck.explain(self.cassette, episode)
             regulatory_findings = governed.findings
+            live_lenses = dict(governed.annotations)
         else:
             quality = judge_episode(self.cassette, episode)
             factors = explain_episode(self.cassette, episode)
             regulatory_findings = ()
+            live_lenses = None
         governance_required = issue_count >= trigger
 
         result: Dict[str, Any] = {
@@ -336,10 +338,15 @@ class GovernanceHarness:
         result["ai_cost"] = decision.get("cost")
 
         if self.ledger is not None:
+            # With a regulatory deck, the row names the live lenses that
+            # screened this decision (see _write_decision). Without one the
+            # call is exactly what it was.
+            extra = {} if live_lenses is None else {"live_lenses": live_lenses}
             if observed_events:
-                self._write_decision(episode, params, issue_count, decision, observed_events=observed_events)
+                self._write_decision(episode, params, issue_count, decision,
+                                     observed_events=observed_events, **extra)
             else:
-                self._write_decision(episode, params, issue_count, decision)
+                self._write_decision(episode, params, issue_count, decision, **extra)
             result["decision_recorded"] = True
         else:
             # Unbound by explicit opt-out (require_cassette_binding=False
@@ -387,13 +394,22 @@ class GovernanceHarness:
         return self.cassette.get_maturation_rule().declaration()
 
     def _write_decision(self, episode: Episode, params, issue_count: int,
-                        decision: Dict[str, Any], observed_events: Optional[Any] = None) -> None:
+                        decision: Dict[str, Any], observed_events: Optional[Any] = None,
+                        live_lenses: Optional[Dict[str, Any]] = None) -> None:
         from governance.ledger_postgres import GovernanceDecisionRecord
         from epistemic.dit_gate import integrity_summary
         output = {"approved": bool(decision.get("safe"))}
         summary = integrity_summary(decision.get("reasoning_integrity"))
         if summary is not None:
             output["reasoning_integrity"] = summary
+        # Which live regulatory lenses screened this decision, by identity,
+        # each with the entry that lens asked to have sealed (or None). It
+        # rides in the hashed output mapping, so no column is added and the
+        # row cannot later be said to have been screened by something else.
+        # Present whenever a deck judged the episode, even when empty: a row
+        # that says "no live lens" is different from a row that says nothing.
+        if live_lenses is not None:
+            output["live_lenses"] = live_lenses
         record = GovernanceDecisionRecord(
             action_type="governance_decision",
             node=self.cassette.get_config().domain,
