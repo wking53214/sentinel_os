@@ -188,6 +188,13 @@ def _at_least(a: Tuple[int, ...], b: Tuple[int, ...]) -> bool:
     return all(x >= y for x, y in zip(a, b))
 
 
+def at_least_as_strong(a: Mapping[str, int], b: Mapping[str, int],
+                       profile: Mapping[str, Any]) -> bool:
+    """True when the case banded a is at least as strong as the case banded
+    b on every declared factor."""
+    return _at_least(_strength(a, profile), _strength(b, profile))
+
+
 def _acknowledged(review: Any, reasons: List[str]) -> bool:
     return (isinstance(review, dict)
             and review.get("reason") in reasons

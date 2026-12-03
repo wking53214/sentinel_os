@@ -1,0 +1,173 @@
+"""Equal Footing Statement: one person's decision, held against the record.
+
+A Binding Precedent lens (regulatory_cassettes/binding_precedent.py) seals,
+in every decision row it screens, how that decision stood against the
+decisions before it. This module turns one such row into a statement a
+person can be handed and anyone holding the rows can recheck:
+
+  - where this case sat on each declared factor (its bands, never the raw
+    values);
+  - whether the decision was consistent with the record, a break from it, or
+    an exception to it, and the listed reason and reviewer when one was given;
+  - how many earlier people with a case no stronger received the favourable
+    outcome, and how many with a case at least as strong received the adverse
+    one, each split by how that decision stood;
+  - a digest of every earlier decision in the pool, so the statement is about
+    one exact record and no other.
+
+The statement is as of the person's own decision row: it is computed from
+that row and the rows before it, so decisions recorded later do not change
+it. It is signed with Ed25519 (twin_custody.sign); the key is the caller's
+and is never read from the environment or defaulted here.
+
+What a statement is not. It does not say the decision was right or lawful.
+It says the declared bar was or was not applied to this person as it was
+applied to the people before them, on the facts as recorded. The rows it is
+checked against must themselves be verified (PostgreSQLLedger.verify_chain,
+or the customer's own copy through twin_custody.verify_rows): this module
+checks the statement against the rows, not the rows against the world.
+
+Nothing here writes to a ledger or runs on the decision path.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from typing import Any, Dict, Iterable, List, Mapping
+
+from regulatory_cassettes import binding_precedent as bp
+from twin_custody import canonical_json, sign, verify_signature
+
+STATEMENT_VERSION = "equal-footing/1"
+SIGNATURE_FIELD = "signature"
+
+
+class StatementError(ValueError):
+    """A statement cannot be made for this decision. The message says why."""
+
+
+def _tally(entries: Iterable[Mapping[str, Any]]) -> Dict[str, int]:
+    """Count decisions by how they stood, with the listed reason when any."""
+    counts: Dict[str, int] = {}
+    for entry in entries:
+        label = entry["status"]
+        if entry.get("reason"):
+            label = f"{label}:{entry['reason']}"
+        counts[label] = counts.get(label, 0) + 1
+    return dict(sorted(counts.items()))
+
+
+def pool_digest(pool: Iterable[Mapping[str, Any]]) -> str:
+    """SHA-256 over every pool entry, in row order. Full digest, never cut."""
+    material = [[p["hash"], p["bands"], p["outcome"], p["binding"],
+                 p.get("status"), p.get("reason")] for p in pool]
+    return hashlib.sha256(canonical_json(material)).hexdigest()
+
+
+def statement_payload(rows: Iterable[Mapping[str, Any]], decision_hash: str,
+                      identity: str, profile: Mapping[str, Any],
+                      lens_content_hash: str, signer_pub_b64: str) -> Dict[str, Any]:
+    """Everything a statement says, before it is signed.
+
+    rows are recorded governance_decision rows, oldest first. Only the row
+    whose current_hash is decision_hash and the rows before it are used.
+    """
+    rows = list(rows)
+    index = next((i for i, row in enumerate(rows)
+                  if row.get("current_hash") == decision_hash), None)
+    if index is None:
+        raise StatementError(f"no decision row with hash {decision_hash!r} in the rows given")
+    own = bp.entry_of_row(rows[index], identity)
+    if own is None:
+        raise StatementError(
+            f"decision {decision_hash!r} was not screened by lens {identity!r}: "
+            f"its row carries no entry for it")
+    if own.get("status") == bp.STATUS_NOT_COMPARABLE:
+        raise StatementError(
+            f"decision {decision_hash!r} was recorded as not comparable "
+            f"({own.get('not_comparable_because')}): there is no footing to state")
+
+    recheck = bp.recheck_rows(rows[:index + 1], identity, profile)
+    if not recheck["ok"]:
+        raise StatementError(
+            "the record does not recheck: "
+            + ", ".join(str(m["hash"]) for m in recheck["mismatches"])
+            + " no longer follow(s) from the rows before")
+
+    pool = bp.precedents_from_rows(rows[:index], identity)
+    bands = own["bands"]
+    no_stronger_favoured = [p for p in pool if p["outcome"] == bp.OUTCOME_FAVOURABLE
+                            and bp.at_least_as_strong(bands, p["bands"], profile)]
+    as_strong_refused = [p for p in pool if p["outcome"] == bp.OUTCOME_ADVERSE
+                         and bp.at_least_as_strong(p["bands"], bands, profile)]
+
+    footing = {key: own[key] for key in ("bands", "outcome", "status", "binding",
+                                         "against", "against_count")}
+    for key in ("reason", "reviewer"):
+        if key in own:
+            footing[key] = own[key]
+    return {
+        "statement_version": STATEMENT_VERSION,
+        "lens_identity": identity,
+        "lens_content_hash": lens_content_hash,
+        "decision_hash": decision_hash,
+        "footing": footing,
+        "why": bp.why_text(own, pool, profile),
+        "earlier_decisions": {
+            "compared": len(pool),
+            "digest": pool_digest(pool),
+            "favourable_for_a_case_no_stronger": _tally(no_stronger_favoured),
+            "adverse_for_a_case_at_least_as_strong": _tally(as_strong_refused),
+        },
+        "record_rechecked": {"ok": True, "decisions_replayed": recheck["checked"]},
+        "signer_pub": signer_pub_b64,
+    }
+
+
+def build_statement(rows: Iterable[Mapping[str, Any]], decision_hash: str,
+                    identity: str, profile: Mapping[str, Any], lens_content_hash: str,
+                    signing_priv_b64: str, signer_pub_b64: str) -> Dict[str, Any]:
+    """The signed statement for one decision. Raises StatementError when one
+    cannot honestly be made (unknown row, unscreened row, nothing to compare,
+    or a record that no longer rechecks)."""
+    statement = statement_payload(rows, decision_hash, identity, profile,
+                                  lens_content_hash, signer_pub_b64)
+    statement[SIGNATURE_FIELD] = sign(statement, signing_priv_b64)
+    return statement
+
+
+def verify_statement(statement: Any, rows: Iterable[Mapping[str, Any]],
+                     profile: Mapping[str, Any], lens_content_hash: str,
+                     signer_pub_b64: str) -> Dict[str, Any]:
+    """Recheck a statement against rows the verifier holds.
+
+    signer_pub_b64 and lens_content_hash are the verifier's own pinned
+    values, never the ones the statement carries. Returns {"ok", "problems"};
+    every problem found is listed, not only the first.
+    """
+    if not isinstance(statement, dict) or not isinstance(statement.get(SIGNATURE_FIELD), str):
+        return {"ok": False, "problems": ["not a signed statement"]}
+    claimed = {key: value for key, value in statement.items() if key != SIGNATURE_FIELD}
+    problems: List[str] = []
+
+    try:
+        signed = verify_signature(claimed, statement[SIGNATURE_FIELD], signer_pub_b64)
+    except Exception as exc:  # an unreadable key or signature verifies nothing
+        signed = False
+        problems.append(f"signature could not be checked ({type(exc).__name__})")
+    if not signed and not problems:
+        problems.append("signature does not verify under the pinned key")
+    if claimed.get("lens_content_hash") != lens_content_hash:
+        problems.append("lens content hash is not the pinned one")
+
+    try:
+        recomputed = statement_payload(
+            rows, claimed.get("decision_hash"), claimed.get("lens_identity"),
+            profile, lens_content_hash, signer_pub_b64)
+    except StatementError as exc:
+        problems.append(f"cannot be recomputed from the rows: {exc}")
+    else:
+        for key in sorted(set(recomputed) | set(claimed)):
+            if recomputed.get(key) != claimed.get(key):
+                problems.append(f"'{key}' is not what the rows and the pinned values give")
+    return {"ok": not problems, "problems": problems}
