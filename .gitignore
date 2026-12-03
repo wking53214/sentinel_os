@@ -9,7 +9,9 @@ sentinel_os.zip
 !.env.example
 secret.yaml.local
 k8s/secret.yaml.local
-sentinel_os/ledger_data/
+# Postgres data of the iceberg-ledger container (bind mount ../ledger_data in
+# sentinel_os/docker-compose.yml; formerly sentinel_os/ledger_data). Any depth.
+ledger_data/
 venv/
 .venv/
 env/
