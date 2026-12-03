@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from .drift_core_v1 import DriftSignal
+from .why_explainer import RuleBasedExplainer, WhyExplainer
 
 class GovernanceViolation(Exception):
     pass
@@ -31,6 +32,9 @@ class HealRecord:
     clamped: bool
     rel_change: float
     head_hash: str
+    # The reason for this adjustment (why_explainer.Explanation.to_dict()),
+    # also written into the hashed ledger entry under "why".
+    why: Optional[Dict[str, Any]] = None
 
 class InMemoryParameterStore:
     def __init__(self, initial: Optional[Dict[Tuple[str, str], float]] = None):
@@ -49,12 +53,14 @@ def heal(signals: List[DriftSignal],
          store,
          band: HealBand,
          ledger,
-         kind: str = "expected_wait") -> List[HealRecord]:
+         kind: str = "expected_wait",
+         explainer: Optional[WhyExplainer] = None) -> List[HealRecord]:
     if kind in GOVERNED:
         raise GovernanceViolation(f"'{kind}' is governance-locked")
     if kind not in HEALABLE:
         raise GovernanceViolation(f"'{kind}' is not on the healable allow-list")
 
+    explainer = explainer or RuleBasedExplainer()
     records: List[HealRecord] = []
     for s in signals:
         if not s.breached:
@@ -63,6 +69,10 @@ def heal(signals: List[DriftSignal],
         proposed = s.current_value
         applied, clamped = band.clamp(proposed)
         store.set(kind, s.node, applied)
+        why = explainer.explain(
+            signal=s, band=band, kind=kind, previous=previous,
+            proposed=proposed, applied=applied, clamped=clamped,
+        ).to_dict()
         head = ledger.flush([{
             "action": "self_heal",
             "kind": kind,
@@ -72,7 +82,8 @@ def heal(signals: List[DriftSignal],
             "applied": round(applied, 4),
             "clamped": clamped,
             "rel_change": round(s.rel_change, 4),
+            "why": why,
         }])
         records.append(HealRecord(kind, s.node, previous, proposed, applied,
-                                  clamped, s.rel_change, head))
+                                  clamped, s.rel_change, head, why))
     return records
