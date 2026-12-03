@@ -19,6 +19,7 @@ import os as _os_for_anchor  # noqa: E402  (aliased below; see _head_anchor_path
 from twin_custody import (CustodyError, HEAD_ANCHOR_ENV, check_head_anchor,
                           read_head_anchor, write_head_anchor)
 from .human_selection_v1 import HUMAN_SELECTIONS
+from .lens_floor import UNSCREENED as LENS_FLOOR_UNSCREENED, lens_floor_violations
 from .authorized_by_attestation import (
     SIGNATURE_FIELD as _AUTHORIZED_BY_SIG_FIELD,
     STATUS_INVALID as _ATT_STATUS_INVALID,
@@ -3086,7 +3087,7 @@ class PostgreSQLLedger:
             rows = cursor.fetchall()
             
             if not rows:
-                return {"ok": True, "entries": 0, "violations": []}
+                return {"ok": True, "entries": 0, "violations": [], "unscreened": []}
             
             violations = []
             prev_hash = "genesis"
@@ -3479,6 +3480,30 @@ class PostgreSQLLedger:
                     where = f"Entry {failing[0]}" if failing[0] is not None else "Chain"
                     violations.append(f"{where}: TRUNCATED ({failing[2]})")
 
+            # UNSCREENED: a decision not screened by a live regulatory lens
+            # that earlier decisions for the same node were screened by,
+            # with no recorded removal between them (governance/lens_floor).
+            # Read from the hashed output each decision row already carries.
+            # Reported under its own key and NOT counted as a violation: the
+            # chain is intact, so "ok" and strict mode are what they were.
+            # Nothing on the chain has yet said the floor is to be enforced
+            # (the way an attestation_policy row does for UNATTESTED).
+            unscreened = []
+            def _decision_output(r):
+                if r[1] != "governance_decision":
+                    return None
+                try:
+                    return self._as_json(r[13])
+                except ValueError:
+                    return None  # unreadable output: already reported above
+
+            for unscreened_id, detail in lens_floor_violations(
+                    {"id": r[0], "record_kind": r[1], "node": r[5],
+                     "cassette_version": r[10], "authorized_by": r[17],
+                     "output": _decision_output(r)}
+                    for r in rows):
+                unscreened.append(f"Entry {unscreened_id}: {LENS_FLOOR_UNSCREENED} ({detail})")
+
             ok = len(violations) == 0
             
             if mode == "strict" and violations:
@@ -3487,7 +3512,8 @@ class PostgreSQLLedger:
             return {
                 "ok": ok,
                 "entries": len(rows),
-                "violations": violations
+                "violations": violations,
+                "unscreened": unscreened,
             }
         finally:
             self.pool.putconn(conn)
