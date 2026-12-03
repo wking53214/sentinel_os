@@ -36,12 +36,21 @@ Note on scope: despite the "cryptographic interlock" naming, this is a
 deterministic SHA-256 hash chain over JSON-serialized state for tamper-
 evidence and ordering, not encryption. It has no confidentiality property
 and manages no encryption keys.
+
+Trust: without a key the chain proves nothing about who built it. Its history
+arrives in the incoming envelope, so a sender can supply a forged but
+consistent chain. Pass `chain_key` (bytes the caller provisions; there is no
+default) to make every link an HMAC-SHA256 that only key holders can produce.
+A keyed adapter refuses the anchor re-entry and fork-merge paths, because
+their expected hashes also arrive in the sender's headers and cannot be
+checked.
 """
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
+import hmac
 import inspect
 import json
 from dataclasses import dataclass, field, replace
@@ -91,6 +100,7 @@ def compute_state_signature(
     iteration: int,
     envelope: Any,
     extra_anchors: Optional[List[str]] = None,
+    key: Optional[bytes] = None,
 ) -> str:
     """
     Deterministic SHA-256 hash over the upstream hash, iteration counter,
@@ -109,6 +119,8 @@ def compute_state_signature(
         f"payload:{serialized_payload}||"
         f"session:{serialized_session}"
     )
+    if key is not None:
+        return hmac.new(key, buffer_source.encode("utf-8"), hashlib.sha256).hexdigest()
     return hashlib.sha256(buffer_source.encode("utf-8")).hexdigest()
 
 
@@ -123,7 +135,11 @@ class GsaUniversalAdapter:
         self,
         underlying_module: Any,
         translation_bridge: Optional[Callable[[Any, Any], Any]] = None,
+        chain_key: Optional[bytes] = None,
     ) -> None:
+        if chain_key is not None and not chain_key:
+            raise ValueError("chain_key must be non-empty bytes, or None for an unkeyed chain")
+        self._chain_key = chain_key
         self.module = underlying_module
         self.bridge = translation_bridge or (lambda m, env: env)
         self.actor_name = type(underlying_module).__name__
@@ -142,6 +158,12 @@ class GsaUniversalAdapter:
         upstream_anchors: List[str] = []
 
         # --- Phase 1: inbound verification & routing ---
+        if self._chain_key is not None and (reentry_target_id or fork_tracking):
+            return replace(
+                context_envelope,
+                status_string="GSA_UNVERIFIABLE: anchor re-entry and fork merge carry their expected hashes "
+                              "in the sender's headers, so a keyed adapter cannot verify them.",
+            )
         if reentry_target_id and reentry_target_id in anchor_registry:
             saved_anchor_hash = anchor_registry[reentry_target_id]
             provided_current_hash = headers.get("gsa_interlock_hash")
@@ -177,9 +199,11 @@ class GsaUniversalAdapter:
                 if len(hash_history) > 1:
                     provided_current_hash = headers.get("gsa_interlock_hash")
                     prior_anchor = hash_history[-2]
-                    expected_current_hash = compute_state_signature(prior_anchor, current_iteration, context_envelope)
+                    expected_current_hash = compute_state_signature(
+                        prior_anchor, current_iteration, context_envelope, key=self._chain_key)
 
-                    if provided_current_hash != expected_current_hash:
+                    if not isinstance(provided_current_hash, str) or not hmac.compare_digest(
+                            provided_current_hash, expected_current_hash):
                         return replace(
                             context_envelope,
                             status_string=f"GSA_CHAIN_BREAK: Signature validation failed at iteration {current_iteration}.",
@@ -209,6 +233,7 @@ class GsaUniversalAdapter:
             next_iteration,
             output_envelope,
             extra_anchors=upstream_anchors if target_merge_keys else None,
+            key=self._chain_key,
         )
         hash_history.append(outbound_hash)
 
