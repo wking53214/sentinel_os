@@ -262,7 +262,8 @@ def not_comparable(why: str, pool_size: int) -> Dict[str, Any]:
 def why_text(entry: Mapping[str, Any], pool: List[Mapping[str, Any]],
              profile: Mapping[str, Any]) -> str:
     """A sentence built only from the bands. No model, no free text."""
-    own = ", ".join(f"{name} band {band}" for name, band in entry["bands"].items())
+    # sorted: a row read back from the ledger does not keep insertion order
+    own = ", ".join(f"{name} band {entry['bands'][name]}" for name in sorted(entry["bands"]))
     if entry["status"] == STATUS_CONSISTENT:
         return f"Consistent with {entry['pool_size']} earlier decision(s): {own}."
     cited = entry["against"][0]
