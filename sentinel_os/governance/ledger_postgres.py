@@ -13,7 +13,10 @@ from canonical_fields import (CONTRACT_CANONICAL_FIELDS,
                               event_v1_to_body,
                               observed_event_canonical,
                               ATTESTATION_POLICY_RECORD_KIND,
-                              attestation_policy_canonical)
+                              attestation_policy_canonical,
+                              UAI2_PROVIDER_EXECUTION_RECORD_KIND,
+                              uai2_provider_execution_canonical,
+                              validate_uai2_provider_record)
 from cns.gate import GateOutcome, GatePosition, subject_digest as cns_subject_digest
 import os as _os_for_anchor  # noqa: E402  (aliased below; see _head_anchor_path)
 from twin_custody import (CustodyError, HEAD_ANCHOR_ENV, check_head_anchor,
@@ -176,6 +179,10 @@ def gate_outcome_of(output: Dict[str, Any]) -> str:
             outcome = GateOutcome.PASS if output[key] is True else GateOutcome.TERMINAL_BREACH
             return outcome.value
     return GateOutcome.TERMINAL_BREACH.value
+
+class Uai2RecordRejected(ValueError):
+    """A UAI-2 provider-execution record was refused before any write."""
+
 
 class PostgreSQLLedger:
     """Production ledger backed by PostgreSQL"""
@@ -2481,6 +2488,66 @@ class PostgreSQLLedger:
         finally:
             self.pool.putconn(conn)
 
+    def record_uai2_provider_execution(self, record: Dict[str, Any]) -> Dict[str, Any]:
+        """Append one UAI-2 provider-execution provenance record.
+
+        The record is validated (schema, its own record_sha256, and stage
+        structure) before anything is written. It is stored verbatim in
+        input_data, and its UAI-2 digest is bound into this row's
+        current_hash. The row documents what a provider execution did; it
+        does not authorize or judge it. Duplicate execution ids are refused.
+        """
+        errors = validate_uai2_provider_record(record)
+        if errors:
+            raise Uai2RecordRejected("; ".join(errors))
+        execution_id = record["execution_id"]
+        reason = f"uai2 execution {execution_id} outcome {record['outcome']}"
+        conn = self.pool.getconn()
+        try:
+            cursor = conn.cursor()
+            cursor.execute("SELECT pg_advisory_xact_lock(hashtext('ledger_entries'))")
+            cursor.execute("""
+                SELECT 1 FROM ledger_entries
+                WHERE record_kind = %s AND input_data->>'execution_id' = %s
+                LIMIT 1
+            """, (UAI2_PROVIDER_EXECUTION_RECORD_KIND, execution_id))
+            if cursor.fetchone():
+                raise Uai2RecordRejected(f"duplicate execution_id {execution_id}")
+            cursor.execute("SELECT current_hash FROM ledger_entries ORDER BY id DESC LIMIT 1")
+            row = cursor.fetchone()
+            previous_hash = row[0] if row else "genesis"
+
+            canonical_entry = uai2_provider_execution_canonical(
+                record, reason, previous_hash)
+            current_hash = hashlib.sha256(
+                json.dumps(canonical_entry, sort_keys=True, default=str).encode()
+            ).hexdigest()
+            cursor.execute("""
+                INSERT INTO ledger_entries
+                (action_type, node, previous_value, applied_value, reason,
+                 previous_hash, current_hash, data, record_kind, input_data)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                RETURNING id
+            """, (UAI2_PROVIDER_EXECUTION_RECORD_KIND, "uai2", 0.0, 0.0, reason,
+                  previous_hash, current_hash,
+                  json.dumps({"record_kind": UAI2_PROVIDER_EXECUTION_RECORD_KIND,
+                              "parameter_changed": False}),
+                  UAI2_PROVIDER_EXECUTION_RECORD_KIND, json.dumps(record)))
+            ledger_id = cursor.fetchone()[0]
+            conn.commit()
+            self._anchor_head(conn)
+            return {"status": "created",
+                    "record_kind": UAI2_PROVIDER_EXECUTION_RECORD_KIND,
+                    "ledger_id": ledger_id,
+                    "execution_id": execution_id,
+                    "uai2_record_sha256": record["final"]["record_sha256"],
+                    "current_hash": current_hash}
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            self.pool.putconn(conn)
+
     # The canonical field lists live in canonical_fields.py, imported by
     # all three recompute sites. Bound here as class attributes so the
     # methods below read naturally, NOT redefined -- a second copy is
@@ -3272,6 +3339,16 @@ class PostgreSQLLedger:
                         # from the shared builder, like observed_event.
                         canonical_entry = attestation_policy_canonical(
                             self._as_json(data) or {}, reason, stored_prev)
+                    elif record_kind == UAI2_PROVIDER_EXECUTION_RECORD_KIND:
+                        # Mirrors record_uai2_provider_execution(). The UAI-2
+                        # record rides in input_data; its own digest and
+                        # structure are checked here as well as the hash.
+                        uai2_body = self._as_json(input_data) or {}
+                        for err in validate_uai2_provider_record(uai2_body):
+                            violations.append(
+                                f"Entry {row_id}: uai2 record invalid: {err}")
+                        canonical_entry = uai2_provider_execution_canonical(
+                            uai2_body, reason, stored_prev)
                     else:
                         # Legacy path (append)
                         canonical_entry = {

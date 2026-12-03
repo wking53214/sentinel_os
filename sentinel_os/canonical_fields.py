@@ -36,7 +36,10 @@ json.dumps(sort_keys=True, default=str); the twin's _ledger_dumps mirrors that
 exactly. canonical_json's compact separators are a DIFFERENT serialization for
 the envelope layer and are deliberately not touched.
 """
-from typing import Any, Dict, Optional
+import hashlib
+import json
+import re
+from typing import Any, Dict, List, Optional
 
 # Node-role vocabulary (2026-07-31, relocated here so the kernel doesn't
 # reach into an IVR-side file for one shared constant): a governance path
@@ -283,3 +286,163 @@ def apply_optional_hashed_fields(canonical: Dict[str, Any],
         if value:
             canonical[field] = value
     return canonical
+
+
+# ---------------------------------------------------------------------------
+# uai2_provider_execution rows: UAI-2 provider-execution provenance.
+#
+# The UAI-2 record rides verbatim in input_data. Its own final.record_sha256
+# is what UAI-2 computes over the record body, and it is hashed here. The
+# Sentinel current_hash therefore binds the exact stored record without
+# replacing UAI-2's digest: both identities exist side by side.
+#
+# This row documents what a provider execution did. It does not authorize the
+# execution, judge its correctness, or grant any access.
+#
+# Like observed_event, the canonical form is fixed (every such row is new),
+# and one builder is shared by the writer, verify_chain, and the twin. The
+# embedded record is also checked structurally and digest-wise on every site
+# by validate_uai2_provider_record, so a tampered body fails the same way
+# everywhere.
+UAI2_PROVIDER_EXECUTION_RECORD_KIND = "uai2_provider_execution"
+UAI2_SUPPORTED_SCHEMAS: tuple = ("uai2.provenance.v1",)
+_UAI2_HEX64 = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _uai2_sha256(value: Any) -> str:
+    return hashlib.sha256(
+        json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def uai2_record_digest(record: Dict[str, Any]) -> Optional[str]:
+    """Recompute UAI-2's record_sha256: the digest of the record body with
+    final.record_sha256 removed. Matches UAI-2's own digest definition."""
+    final = record.get("final")
+    if not isinstance(final, dict):
+        return None
+    body = dict(record)
+    body["final"] = {k: v for k, v in final.items() if k != "record_sha256"}
+    return _uai2_sha256(body)
+
+
+def _stage_object(stages: Dict[str, Any], name: str, errors: List[str]) -> Dict[str, Any]:
+    """A stage (or raw_response) as a dict. Missing becomes {} so the
+    linkage checks report it; a present non-object is reported and treated
+    as {} so no nested access can raise."""
+    value = stages.get(name)
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        errors.append(f"{name} is not an object")
+        return {}
+    return value
+
+
+def validate_uai2_provider_record(record: Any) -> List[str]:
+    """Structural and digest checks for one UAI-2 record. Returns error
+    strings; an empty list means every check passed. Same checks, same
+    order, as the no-prompt checks of UAI-2's uai2_provenance_validate."""
+    if not isinstance(record, dict):
+        return ["UAI-2 record is not an object"]
+    if record.get("schema") not in UAI2_SUPPORTED_SCHEMAS:
+        return [f"unsupported UAI-2 schema {record.get('schema')!r}"]
+    errors: List[str] = []
+    execution_id = record.get("execution_id")
+    if not isinstance(execution_id, str) or not execution_id.startswith("stack-exec-"):
+        errors.append("execution_id is not a STACK execution id")
+    final = record.get("final")
+    stages = record.get("stages")
+    if not isinstance(final, dict) or not isinstance(stages, dict):
+        return errors + ["UAI-2 record is missing final or stages"]
+
+    stored = final.get("record_sha256")
+    if not isinstance(stored, str) or not _UAI2_HEX64.match(stored):
+        errors.append("final.record_sha256 is missing or not a sha256")
+    elif stored != uai2_record_digest(record):
+        errors.append("final.record_sha256 does not match the recomputed digest")
+
+    req = _stage_object(stages, "request", errors)
+    inv = _stage_object(stages, "adapter_invocation", errors)
+    norm = _stage_object(stages, "normalized_response", errors)
+    raw = _stage_object(inv, "raw_response", errors)
+    req_id = req.get("stage_id")
+    inv_id = inv.get("stage_id")
+    norm_id = norm.get("stage_id")
+
+    if req_id != f"{execution_id}:request":
+        errors.append("request stage is not linked to the execution id")
+    if req.get("parent_id") is not None:
+        errors.append("request stage must be a root")
+    if inv.get("execution_id") != execution_id or inv.get("parent_id") != req_id:
+        errors.append("adapter invocation is not linked to the request stage")
+    if norm.get("parent_id") != inv_id or norm_id != f"{execution_id}:normalized-response":
+        errors.append("normalized response is not linked to the invocation")
+    if final.get("parent_id") != execution_id or final.get("child_ids") != [req_id, inv_id, norm_id]:
+        errors.append("final record child links do not match the three stages")
+    if final.get("stage_id") != f"{execution_id}:final":
+        errors.append("final stage id is not linked to the execution id")
+
+    native = inv.get("native_request_id")
+    if native is not None and (native == execution_id or str(native).startswith("stack-")):
+        errors.append("provider-native request id collides with a STACK identifier")
+
+    if raw.get("state") == "captured":
+        if not isinstance(raw.get("sha256"), str) or not _UAI2_HEX64.match(raw["sha256"]):
+            errors.append("captured raw response has no valid sha256")
+    elif raw.get("state") == "unavailable":
+        if raw.get("sha256") is not None:
+            errors.append("unavailable raw response carries a digest")
+    else:
+        errors.append("raw response state is neither captured nor unavailable")
+
+    state = inv.get("evidence_state")
+    if state == "unavailable":
+        if inv.get("outcome") != "unavailable":
+            errors.append("unavailable evidence must have invocation outcome unavailable")
+        if raw.get("state") != "unavailable":
+            errors.append("unavailable evidence claims a captured raw response")
+    elif state == "present":
+        if inv.get("outcome") not in ("success", "failure"):
+            errors.append("present evidence has invalid invocation outcome")
+    else:
+        errors.append("evidence_state is neither present nor unavailable")
+
+    if norm.get("state") == "produced":
+        fields = norm.get("fields")
+        if not isinstance(fields, dict):
+            errors.append("produced normalized response has no fields")
+        elif norm.get("normalized_sha256") != _uai2_sha256(fields):
+            errors.append("normalized_sha256 does not match its fields")
+        if record.get("outcome") != "success":
+            errors.append("produced response with non-success outcome")
+    elif norm.get("state") == "not_produced":
+        if norm.get("normalized_sha256") is not None or norm.get("fields") is not None:
+            errors.append("not_produced normalized response carries data")
+        if record.get("outcome") != "failure" or not record.get("error_category"):
+            errors.append("failure outcome must carry an error category and no response")
+    else:
+        errors.append("normalized response state is invalid")
+    return errors
+
+
+def uai2_provider_execution_canonical(record: Any, reason: Optional[str],
+                                      previous_hash: str) -> Dict[str, Any]:
+    """The canonical dict hashed for one uai2_provider_execution ledger row.
+
+    `record` is the UAI-2 record as stored in input_data. `reason` is the
+    row's own column, hashed so the row's stated summary is part of the
+    receipt. The UAI-2 digest is included, which binds the stored body.
+    """
+    record = record if isinstance(record, dict) else {}
+    final = record.get("final") if isinstance(record.get("final"), dict) else {}
+    return {
+        "record_kind": UAI2_PROVIDER_EXECUTION_RECORD_KIND,
+        "execution_id": record.get("execution_id"),
+        "uai2_schema": record.get("schema"),
+        "uai2_record_sha256": final.get("record_sha256"),
+        "outcome": record.get("outcome"),
+        "error_category": record.get("error_category"),
+        "reason": reason,
+        "previous_hash": previous_hash,
+    }

@@ -59,6 +59,9 @@ from canonical_fields import (
     apply_optional_hashed_fields,
     attestation_policy_canonical as _attestation_policy_canonical,
     observed_event_canonical as _observed_event_canonical,
+    UAI2_PROVIDER_EXECUTION_RECORD_KIND as _UAI2_PROVIDER_EXECUTION_RECORD_KIND,
+    uai2_provider_execution_canonical as _uai2_provider_execution_canonical,
+    validate_uai2_provider_record as _validate_uai2_provider_record,
 )
 # TACK Layer 5 receipts. The witness recomputes the subject binding with the
 # same CNS function the writer used (a digest each side derives its own way
@@ -476,6 +479,13 @@ def canonical_form(row: Dict[str, Any]) -> Dict[str, Any]:
         # verify_chain also call. Recompute site 3 of 3.
         body = row.get("input_data") or {}
         canonical = _observed_event_canonical(body, row["previous_hash"])
+    elif row.get("record_kind") == _UAI2_PROVIDER_EXECUTION_RECORD_KIND:
+        # Mirrors ledger_postgres.record_uai2_provider_execution(). The UAI-2
+        # record rode in input_data; the reason column is hashed. Recompute
+        # site 3 of 3. The embedded record's digest and structure are checked
+        # separately in deep_verify_row, independent of the primary.
+        canonical = _uai2_provider_execution_canonical(
+            row.get("input_data") or {}, row.get("reason"), row["previous_hash"])
     elif row.get("record_kind") == _ATTESTATION_POLICY_RECORD_KIND:
         # Mirrors ledger_postgres.record_attestation_policy(). The marker
         # body rode in data; fixed canonical form from the shared builder.
@@ -755,11 +765,22 @@ def deep_verify_row(row: Dict[str, Any], keys: Any = None) -> Tuple[bool, Option
     witness holds for the seed check; rows without a seed need none."""
     try:
         recomputed = recompute_current_hash(row)
-    except (KeyError, TypeError) as exc:
+    except (KeyError, TypeError, ValueError) as exc:
         return False, f"recompute-failed:{type(exc).__name__}:{exc}"
     if recomputed != row.get("current_hash"):
         return False, (f"{VIOLATION_TAMPERED}: hash-mismatch: recomputed {recomputed[:16]}.. "
                        f"!= stored {str(row.get('current_hash'))[:16]}..")
+    if row.get("record_kind") == _UAI2_PROVIDER_EXECUTION_RECORD_KIND:
+        # A malformed embedded record must be a controlled TAMPERED result,
+        # not an exception that stops verify_rows. Only the validator call is
+        # guarded: programming errors elsewhere still propagate.
+        try:
+            uai2_errors = _validate_uai2_provider_record(row.get("input_data") or {})
+        except (TypeError, ValueError, KeyError, AttributeError) as exc:
+            return False, (f"{VIOLATION_TAMPERED}: uai2 record malformed: "
+                           f"{type(exc).__name__}: {exc}")
+        if uai2_errors:
+            return False, f"{VIOLATION_TAMPERED}: uai2 record invalid: {uai2_errors[0]}"
     ok, detail = verify_subject_binding(row)
     if not ok:
         return ok, detail
