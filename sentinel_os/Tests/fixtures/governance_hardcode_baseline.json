@@ -1,0 +1,15 @@
+{
+ "note": "Governance hardcodes that existed when Tests/test_governance_hardcode_ratchet.py was added (2026-12-02). The list may only shrink: fix one, then delete its row. load_test.py runs drift with DriftPolicy() library defaults; no cassette declares drift thresholds yet.",
+ "occurrences": [
+  {
+   "file": "load_test.py",
+   "line": "baseline = baseline_from_holds(baseline_holds, DriftPolicy())",
+   "rule": "bare DriftPolicy() relying on library defaults"
+  },
+  {
+   "file": "load_test.py",
+   "line": "signals = detect_drift(baseline, current_holds, DriftPolicy())",
+   "rule": "bare DriftPolicy() relying on library defaults"
+  }
+ ]
+}
