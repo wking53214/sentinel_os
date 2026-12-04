@@ -425,15 +425,25 @@ def ship(targets_path: str, extra_env: Optional[Dict[str, str]] = None):
            "POSTGRES_DB": "iceberg"}
     if extra_env:
         env.update(extra_env)
-    return run_as("sentinelsvc", [PY, "twin_shipper.py", "--once", "--targets", targets_path],
-                  env=env, timeout=60)
+    # The shipper itself carries no fault switch. Forced omission runs it
+    # through the wrapper in the test tree; one row at a time is --batch 1.
+    script = ("Tests/twin_fault_shipper.py" if env.get("TWIN_SHIPPER_SKIP_SIDS")
+              else "twin_shipper.py")
+    argv = [PY, script, "--once", "--targets", targets_path]
+    if env.pop("TWIN_SHIPPER_ONEROW", None) == "1":
+        argv += ["--batch", "1"]
+    return run_as("sentinelsvc", argv, env=env, timeout=60)
 
 
 def sync(extra_env: Optional[Dict[str, str]] = None):
     env = {"SENTINEL_REDIS_URL": REDIS_URL}
     if extra_env:
         env.update(extra_env)
-    return run_as("sentinelsvc", [PY, "twin_sync_worker.py", "--once"], env=env, timeout=60)
+    # The sync worker itself carries no fault switch; a torn delivery runs
+    # it through the wrapper in the test tree.
+    script = ("Tests/twin_fault_sync_worker.py" if env.get("TWIN_SYNC_CORRUPT_ONCE")
+              else "twin_sync_worker.py")
+    return run_as("sentinelsvc", [PY, script, "--once"], env=env, timeout=60)
 
 
 def customer_sql(db: str, *statements: str) -> subprocess.CompletedProcess:

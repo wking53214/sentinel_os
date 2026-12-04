@@ -237,18 +237,26 @@ def should_refuse(verdict: Optional[Dict[str, Any]], mode: Optional[str] = None)
 def integrity_summary(verdict: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """The part of a verdict that is safe to seal into the ledger hash.
 
-    Keeps the status, the gate that failed, and the gate names. Deliberately
+    Keeps the status, the gate that failed, the gate names, and the mode
+    the verdict was judged under when one is named. Deliberately
     drops `failures`: those strings come from the DIT library, and nothing
     here has confirmed they never quote the rejected prose. Returns None when
     there is no verdict, so records without one stay unchanged.
     """
     if not verdict:
         return None
-    return {
+    summary = {
         "status": verdict.get("status"),
         "terminal_gate": verdict.get("terminal_gate"),
         "gates": list(verdict.get("gates") or []),
     }
+    # The mode the verdict was judged under, when the decider named one
+    # (governance_decider). Sealed so that a later, weaker mode shows on
+    # the chain (governance/strictness_floor). A verdict that names none,
+    # or names something that is not a mode, seals what it always did.
+    if verdict.get("mode") in _VALID_MODES:
+        summary["mode"] = verdict["mode"]
+    return summary
 
 
 def refusal_reason(verdict: Dict[str, Any]) -> str:

@@ -60,6 +60,14 @@ def main() -> int:
     # Reported, not a chain violation: the exit code is unchanged.
     for u in result.get("unscreened", []):
         print(f"  ? {u}")
+    # Decisions written with no observed events on a node whose earlier
+    # decisions carried them. Reported the same way.
+    for u in result.get("unevidenced", []):
+        print(f"  ? {u}")
+    # Decisions sealed under a weaker epistemic mode than their node had
+    # been held to, with no named release between. Reported the same way.
+    for u in result.get("downgraded", []):
+        print(f"  ? {u}")
 
     if not result["ok"]:
         print("\nA violation means the stored chain does not match a fresh "

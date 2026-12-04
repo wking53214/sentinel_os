@@ -84,6 +84,7 @@ from __future__ import annotations
 import base64
 import binascii
 import bisect
+import math
 import json
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
@@ -100,6 +101,7 @@ from regulatory_cassette_interface import (
 from twin_custody import sign, verify_signature
 
 CHECK_NAME = "binding_precedent"
+DECISION_KIND = "governance_decision"
 OUTPUT_KEY = "live_lenses"
 
 DIRECTION_HIGHER = "higher"
@@ -115,6 +117,12 @@ STATUS_EXCEPTION_UNEXPLAINED = "exception_unexplained"
 STATUS_EXCEPTION_ACKNOWLEDGED = "exception_acknowledged"
 STATUS_NOT_COMPARABLE = "not_comparable"
 
+# why a decision was not compared (not_comparable_because)
+CAUSE_OUTCOME = "outcome_unrecognised"
+CAUSE_MISSING_FACTOR = "missing_factor:"
+CAUSE_POOL_LIMIT = "pool_limit_reached"
+CAUSE_NOT_ONE_THE_RULE_GIVES = "not a cause the rule gives for this record"
+
 # Optional profile key: what a not-comparable decision's finding does.
 ON_NOT_COMPARABLE_KEY = "on_not_comparable"
 
@@ -127,6 +135,9 @@ REJECTED_REASON = "reason_not_listed"
 REJECTED_REVIEWER = "reviewer_not_declared"
 REJECTED_UNSIGNED = "signature_missing"
 REJECTED_SIGNATURE = "signature_invalid"
+REJECTED_REVOKED = "reviewer_revoked"
+
+REVOCATION_KIND = "reviewer_revocation"       # canonical_fields.REVIEWER_REVOCATION_RECORD_KIND
 
 BASELINE_PREFIX = "baseline:"
 BASELINE_UNMET = "baseline:unmet"
@@ -153,6 +164,15 @@ def _is_public_key(value: Any) -> bool:
         return False
 
 
+def _is_number(value: Any) -> bool:
+    """A finite int or float. NaN and the infinities compare with nothing
+    the way a band cut needs, so they are not values a case can be banded
+    on or a factor list can be cut at."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    return not isinstance(value, float) or math.isfinite(value)
+
+
 def profile_violations(profile: Any) -> List[str]:
     """Every reason this profile cannot be used. Empty means usable."""
     if not isinstance(profile, dict):
@@ -175,10 +195,10 @@ def profile_violations(profile: Any) -> List[str]:
                              f"'{DIRECTION_HIGHER}' or '{DIRECTION_LOWER}'")
             cuts = spec.get("bands")
             if (not isinstance(cuts, list) or not cuts
-                    or any(isinstance(c, bool) or not isinstance(c, (int, float)) for c in cuts)
+                    or any(not _is_number(c) for c in cuts)
                     or any(a >= b for a, b in zip(cuts, cuts[1:]))):
                 found.append(f"factor '{name}' bands must be a non-empty, strictly "
-                             f"increasing list of numbers")
+                             f"increasing list of finite numbers")
 
     for key in ("favourable_values", "adverse_values", "break_reasons",
                 "exception_reasons", "bar_moving_reasons"):
@@ -272,8 +292,8 @@ def bands_for(fields: Mapping[str, Any], profile: Mapping[str, Any]
     bands: Dict[str, int] = {}
     for name in sorted(profile["factors"]):
         value = fields.get(name)
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            return None, f"missing_factor:{name}"
+        if not _is_number(value):
+            return None, f"{CAUSE_MISSING_FACTOR}{name}"
         bands[name] = bisect.bisect_right(profile["factors"][name]["bands"], value)
     return bands, None
 
@@ -327,15 +347,19 @@ def sign_review(identity: str, subject_id: str, bands: Mapping[str, int], outcom
 
 def _acknowledgment(review: Any, reasons: List[str], profile: Mapping[str, Any],
                     identity: Optional[str], subject_id: Optional[str],
-                    bands: Mapping[str, int], outcome: str
+                    bands: Mapping[str, int], outcome: str,
+                    revoked: Iterable[str] = ()
                     ) -> Tuple[bool, Optional[str], Optional[str]]:
     """(acknowledged, signature that proved it, why a declared-roster review
     was refused). With no roster declared, a listed reason and a name are
-    all there is to check, as before."""
+    all there is to check, as before, except that a name a recorded
+    revocation names acknowledges nothing from that row forward."""
     named = (isinstance(review, dict) and isinstance(review.get("reviewer"), str)
              and bool(review["reviewer"].strip()))
     roster = profile.get(REVIEWERS_KEY) or {}
     if not roster:
+        if named and review["reviewer"].strip() in revoked:
+            return False, None, REJECTED_REVOKED
         return bool(named and review.get("reason") in reasons), None, None
     if not isinstance(review, dict):
         return False, None, None
@@ -344,6 +368,10 @@ def _acknowledgment(review: Any, reasons: List[str], profile: Mapping[str, Any],
     reviewer = review["reviewer"].strip() if named else None
     if reviewer not in roster:
         return False, None, REJECTED_REVIEWER
+    if reviewer in revoked:
+        # still on the sealed roster, so earlier sign-offs replay; a recorded
+        # revocation says this key stops counting from that row forward
+        return False, None, REJECTED_REVOKED
     signature = review.get("signature")
     if not isinstance(signature, str) or not signature:
         return False, None, REJECTED_UNSIGNED
@@ -359,14 +387,16 @@ def _acknowledgment(review: Any, reasons: List[str], profile: Mapping[str, Any],
 
 def evaluate(bands: Mapping[str, int], outcome: str, review: Any,
              pool: List[Mapping[str, Any]], profile: Mapping[str, Any], *,
-             identity: Optional[str] = None, subject_id: Optional[str] = None
-             ) -> Dict[str, Any]:
+             identity: Optional[str] = None, subject_id: Optional[str] = None,
+             revoked: Iterable[str] = ()) -> Dict[str, Any]:
     """One decision against the pool. Returns its entry (JSON-safe).
 
     pool is every earlier entry under the same lens identity, oldest first,
     each a mapping with "hash", "bands", "outcome" and "binding". identity
     and subject_id are what a reviewer's signature is checked against when
-    the profile declares reviewers; they are not used otherwise.
+    the profile declares reviewers; they are not used otherwise. revoked
+    names the declared reviewers whose key no longer counts for this
+    decision (revocation_of_row).
     """
     mine = _strength(bands, profile)
     favourable = [p for p in pool if p["binding"] and p["outcome"] == OUTCOME_FAVOURABLE]
@@ -402,7 +432,7 @@ def evaluate(bands: Mapping[str, int], outcome: str, review: Any,
         return entry
 
     acknowledged, signature, refused = _acknowledgment(
-        review, reasons, profile, identity, subject_id, bands, outcome)
+        review, reasons, profile, identity, subject_id, bands, outcome, revoked)
     if acknowledged:
         entry.update(
             status=f"{kind}_acknowledged",
@@ -456,8 +486,19 @@ def why_text(entry: Mapping[str, Any], pool: List[Mapping[str, Any]],
 # ---------------------------------------------------------------------------
 
 def entry_of_row(row: Mapping[str, Any], identity: str) -> Optional[Mapping[str, Any]]:
-    """This lens's entry on one governance_decision row, or None."""
-    output = row.get("output", row.get("decision_output"))
+    """This lens's entry on one governance_decision row, or None.
+
+    decision_output is the stored column, the one a row's hash is recomputed
+    over, so it wins whenever a row carries it. "output" is the same column
+    under the name the ledger's own decision read path gives it; a row that
+    carries both (an export with a key added to it) is read from the hashed
+    one. Only a governance_decision row is read: on any other kind of row
+    that column is not part of what the hash covers, so an entry found
+    there was sealed by no one. A row that names no kind is one from the
+    ledger's decision read path, which returns decisions only."""
+    if row.get("record_kind", DECISION_KIND) != DECISION_KIND:
+        return None
+    output = row.get("decision_output", row.get("output"))
     if not isinstance(output, dict):
         return None
     lenses = output.get(OUTPUT_KEY)
@@ -572,7 +613,8 @@ class PrecedentIndex:
             self.last_hash = rows[-1].get("current_hash")
 
     def assess(self, bands: Mapping[str, int], outcome: str, review: Any,
-               subject_id: Optional[str] = None) -> Dict[str, Any]:
+               subject_id: Optional[str] = None,
+               revoked: Iterable[str] = ()) -> Dict[str, Any]:
         mine = _strength(bands, self.profile)
         follows = (any(_at_least(mine, held) for held in self._favourable)
                    or any(_at_least(mine, point) for point in self._baseline))
@@ -583,11 +625,32 @@ class PrecedentIndex:
                 _at_least(held, mine) for held in self._adverse))
         if departs:
             return evaluate(bands, outcome, review, self.entries, self.profile,
-                            identity=self.identity, subject_id=subject_id)
+                            identity=self.identity, subject_id=subject_id,
+                            revoked=revoked)
         return {"bands": {name: int(bands[name]) for name in sorted(bands)},
                 "outcome": outcome, "pool_size": len(self.entries),
                 "against": [], "against_count": 0,
                 "status": STATUS_CONSISTENT, "binding": True}
+
+
+def revocation_of_row(row: Mapping[str, Any], identity: str) -> Optional[str]:
+    """The reviewer a reviewer_revocation row revokes for this lens
+    identity, or None. A revocation that names no one who made it revokes
+    nothing, like every other accountable row on the chain."""
+    if row.get("record_kind") != REVOCATION_KIND:
+        return None
+    who, data = row.get("authorized_by"), row.get("data")
+    if not isinstance(who, str) or not who.strip() or not isinstance(data, dict):
+        return None
+    reviewer = data.get("reviewer")
+    if data.get("lens_identity") != identity or not isinstance(reviewer, str) or not reviewer:
+        return None
+    return reviewer
+
+
+def ledger_revocations_source(ledger, identity: str) -> Callable[[], List[str]]:
+    """Who is revoked for this lens identity on a ledger's chain right now."""
+    return lambda: ledger.revoked_reviewers(identity)
 
 
 def ledger_rows_source(ledger) -> Callable[[int], List[Mapping[str, Any]]]:
@@ -600,6 +663,77 @@ def ledger_rows_source(ledger) -> Callable[[int], List[Mapping[str, Any]]]:
     return read
 
 
+def _row_subject(row: Mapping[str, Any], recorded: Any) -> Any:
+    """Whose decision this row is: the episode its own hashed input names.
+
+    A reviewer signs for one person's case. The entry repeats that person as
+    "subject", but the entry is written by the party being checked, so the
+    row's own input_data.episode_id is what a signature is held to. A row
+    that carries its input and names no episode there is about no one a
+    signature could be for (None). Only a row that carries no input column
+    at all (not a row the ledger returns or exports) falls back to what its
+    entry says.
+    """
+    if "input_data" not in row:
+        return recorded
+    input_data = row["input_data"]
+    return input_data.get("episode_id") if isinstance(input_data, dict) else None
+
+
+def _not_comparable_given(recorded: Mapping[str, Any], pool_size: int, at_limit: bool,
+                          profile: Mapping[str, Any]) -> Dict[str, Any]:
+    """What the rule gives for an entry recorded as not comparable, as far
+    as the rows can say.
+
+    Whether a factor was missing, or the outcome unrecognised, is a fact
+    about the case and is not in the row: those two causes are taken as
+    recorded (and counted by comparability()). What the rows do settle is
+    checked: the pool size, that a not-comparable entry never binds, that
+    the cause is one the rule can give for this factor list, and that the
+    pool limit is only given as the cause when the pool had reached it.
+    """
+    cause = recorded.get("not_comparable_because")
+    possible = (cause == CAUSE_OUTCOME
+                or (cause == CAUSE_POOL_LIMIT and at_limit)
+                or (isinstance(cause, str) and cause.startswith(CAUSE_MISSING_FACTOR)
+                    and cause[len(CAUSE_MISSING_FACTOR):] in profile["factors"]))
+    return {"binding": False, "pool_size": pool_size,
+            "not_comparable_because": cause if possible else CAUSE_NOT_ONE_THE_RULE_GIVES}
+
+
+ENTRY_NOT_ONE_THE_RULE_WRITES = "not a value the rule writes for this factor list"
+
+
+def _names_lens_without_an_entry(row: Mapping[str, Any], identity: str) -> bool:
+    """True when a decision row lists this lens among those that screened
+    it but carries nothing a Binding Precedent lens writes in its place.
+    The lens always seals an entry, so a bare name is not its work."""
+    if row.get("record_kind", DECISION_KIND) != DECISION_KIND:
+        return False
+    output = row.get("decision_output", row.get("output"))
+    lenses = output.get(OUTPUT_KEY) if isinstance(output, dict) else None
+    return isinstance(lenses, dict) and identity in lenses
+
+
+def _unreadable_entry(recorded: Mapping[str, Any], profile: Mapping[str, Any]
+                      ) -> Optional[str]:
+    """The key that makes a comparable entry unreadable, or None.
+
+    The rule writes one whole-number band for each declared factor, between
+    0 and the number of cuts, and one of the two outcomes. Anything else was
+    not written by the rule and cannot be replayed.
+    """
+    bands, factors = recorded.get("bands"), profile["factors"]
+    if (not isinstance(bands, dict) or sorted(bands) != sorted(factors)
+            or any(isinstance(band, bool) or not isinstance(band, int)
+                   or not 0 <= band <= len(factors[name]["bands"])
+                   for name, band in bands.items())):
+        return "bands"
+    if recorded.get("outcome") not in (OUTCOME_FAVOURABLE, OUTCOME_ADVERSE):
+        return "outcome"
+    return None
+
+
 def recheck_rows(rows: Iterable[Mapping[str, Any]], identity: str,
                  profile: Mapping[str, Any]) -> Dict[str, Any]:
     """Replay the rule over recorded rows, oldest first, and report every
@@ -609,29 +743,79 @@ def recheck_rows(rows: Iterable[Mapping[str, Any]], identity: str,
     the row's hash sealed) and recomputes everything that follows from them
     and from the rows before. A precedent that was removed or altered shows
     up here as a later row whose status, binding or cited precedents no
-    longer match.
+    longer match. A reviewer's signature is checked against the person the
+    row itself is about, so a signature given for one person's case does
+    not acknowledge another's. An entry recorded as not comparable is held
+    to what the rows can settle about it (_not_comparable_given), and a
+    verdict recorded after the pool reached its limit is reported, because
+    the rule gives none there. An entry the rule could not have written
+    (a band missing or out of range, an outcome that is neither) is
+    reported and is not taken as precedent.
 
     Raises ValueError when identity does not name the profile's
-    counterparty: replaying one counterparty's rule over another's pool
-    would answer a question nobody asked.
+    counterparty, or names none (an unscoped identity, which no lens has
+    since counterparties were scoped): replaying one counterparty's rule
+    over another's pool would answer a question nobody asked.
     """
-    if counterparty_of(identity) != profile.get(COUNTERPARTY_KEY):
+    named = counterparty_of(identity)
+    if named is None or named != profile.get(COUNTERPARTY_KEY):
         raise ValueError(f"identity {identity!r} does not name the profile's "
                          f"{COUNTERPARTY_KEY} {profile.get(COUNTERPARTY_KEY)!r}")
     pool: List[Dict[str, Any]] = []
     mismatches: List[Dict[str, Any]] = []
+    revoked: set = set()
     checked = 0
     for row in rows:
+        gone = revocation_of_row(row, identity)
+        if gone is not None:
+            revoked.add(gone)       # from this row forward; nothing before it moves
+            continue
         recorded = entry_of_row(row, identity)
-        if recorded is None or recorded.get("status") == STATUS_NOT_COMPARABLE:
+        if recorded is None:
+            if _names_lens_without_an_entry(row, identity):
+                # the row says this lens screened it and seals no entry: the
+                # lens floor would count it as screened and nothing compared it
+                mismatches.append({"hash": row.get("current_hash"), "fields": ["entry"],
+                                   "recorded": {"entry": None},
+                                   "recomputed": {"entry": ENTRY_NOT_ONE_THE_RULE_WRITES}})
+            continue
+        at_limit = len(pool) >= profile["pool_limit"]
+        if recorded.get("status") == STATUS_NOT_COMPARABLE:
+            given = _not_comparable_given(recorded, len(pool), at_limit, profile)
+            differing = sorted(key for key in given if recorded.get(key) != given[key])
+            if differing:
+                mismatches.append({"hash": row.get("current_hash"), "fields": differing,
+                                   "recorded": {k: recorded.get(k) for k in differing},
+                                   "recomputed": {k: given[k] for k in differing}})
             continue
         checked += 1
+        if at_limit:
+            # the rule stops comparing at the limit; it never gives a verdict there
+            mismatches.append({"hash": row.get("current_hash"), "fields": ["status"],
+                               "recorded": {"status": recorded.get("status")},
+                               "recomputed": {"status": STATUS_NOT_COMPARABLE}})
+            continue
+        unreadable = _unreadable_entry(recorded, profile)
+        if unreadable is not None:
+            # not an entry the rule could have written: reported, never a precedent
+            mismatches.append({"hash": row.get("current_hash"), "fields": [unreadable],
+                               "recorded": {unreadable: recorded.get(unreadable)},
+                               "recomputed": {unreadable: ENTRY_NOT_ONE_THE_RULE_WRITES}})
+            continue
         review = {"reason": recorded.get("reason"), "reviewer": recorded.get("reviewer"),
                   "signature": recorded.get("review_signature")}
+        subject = _row_subject(row, recorded.get("subject"))
+        if subject is None or (recorded.get("subject") is not None
+                               and recorded["subject"] != str(subject)):
+            # the row names no one, or by the entry's own word the review
+            # was for someone else: it acknowledges nothing here, whatever
+            # its signature verifies under
+            review["signature"] = None
         expected = evaluate(recorded["bands"], recorded["outcome"], review, pool, profile,
-                            identity=identity, subject_id=recorded.get("subject"))
+                            identity=identity, subject_id=subject,
+                            revoked=frozenset(revoked))
         differing = sorted(key for key in ("status", "binding", "against", "against_count",
-                                           "pool_size")
+                                           "pool_size", "subject")
                            if recorded.get(key) != expected.get(key))
         if differing:
             mismatches.append({"hash": row.get("current_hash"), "fields": differing,
@@ -655,6 +839,10 @@ class BindingPrecedentLens(RegulatoryCassette):
     sealed before the first decision is checked against it, and a changed
     list under the same version is refused there.
 
+    revocation_source(), when given, returns the declared reviewers whose
+    key no longer counts (ledger_revocations_source wraps a ledger's own
+    read of its reviewer_revocation rows); without it nobody is revoked.
+
     precedent_source(limit) returns the newest `limit` recorded
     governance_decision rows, oldest first (ledger_rows_source wraps a
     ledger's own read path). The lens reads it through a PrecedentIndex.
@@ -664,11 +852,13 @@ class BindingPrecedentLens(RegulatoryCassette):
 
     def __init__(self, name: str, version: str, profile: Dict[str, Any],
                  precedent_source: Callable[[int], Iterable[Mapping[str, Any]]],
-                 regulation: str, authority: str):
+                 regulation: str, authority: str,
+                 revocation_source: Optional[Callable[[], Iterable[str]]] = None):
         self._name = name
         self._version = version
         self._profile = profile
         self._source = precedent_source
+        self._revocations = revocation_source
         self._regulation = regulation
         self._authority = authority
         self._index: Optional[PrecedentIndex] = None
@@ -686,6 +876,12 @@ class BindingPrecedentLens(RegulatoryCassette):
         return f"{self.IDENTITY_DOMAIN}:{name}:{self._version}"
 
     def get_config(self) -> RegulatoryCassetteConfig:
+        for part, value in (("name", self._name), ("version", self._version)):
+            if ":" in str(value):
+                # ':' separates the identity's parts; one inside a part makes
+                # an identity counterparty_of() and the replay cannot read
+                raise ValueError(f"lens {part} {value!r} contains ':', which separates "
+                                 f"the parts of the lens identity")
         return RegulatoryCassetteConfig(
             name=scoped_name(self._name, self._profile),
             version=self._version,
@@ -713,15 +909,16 @@ class BindingPrecedentLens(RegulatoryCassette):
         pool_size = len(index.entries)
         outcome = outcome_of(material.outcome, profile)
         if outcome is None:
-            return not_comparable("outcome_unrecognised", pool_size), index
+            return not_comparable(CAUSE_OUTCOME, pool_size), index
         bands, why_not = bands_for(material.input_fields, profile)
         if bands is None:
             return not_comparable(why_not, pool_size), index
         if pool_size >= profile["pool_limit"]:
             # Never drop old precedent to make room: stop comparing, loudly.
-            return not_comparable("pool_limit_reached", pool_size), index
+            return not_comparable(CAUSE_POOL_LIMIT, pool_size), index
         review = material.input_fields.get(profile["review_field"])
-        return index.assess(bands, outcome, review, material.subject_id), index
+        revoked = frozenset(self._revocations()) if self._revocations is not None else frozenset()
+        return index.assess(bands, outcome, review, material.subject_id, revoked), index
 
     @staticmethod
     def _key(material: DecisionMaterial) -> str:

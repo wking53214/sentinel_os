@@ -150,8 +150,16 @@ def check(rows: List[Dict[str, Any]], spec: Dict[str, Any],
             stated = {"ok": False, "problems": [
                 "a statement needs --signer-pub and a valid lens to be checked against"]}
         else:
-            stated = ef.verify_statement(statement, rows, profile,
-                                         sealed["content_hash"], signer_pub)
+            try:
+                stated = ef.verify_statement(statement, rows, profile,
+                                             sealed["content_hash"], signer_pub,
+                                             lens_identity=identity)
+            except Exception as exc:
+                # rows this broken have already failed above; a statement
+                # that cannot even be checked against them does not verify,
+                # and the reader is owed a verdict, not a traceback
+                stated = {"ok": False, "problems": [
+                    f"could not be checked against these rows ({type(exc).__name__})"]}
         if not stated["ok"]:
             reasons.append(f"statement: {stated['problems'][0]}")
 
@@ -177,6 +185,10 @@ def report(result: Dict[str, Any]) -> List[str]:
         lines.append(f"comparability .. {compared['screened']} screened, "
                      f"{compared['compared']} compared, "
                      f"{compared['not_comparable']} not comparable")
+        # a cause is the writer's word for why a decision was not held to the
+        # record; the rows cannot confirm it, so each one is shown
+        lines.extend(f"  ? {count} not compared: {cause}"
+                     for cause, count in compared["by_cause"].items())
     lines.append(f"lens floor ..... {len(floor['enforced'])} unscreened under enforcement, "
                  f"{len(floor['reported'])} reported")
     lines.extend(f"  ! entry {row_id}: {detail}" for row_id, detail, _ in floor["enforced"])

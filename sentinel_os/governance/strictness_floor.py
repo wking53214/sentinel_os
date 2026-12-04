@@ -1,0 +1,104 @@
+"""Strictness floor: the epistemic gate's mode only weakens with a recorded act.
+
+The governor's reasoning is judged by the epistemic gate (epistemic/
+dit_gate.py) under one of three modes: "record" (never refuses),
+"terminal" (refuses on a terminal gate) and "strict" (refuses on any
+gate). The mode comes from the process environment, so a restart with a
+weaker setting used to leave no trace: the rows written before and after
+looked the same.
+
+The decider now names the mode a verdict was judged under, and it is
+sealed with the verdict's summary in the decision's hashed output
+(output.reasoning_integrity.mode). That makes one more thing checkable
+from the rows alone:
+
+    once a decision for a node has been sealed under a mode, every later
+    decision for that node is sealed under a mode at least as strict,
+    unless a floor_policy row for the "strictness" floor at level
+    "report", naming who recorded it, sits on the chain between them.
+
+A row that breaks this is DOWNGRADED. An approval that names no mode at
+all, on a node whose decisions have named one, is the weakest case and is
+reported the same way. A refusal that names no mode (output.approved is
+False: the governor failed and the decision failed closed, so no prose was
+judged) says nothing about the mode: it is neither reported nor allowed to
+lower what the node is held to. Rows written before modes were sealed name
+none and raise no floor, so an older chain reports nothing.
+
+The named "report" row is both the release and the explanation: it clears
+what the node is held to, and the decisions after it set the level again.
+To weaken the mode on purpose while the floor is enforced, record the
+release, restart, and record "enforced" again; both acts are then on the
+chain with a name.
+
+A report, not a gate, until a floor_policy row at level "enforced" says
+otherwise (governance/floor_policy.py), exactly like the lens and evidence
+floors. Nothing here stops a row from being written.
+
+Pure function: no database, no clock.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
+
+from .floor_policy import LEVEL_ENFORCED, STRICTNESS_FLOOR, policy_of_row
+
+DOWNGRADED = "DOWNGRADED"
+
+DECISION_KIND = "governance_decision"
+SUMMARY_KEY = "reasoning_integrity"
+MODE_KEY = "mode"
+
+#: weakest first; the names are epistemic.dit_gate's
+MODE_ORDER: Tuple[str, ...] = ("record", "terminal", "strict")
+
+
+def mode_of_output(output: Any) -> Optional[str]:
+    """The mode a decision's output says its reasoning was judged under,
+    or None when it names none (or names something that is not a mode)."""
+    summary = output.get(SUMMARY_KEY) if isinstance(output, dict) else None
+    mode = summary.get(MODE_KEY) if isinstance(summary, dict) else None
+    return mode if isinstance(mode, str) and mode in MODE_ORDER else None
+
+
+def strictness_floor_findings(rows: Iterable[Mapping[str, Any]]
+                              ) -> List[Tuple[Any, str, Optional[Any]]]:
+    """Every decision sealed under a weaker mode than its node is held to.
+
+    rows, oldest first, each with "id", "record_kind", "node",
+    "authorized_by", "output" (the decision's output mapping) and, for a
+    floor_policy row, "data". Returns (row id, detail, enforced since) in
+    row order, as the other floors do.
+    """
+    held: Dict[Any, Tuple[str, Any]] = {}      # node -> (mode, row id that raised it)
+    found: List[Tuple[Any, str, Optional[Any]]] = []
+    enforced_since: Optional[Any] = None
+    for row in rows:
+        policy = policy_of_row(row)
+        if policy is not None:
+            if policy[0] == STRICTNESS_FLOOR:
+                if policy[1] != LEVEL_ENFORCED:
+                    enforced_since = None
+                    held.clear()            # the named release explains what follows
+                elif enforced_since is None:
+                    enforced_since = row.get("id")
+            continue
+        if row.get("record_kind") != DECISION_KIND:
+            continue
+        output = row.get("output")
+        node, mode = row.get("node"), mode_of_output(output)
+        if mode is None and isinstance(output, dict) and output.get("approved") is False:
+            continue        # failed closed with nothing judged: no word on the mode
+        floor = held.get(node)
+        if floor is not None and (mode is None
+                                  or MODE_ORDER.index(mode) < MODE_ORDER.index(floor[0])):
+            said = f"under mode {mode!r}" if mode is not None else "naming no mode"
+            found.append((row.get("id"), (
+                f"decision for node {node!r} was sealed {said}; this node's "
+                f"decisions have been held to mode {floor[0]!r} since entry {floor[1]} "
+                f"and no release has been recorded since"), enforced_since))
+        elif mode is not None and (floor is None
+                                   or MODE_ORDER.index(mode) > MODE_ORDER.index(floor[0])):
+            held[node] = (mode, row.get("id"))
+    return found

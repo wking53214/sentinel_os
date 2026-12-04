@@ -61,7 +61,7 @@ import anthropic
 
 from governor_injection_defense import build_governance_call
 from ai_cost_tracking import cost_of_call
-from epistemic.dit_gate import gate_reasoning, refusal_reason, should_refuse
+from epistemic.dit_gate import current_mode, gate_reasoning, refusal_reason, should_refuse
 
 
 def _cost_or_none(model_identity: Optional[str], usage) -> Optional[Dict]:
@@ -217,6 +217,9 @@ class GovernanceDecider:
         # fact. Judge it. gate_reasoning never raises -- an unavailable
         # verdict is not an adverse one.
         integrity = gate_reasoning(decision.get("reasoning"))
+        # Name the mode this verdict is judged under, so it is sealed with
+        # the verdict and a later, weaker mode shows on the chain.
+        integrity["mode"] = current_mode(self.epistemic_mode)
         if should_refuse(integrity, self.epistemic_mode):
             # Not a parse failure: the response parsed. What failed is
             # the claim the prose makes on being evidence. The rejected

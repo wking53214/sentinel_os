@@ -14,6 +14,7 @@ from canonical_fields import (CONTRACT_CANONICAL_FIELDS,
                               observed_event_canonical,
                               ATTESTATION_POLICY_RECORD_KIND,
                               FLOOR_POLICY_RECORD_KIND,
+                              REVIEWER_REVOCATION_RECORD_KIND,
                               attestation_policy_canonical)
 from cns.gate import GateOutcome, GatePosition, subject_digest as cns_subject_digest
 import os as _os_for_anchor  # noqa: E402  (aliased below; see _head_anchor_path)
@@ -23,6 +24,8 @@ from .human_selection_v1 import HUMAN_SELECTIONS
 from .floor_policy import (KNOWN_FLOORS, LEVEL_REPORT, LEVELS as FLOOR_LEVELS,
                            enforced_since as floor_enforced_since)
 from .lens_floor import UNSCREENED as LENS_FLOOR_UNSCREENED, lens_floor_findings
+from .evidence_floor import UNEVIDENCED as EVIDENCE_FLOOR_UNEVIDENCED, evidence_floor_findings
+from .strictness_floor import DOWNGRADED as STRICTNESS_FLOOR_DOWNGRADED, strictness_floor_findings
 from .authorized_by_attestation import (
     SIGNATURE_FIELD as _AUTHORIZED_BY_SIG_FIELD,
     STATUS_INVALID as _ATT_STATUS_INVALID,
@@ -940,19 +943,7 @@ class PostgreSQLLedger:
         if not isinstance(set_by, str) or not set_by.strip():
             raise ValueError("record_floor_policy requires set_by: a floor "
                              "moved by no one is the act this row exists to rule out")
-        conn = self.pool.getconn()
-        try:
-            cursor = conn.cursor()
-            cursor.execute("""
-                SELECT id, record_kind, authorized_by, data FROM ledger_entries
-                WHERE record_kind = %s ORDER BY id ASC
-            """, (FLOOR_POLICY_RECORD_KIND,))
-            markers = [{"id": r[0], "record_kind": r[1], "authorized_by": r[2],
-                        "data": self._as_json(r[3])} for r in cursor.fetchall()]
-            conn.rollback()
-        finally:
-            self.pool.putconn(conn)
-        since = floor_enforced_since(markers, floor)
+        since = self.floor_enforced_since(floor)
         if (since is None) == (level == LEVEL_REPORT):
             return {"status": "unchanged", "floor": floor, "level": level,
                     "enforced_since": since}
@@ -965,6 +956,88 @@ class PostgreSQLLedger:
             finding=None, node="ledger",
             reason=f"{floor} floor is at level {level} from this row",
             cassette_hash=None, authorized_by=set_by)
+
+    def record_reviewer_revocation(self, lens_identity: str, reviewer: str,
+                                   revoked_by: str,
+                                   revoked_at: Optional[str] = None) -> Dict[str, Any]:
+        """Record that `reviewer`'s key stops counting for one Binding
+        Precedent lens identity from this row forward.
+
+        The sealed roster is not edited (that would be a different lens):
+        acknowledgments the reviewer signed before this row replay as they
+        were, and the casebook is kept. `revoked_by` names who decided and
+        is the row's authorized_by. A person's act: nothing in this ledger
+        calls it. Writes nothing when the chain already revokes that
+        reviewer for that identity. There is no un-revoke; a reviewer who
+        should count again is declared in a new lens version.
+        """
+        for name, value in (("lens_identity", lens_identity), ("reviewer", reviewer),
+                            ("revoked_by", revoked_by)):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"record_reviewer_revocation requires {name}")
+        for name, value in (("lens_identity", lens_identity), ("reviewer", reviewer)):
+            if value != value.strip():
+                # matched exactly against the roster and the lens identity:
+                # a stray space would record a revocation of no one
+                raise ValueError(f"record_reviewer_revocation: {name} {value!r} has "
+                                 f"leading or trailing spaces")
+        if reviewer in self.revoked_reviewers(lens_identity):
+            return {"status": "unchanged", "lens_identity": lens_identity,
+                    "reviewer": reviewer}
+        if revoked_at is None:
+            from datetime import datetime, timezone  # lazy: keeps the cold path clean
+            revoked_at = datetime.now(timezone.utc).isoformat()
+        return self._append_contract_row(
+            record_kind=REVIEWER_REVOCATION_RECORD_KIND, cassette_version=lens_identity,
+            canonical_extra={"lens_identity": lens_identity, "reviewer": reviewer,
+                             "revoked_at": revoked_at},
+            finding=None, node="ledger",
+            reason=f"reviewer {reviewer} is revoked for {lens_identity} from this row",
+            cassette_hash=None, authorized_by=revoked_by)
+
+    def revoked_reviewers(self, lens_identity: str) -> List[str]:
+        """The reviewers this chain revokes for `lens_identity`, in row
+        order. Read-only. Only a row that names who revoked counts."""
+        conn = self.pool.getconn()
+        try:
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT authorized_by, data FROM ledger_entries
+                WHERE record_kind = %s ORDER BY id ASC
+            """, (REVIEWER_REVOCATION_RECORD_KIND,))
+            found = cursor.fetchall()
+            conn.rollback()
+        finally:
+            self.pool.putconn(conn)
+        revoked: List[str] = []
+        for who, raw in found:
+            try:
+                data = self._as_json(raw)
+            except (ValueError, TypeError):
+                continue
+            if (isinstance(who, str) and who.strip() and isinstance(data, dict)
+                    and data.get("lens_identity") == lens_identity
+                    and isinstance(data.get("reviewer"), str) and data["reviewer"]
+                    and data["reviewer"] not in revoked):
+                revoked.append(data["reviewer"])
+        return revoked
+
+    def floor_enforced_since(self, floor: str) -> Optional[int]:
+        """The id of the floor_policy row from which `floor` is enforced on
+        this chain now, or None when it is only reported. Read-only."""
+        conn = self.pool.getconn()
+        try:
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT id, record_kind, authorized_by, data FROM ledger_entries
+                WHERE record_kind = %s ORDER BY id ASC
+            """, (FLOOR_POLICY_RECORD_KIND,))
+            markers = [{"id": r[0], "record_kind": r[1], "authorized_by": r[2],
+                        "data": self._as_json(r[3])} for r in cursor.fetchall()]
+            conn.rollback()
+        finally:
+            self.pool.putconn(conn)
+        return floor_enforced_since(markers, floor)
 
     def _authorized_by_sig(self, authorized_by: Optional[str],
                            previous_hash: str,
@@ -3145,7 +3218,8 @@ class PostgreSQLLedger:
             rows = cursor.fetchall()
             
             if not rows:
-                return {"ok": True, "entries": 0, "violations": [], "unscreened": []}
+                return {"ok": True, "entries": 0, "violations": [], "unscreened": [],
+                        "unevidenced": [], "downgraded": []}
             
             violations = []
             prev_hash = "genesis"
@@ -3553,7 +3627,7 @@ class PostgreSQLLedger:
                     return None
                 try:
                     return self._as_json(r[13])
-                except ValueError:
+                except (ValueError, TypeError):  # TypeError: a JSON scalar in the cell
                     return None  # unreadable output: already reported above
 
             def _floor_policy_body(r):
@@ -3561,7 +3635,7 @@ class PostgreSQLLedger:
                     return None
                 try:
                     return self._as_json(r[9])
-                except ValueError:
+                except (ValueError, TypeError):
                     return None  # unreadable marker: sets nothing
 
             for unscreened_id, detail, enforced_from in lens_floor_findings(
@@ -3577,6 +3651,53 @@ class PostgreSQLLedger:
                         f"Entry {unscreened_id}: {LENS_FLOOR_UNSCREENED} ({detail}; "
                         f"the lens floor has been enforced since entry {enforced_from})")
 
+            # UNEVIDENCED: a decision written with no observed events on a
+            # node whose earlier decisions carried them
+            # (governance/evidence_floor). Read from the hashed input each
+            # decision and observed_event row already carries. A report
+            # under its own key, like UNSCREENED, until a floor_policy row
+            # says the evidence floor is enforced.
+            unevidenced = []
+            def _hashed_input(r):
+                if r[1] not in ("governance_decision", "observed_event"):
+                    return None
+                try:
+                    return self._as_json(r[11])
+                except (ValueError, TypeError):
+                    return None  # unreadable input: already reported above
+
+            for unevidenced_id, detail, enforced_from in evidence_floor_findings(
+                    {"id": r[0], "record_kind": r[1], "node": r[5],
+                     "authorized_by": r[17], "input_data": _hashed_input(r),
+                     "data": _floor_policy_body(r)}
+                    for r in rows):
+                if enforced_from is None:
+                    unevidenced.append(
+                        f"Entry {unevidenced_id}: {EVIDENCE_FLOOR_UNEVIDENCED} ({detail})")
+                else:
+                    violations.append(
+                        f"Entry {unevidenced_id}: {EVIDENCE_FLOOR_UNEVIDENCED} ({detail}; "
+                        f"the evidence floor has been enforced since entry {enforced_from})")
+
+            # DOWNGRADED: a decision sealed under a weaker epistemic mode
+            # than its node's decisions had been, with no named release
+            # between them (governance/strictness_floor). Read from the
+            # hashed output. A report under its own key until a
+            # floor_policy row says the strictness floor is enforced.
+            downgraded = []
+            for downgraded_id, detail, enforced_from in strictness_floor_findings(
+                    {"id": r[0], "record_kind": r[1], "node": r[5],
+                     "authorized_by": r[17], "output": _decision_output(r),
+                     "data": _floor_policy_body(r)}
+                    for r in rows):
+                if enforced_from is None:
+                    downgraded.append(
+                        f"Entry {downgraded_id}: {STRICTNESS_FLOOR_DOWNGRADED} ({detail})")
+                else:
+                    violations.append(
+                        f"Entry {downgraded_id}: {STRICTNESS_FLOOR_DOWNGRADED} ({detail}; "
+                        f"the strictness floor has been enforced since entry {enforced_from})")
+
             ok = len(violations) == 0
             
             if mode == "strict" and violations:
@@ -3587,6 +3708,8 @@ class PostgreSQLLedger:
                 "entries": len(rows),
                 "violations": violations,
                 "unscreened": unscreened,
+                "unevidenced": unevidenced,
+                "downgraded": downgraded,
             }
         finally:
             self.pool.putconn(conn)

@@ -102,7 +102,7 @@ def test_a_marker_that_names_no_one_changes_nothing(who):
 
 
 def test_a_marker_for_another_floor_or_an_unknown_level_changes_nothing():
-    for odd in (marker(2, fp.LEVEL_ENFORCED, floor="evidence"), marker(2, "strict"),
+    for odd in (marker(2, fp.LEVEL_ENFORCED, floor="no_such_floor"), marker(2, "strict"),
                 dict(marker(2, fp.LEVEL_ENFORCED), data=None),
                 dict(marker(2, fp.LEVEL_ENFORCED), data="enforced")):
         assert enforced([decision(1, [L1]), odd, decision(3)]) == [(3, None)]
@@ -117,7 +117,7 @@ def test_the_marker_does_not_change_which_rows_are_unscreened():
 
 def test_the_marker_is_hashed_through_the_one_shared_list():
     assert CONTRACT_CANONICAL_FIELDS[FLOOR_POLICY_RECORD_KIND] == ("floor", "level", "set_at")
-    assert fp.KNOWN_FLOORS == (fp.LENS_FLOOR,)
+    assert fp.KNOWN_FLOORS == (fp.LENS_FLOOR, fp.EVIDENCE_FLOOR, fp.STRICTNESS_FLOOR)
     assert set(fp.LEVELS) == {fp.LEVEL_ENFORCED, fp.LEVEL_REPORT}
 
 
@@ -252,7 +252,7 @@ def test_release_is_a_second_named_row_and_repeats_write_nothing(marked_ledger):
 
 
 @pytest.mark.parametrize("floor, level, who", [
-    ("evidence", "enforced", OFFICER), (fp.LENS_FLOOR, "strict", OFFICER),
+    ("no_such_floor", "enforced", OFFICER), (fp.LENS_FLOOR, "strict", OFFICER),
     (fp.LENS_FLOOR, "enforced", ""), (fp.LENS_FLOOR, "enforced", "  "),
     (fp.LENS_FLOOR, "enforced", None),
 ])
@@ -274,7 +274,7 @@ def test_marker_row_is_recomputed_by_the_witness_and_an_edit_is_caught(marked_le
     assert row["authorized_by"] == OFFICER
 
     for edit in (lambda r: r["data"].update(level=fp.LEVEL_REPORT),
-                 lambda r: r["data"].update(floor="evidence"),
+                 lambda r: r["data"].update(floor="no_such_floor"),
                  lambda r: r["data"].update(set_at="2020-01-01T00:00:00+00:00"),
                  lambda r: r.update(authorized_by="nobody:in.particular")):
         forged = copy.deepcopy(rows)
@@ -282,3 +282,112 @@ def test_marker_row_is_recomputed_by_the_witness_and_an_edit_is_caught(marked_le
         edit(target)
         failing = tc.verify_rows(forged)
         assert failing is not None and failing[0] == target["id"]
+
+
+# --- the command -------------------------------------------------------------
+
+def _command():
+    import importlib.util
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        "scripts", "record_floor_policy.py")
+    spec = importlib.util.spec_from_file_location("record_floor_policy", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _markers():
+    return [(r["data"]["level"], r["authorized_by"]) for r in _chain()
+            if r["record_kind"] == FLOOR_POLICY_RECORD_KIND]
+
+
+def test_the_command_arms_shows_and_releases_the_floor(marked_ledger, monkeypatch, capsys):
+    monkeypatch.setenv("POSTGRES_PASSWORD", RAW_PG_CONFIG["password"])
+    run = _command().main
+
+    assert run(["--floor", "lens", "--show"]) == 0
+    assert "report (not enforced)" in capsys.readouterr().out
+    assert _markers() == []                       # --show wrote nothing
+
+    assert run(["--floor", "lens", "--level", "enforced", "--by", OFFICER]) == 0
+    assert f"now at enforced, recorded by {OFFICER}" in capsys.readouterr().out
+    assert _markers() == [(fp.LEVEL_ENFORCED, OFFICER)]
+
+    assert run(["--floor", "lens", "--level", "enforced", "--by", "someone:else"]) == 0
+    assert "already at enforced; nothing written" in capsys.readouterr().out
+    assert run(["--floor", "lens", "--show"]) == 0
+    assert "enforced since entry" in capsys.readouterr().out
+
+    assert run(["--floor", "lens", "--level", "report", "--by", "cco:d.okafor"]) == 0
+    assert _markers() == [(fp.LEVEL_ENFORCED, OFFICER), (fp.LEVEL_REPORT, "cco:d.okafor")]
+    assert marked_ledger.floor_enforced_since(fp.LENS_FLOOR) is None
+    assert marked_ledger.verify_chain()["ok"] is True
+
+
+@pytest.mark.parametrize("argv", [
+    ["--floor", "lens", "--level", "enforced"],                    # no name
+    ["--floor", "lens", "--level", "enforced", "--by", "  "],      # blank name
+    ["--floor", "lens"],                                           # neither level nor show
+    ["--floor", "lens", "--show", "--level", "report", "--by", OFFICER],
+    ["--floor", "evidence-of-nothing", "--show"],                  # unknown floor
+    ["--floor", "lens", "--level", "strict", "--by", OFFICER],     # unknown level
+])
+def test_the_command_refuses_before_it_touches_the_ledger(marked_ledger, monkeypatch, argv):
+    monkeypatch.setenv("POSTGRES_PASSWORD", RAW_PG_CONFIG["password"])
+    with pytest.raises(SystemExit) as refused:
+        _command().main(argv)
+    assert refused.value.code == 2
+    assert _markers() == []
+
+
+def test_the_command_has_no_default_credentials(monkeypatch):
+    monkeypatch.delenv("POSTGRES_PASSWORD", raising=False)
+    with pytest.raises(SystemExit):
+        _command().main(["--floor", "lens", "--show"])
+
+
+# --- one unreadable cell does not stop the audit ------------------------------
+
+def _overwrite(column, value, where):
+    """What someone holding the database could do: switch the immutability
+    trigger off and put a bare JSON scalar where a mapping belongs."""
+    conn = psycopg2.connect(connect_timeout=2, **RAW_PG_CONFIG)
+    conn.autocommit = True
+    cur = conn.cursor()
+    cur.execute("ALTER TABLE ledger_entries DISABLE TRIGGER USER;")
+    cur.execute(f"UPDATE ledger_entries SET {column} = %s::jsonb WHERE {where}", (value,))  # nosec B608 -- fixed test strings
+    changed = cur.rowcount
+    cur.execute("ALTER TABLE ledger_entries ENABLE TRIGGER USER;")
+    conn.close()
+    return changed
+
+
+@pytest.mark.parametrize("scalar", ["5", "true", "1.5", '"text"'])
+def test_a_scalar_in_a_decision_output_is_a_violation_not_a_crash(marked_ledger, scalar):
+    """Found by the independent check: a bare number in one decision's
+    output made verify_chain raise instead of report, so one altered cell
+    hid every other finding. The row is reported and the rest still are."""
+    worker, _ = _worker(with_lens=True)
+    worker.process(_episode("E-1"), issue_count=1)
+    worker.process(_episode("E-2"), issue_count=1)
+    first = worker.ledger.get_decisions(limit=2)[-1]["id"]
+    assert _overwrite("decision_output", scalar, f"id = {int(first)}") == 1
+
+    report = worker.ledger.verify_chain(mode="audit")
+    assert report["ok"] is False
+    assert any(v.startswith(f"Entry {first}:") for v in report["violations"])
+    worker.shutdown()
+
+
+@pytest.mark.parametrize("scalar", ["5", "true", '"text"'])
+def test_a_scalar_in_a_floor_marker_is_a_violation_not_a_crash(marked_ledger, scalar):
+    worker, _ = _worker(with_lens=True)
+    worker.process(_episode("E-1"), issue_count=1)
+    worker.ledger.record_floor_policy(fp.LENS_FLOOR, fp.LEVEL_ENFORCED, OFFICER)
+    assert _overwrite("data", scalar, f"record_kind = '{FLOOR_POLICY_RECORD_KIND}'") == 1
+
+    report = worker.ledger.verify_chain(mode="audit")
+    marker_id = [r["id"] for r in _chain() if r["record_kind"] == FLOOR_POLICY_RECORD_KIND][0]
+    assert report["ok"] is False
+    assert any(v.startswith(f"Entry {marker_id}:") for v in report["violations"])
+    worker.shutdown()

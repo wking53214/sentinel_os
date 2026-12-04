@@ -17,15 +17,14 @@ taxonomy):
   HTTP 401 bad ship token             -> UNCLASSIFIED          (dead-letter,
         operator problem, not a transport state)
 
-Test hook: TWIN_SYNC_CORRUPT_ONCE=1 truncates the first envelope's ciphertext
-before sending (forced torn delivery -> 422 -> DATA_CORRUPTION dead-letter ->
-operator requeue_from_dlq path).
+No fault-injection switch lives in this module. The torn-delivery scenario
+the live suite needs is produced by a wrapper in the test tree
+(Tests/twin_fault_sync_worker.py).
 """
 
 from __future__ import annotations
 
 import argparse
-import base64
 import os
 import time
 import uuid
@@ -59,18 +58,6 @@ class TwinSyncWorker:
             "current_hash": p["current_hash"],
             "envelope": p["envelope"],
         }
-        if os.environ.pop("TWIN_SYNC_CORRUPT_ONCE", None):
-            env = dict(entry["envelope"])
-            # Truncate hard enough that the raw ciphertext drops below the
-            # receiver's structural minimum (a full AES-GCM tag is 16 bytes,
-            # so anything under 17 raw bytes cannot be a real ciphertext+tag).
-            # A proportional truncation (e.g. len//3) is NOT guaranteed to
-            # cross that floor for small payloads -- it can decode to a
-            # plausible-length-but-wrong-content blob that passes shape
-            # validation and gets silently stored, which is not what "torn
-            # delivery" is meant to simulate.
-            env["ct"] = base64.b64encode(base64.b64decode(env["ct"])[:8]).decode()
-            entry["envelope"] = env
         url = f"{p['receiver_url'].rstrip('/')}/replica/{p['replica_id']}/entries"
         return httpx.post(url, json=entry,
                           headers={"Authorization": f"Bearer {p['ship_token']}"},

@@ -20,9 +20,9 @@ each load-bearing:
     TWIN_TARGETS_FILE; multi-site customers list one target per site, with
     per-target custody keys.
 
-Test hook: TWIN_SHIPPER_SKIP_SIDS (comma-separated call_sids) silently drops
-matching rows from shipping -- the forced-omission scenario the divergence
-detector must catch via the Independent Completeness Cross-check (ICC).
+No fault-injection switch lives in this module. The forced-omission and
+one-row scenarios the live suite needs are produced by a wrapper in the
+test tree (Tests/twin_fault_shipper.py) and by --batch 1.
 """
 
 from __future__ import annotations
@@ -90,10 +90,6 @@ def _row_sid(row: Dict[str, Any]) -> Any:
 def ship_available(queue: TransmissionQueue, r: redis.Redis,
                    targets: List[Dict[str, Any]], batch: int = 200) -> Dict[str, int]:
     """Ship every committed row past each target's cursor. Returns per-target counts."""
-    skip_sids = {s for s in os.environ.get("TWIN_SHIPPER_SKIP_SIDS", "").split(",") if s}
-    one_row = os.environ.get("TWIN_SHIPPER_ONEROW") == "1"
-    if one_row:
-        batch = 1
     shipped: Dict[str, int] = {}
     conn = _ledger_conn()
     try:
@@ -111,8 +107,6 @@ def ship_available(queue: TransmissionQueue, r: redis.Redis,
             for row in rows:
                 max_id = max(max_id, int(row["id"]))
                 row_sid = _row_sid(row)
-                if row_sid in skip_sids:
-                    continue  # test hook: forced omission
                 aad = {"replica_id": rid, "primary_id": int(row["id"]),
                        "current_hash": row["current_hash"]}
                 envelope = seal(_row_plaintext(row), target["recipient_pub"], aad)
