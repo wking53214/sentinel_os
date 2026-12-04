@@ -72,11 +72,15 @@ submitted: the lens proves the bar was applied evenly to the record, not that
 the record is true. The check and the row write are not one transaction, so
 two concurrent decisions can each pass a check the other would have changed;
 recheck_rows() is the authority and reports that after the fact. The pool
-holds only decisions that were recorded, which today means governed ones.
+holds only decisions that were recorded: governed ones, and, while a lens
+that records every decision it screens is inserted (precedent_rulebook's
+watch-only lens), the ones below the governance trigger too.
 The index lives in one process: each worker builds its own from the rows.
 
-This lens is not registered in regulatory_cassettes.LENSES and no worker
-inserts it. It is a first-light capability, exercised by its tests.
+This lens is not registered in regulatory_cassettes.LENSES. A worker inserts
+it only from a rulebook and a separate reviewer roster
+(SENTINEL_PRECEDENT_RULEBOOK and SENTINEL_PRECEDENT_ROSTER, see
+precedent_rulebook.py), live and flag-only ("watch_only").
 """
 
 from __future__ import annotations
@@ -107,6 +111,14 @@ OUTPUT_KEY = "live_lenses"
 DIRECTION_HIGHER = "higher"
 DIRECTION_LOWER = "lower"
 
+# Optional factor key: which band a value exactly on a cut joins. "upper"
+# (the default, and the only behaviour before this key) puts it in the band
+# above the cut; "lower" in the band below, so "DTI up to 0.43" can be
+# written as a cut at 0.43.
+ON_CUT_KEY = "on_cut"
+ON_CUT_UPPER = "upper"
+ON_CUT_LOWER = "lower"
+
 OUTCOME_FAVOURABLE = "favourable"
 OUTCOME_ADVERSE = "adverse"
 
@@ -125,6 +137,13 @@ CAUSE_NOT_ONE_THE_RULE_GIVES = "not a cause the rule gives for this record"
 
 # Optional profile key: what a not-comparable decision's finding does.
 ON_NOT_COMPARABLE_KEY = "on_not_comparable"
+
+# Optional: the name of an amount field. A favourable outcome whose recorded
+# amount is below the amount asked for (the input field of the same name)
+# counts as adverse: a lender that approves less than was asked has cut the
+# request. A favourable outcome where either amount is not a number is not
+# comparable (outcome_unrecognised), never quietly favourable.
+SHORTFALL_KEY = "shortfall_field"
 
 # Optional profile key: who may acknowledge a departure, name -> Ed25519
 # public key (base64, as twin_custody.generate_signing_keypair returns it).
@@ -199,6 +218,9 @@ def profile_violations(profile: Any) -> List[str]:
                     or any(a >= b for a, b in zip(cuts, cuts[1:]))):
                 found.append(f"factor '{name}' bands must be a non-empty, strictly "
                              f"increasing list of finite numbers")
+            if spec.get(ON_CUT_KEY, ON_CUT_UPPER) not in (ON_CUT_UPPER, ON_CUT_LOWER):
+                found.append(f"factor '{name}' {ON_CUT_KEY} must be '{ON_CUT_UPPER}' "
+                             f"or '{ON_CUT_LOWER}'")
 
     for key in ("favourable_values", "adverse_values", "break_reasons",
                 "exception_reasons", "bar_moving_reasons"):
@@ -243,6 +265,11 @@ def profile_violations(profile: Any) -> List[str]:
         if profile["on_break"] == ACTION_BLOCK and not reviewers:
             found.append(f"on_break '{ACTION_BLOCK}' requires declared {REVIEWERS_KEY}: a block "
                          f"that any submitter can lift with a name is not a block")
+
+    if SHORTFALL_KEY in profile and (not isinstance(profile[SHORTFALL_KEY], str)
+                                     or not profile[SHORTFALL_KEY].strip()
+                                     or profile[SHORTFALL_KEY] != profile[SHORTFALL_KEY].strip()):
+        found.append(f"{SHORTFALL_KEY} must be a non-empty, trimmed field name")
 
     if profile.get(ON_NOT_COMPARABLE_KEY, ACTION_FLAG) not in (ACTION_FLAG, ACTION_BLOCK):
         found.append(f"{ON_NOT_COMPARABLE_KEY} must be '{ACTION_FLAG}' or '{ACTION_BLOCK}'")
@@ -294,7 +321,10 @@ def bands_for(fields: Mapping[str, Any], profile: Mapping[str, Any]
         value = fields.get(name)
         if not _is_number(value):
             return None, f"{CAUSE_MISSING_FACTOR}{name}"
-        bands[name] = bisect.bisect_right(profile["factors"][name]["bands"], value)
+        spec = profile["factors"][name]
+        place = (bisect.bisect_left if spec.get(ON_CUT_KEY) == ON_CUT_LOWER
+                 else bisect.bisect_right)
+        bands[name] = place(spec["bands"], value)
     return bands, None
 
 
@@ -307,6 +337,21 @@ def outcome_of(outcome: Mapping[str, Any], profile: Mapping[str, Any]) -> Option
            for v in profile["adverse_values"]):
         return OUTCOME_ADVERSE
     return None
+
+
+def outcome_with_shortfall(outcome: Mapping[str, Any], inputs: Mapping[str, Any],
+                           profile: Mapping[str, Any]) -> Optional[str]:
+    """outcome_of, then the profile's shortfall_field: a favourable outcome
+    that granted less than was asked is adverse, and one whose amounts
+    cannot be compared is not recognised (None)."""
+    result = outcome_of(outcome, profile)
+    field = profile.get(SHORTFALL_KEY)
+    if result != OUTCOME_FAVOURABLE or field is None:
+        return result
+    granted, asked = outcome.get(field), inputs.get(field)
+    if not _is_number(granted) or not _is_number(asked):
+        return None
+    return OUTCOME_ADVERSE if granted < asked else OUTCOME_FAVOURABLE
 
 
 def _strength(bands: Mapping[str, int], profile: Mapping[str, Any]) -> Tuple[int, ...]:
@@ -907,7 +952,10 @@ class BindingPrecedentLens(RegulatoryCassette):
         index = self._index
         index.refresh(self._source)
         pool_size = len(index.entries)
-        outcome = outcome_of(material.outcome, profile)
+        # The amount asked for is the request's own, never an attribute of
+        # the same name (material_from_episode lets attributes override it).
+        asked = material.requested if material.requested is not None else material.input_fields
+        outcome = outcome_with_shortfall(material.outcome, asked, profile)
         if outcome is None:
             return not_comparable(CAUSE_OUTCOME, pool_size), index
         bands, why_not = bands_for(material.input_fields, profile)

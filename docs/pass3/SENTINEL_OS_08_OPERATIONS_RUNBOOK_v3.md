@@ -226,6 +226,21 @@ python sentinel_os/obligation_sweep.py \
 
 `DERIVED` This is the procedure that produces the system's fairness evidence, and its execution depends entirely on an operator remembering to run it. An examiner asking whether cohort reviews are current is asking about operator diligence, not about an automated control.
 
+### Binding Precedent lens (watch-only)
+
+`FACT` Off unless both variables are set. Each reviewer runs the keygen once; the private key file stays with that reviewer and only the public half goes into the roster the operator holds:
+
+```bash
+python sentinel_os/precedent_rulebook.py keygen placeholder_reviewer_1 \
+  --roster /etc/sentinel/precedent_roster.json --private-key-out ~/reviewer_1.key
+SENTINEL_PRECEDENT_RULEBOOK=sentinel_os/rulebooks/mortgage_precedent.placeholder.json
+SENTINEL_PRECEDENT_ROSTER=/etc/sentinel/precedent_roster.json
+```
+
+`FACT` The worker refuses to start when only one is set, when the roster holds fewer than two distinct reviewer keys, or when the rulebook asks for anything but watch-only (every finding a flag). The lens is inserted live, so its entry is sealed with each recorded decision. Nothing it finds, and no error inside it, stops a decision: a check that fails is a `precedent_check_failed` flag and the decision is recorded with no entry. (A ledger that cannot write the flag stops the decision, as it stops every write.) While it is inserted, every decision it screens is recorded, including those below the governance trigger, marked `governed` false with no governor consulted; expect the ledger's decision count to rise to the full decision volume. The placeholder rulebook is logged as a warning at start. Give the customer's witness the same lens: `python sentinel_os/precedent_rulebook.py spec --rulebook ... --roster ... > lens.json`, then `twin_detector.py --lens lens.json`.
+
+`FACT` A changed roster, or any change to the lens itself (name, regulation, authority, profile), under the same version is refused at insertion: real values are a new version, which starts an empty casebook. A change to the rulebook's other entries (`excluded_fields`, `placeholder`) is not part of the lens and is not refused there.
+
 ### Cassette deployment
 
 `FACT` Three documented steps: tag and version the cassette (`git tag -a cassettes/mortgage-v1.0.0`); allow the harness to hash-check and refuse a mismatch at deployment time; then confirm binding in the ledger:

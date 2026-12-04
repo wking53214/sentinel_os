@@ -3676,6 +3676,14 @@ class PostgreSQLLedger:
             # under its own key, like UNSCREENED, until a floor_policy row
             # says the evidence floor is enforced.
             unevidenced = []
+            def _policy(r):
+                if r[1] != "governance_decision":
+                    return None
+                try:
+                    return self._as_json(r[12])
+                except (ValueError, TypeError):
+                    return None  # unreadable policy: already reported above
+
             def _hashed_input(r):
                 if r[1] not in ("governance_decision", "observed_event"):
                     return None
@@ -3706,6 +3714,8 @@ class PostgreSQLLedger:
             for downgraded_id, detail, enforced_from in strictness_floor_findings(
                     {"id": r[0], "record_kind": r[1], "node": r[5],
                      "authorized_by": r[17], "output": _decision_output(r),
+                     "input_data": _hashed_input(r), "policy_parameters": _policy(r),
+                     "model_identity": r[16], "outcome_obligation": r[20],
                      "data": _floor_policy_body(r)}
                     for r in rows):
                 if enforced_from is None:

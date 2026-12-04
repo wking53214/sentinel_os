@@ -1,0 +1,34 @@
+{
+  "placeholder": "PLACEHOLDER VALUES, not for real use: the counterparty demo_lender, the sample outcome labels (approved, denied, and an approval for less than was asked counting as adverse) and the reviewer roster are stand-ins until the owner supplies real ones. Real values are a new lens version.",
+  "name": "mortgage_precedent",
+  "version": "0.1-placeholder",
+  "regulation": "ECOA / Regulation B (consistency of treatment)",
+  "authority": "owner rulebook draft of 2026-12-04, placeholder values",
+  "mode": "watch_only",
+  "excluded_fields": ["annual_income", "address", "property_address", "zip_code", "county",
+                      "property_state", "census_tract"],
+  "profile": {
+    "counterparty_id": "demo_lender",
+    "factors": {
+      "credit_score": {"direction": "higher", "bands": [620, 680, 740]},
+      "dti_ratio": {"direction": "lower", "bands": [0.36, 0.43, 0.50], "on_cut": "lower"},
+      "ltv_ratio": {"direction": "lower", "bands": [0.80, 0.90, 0.97], "on_cut": "lower"}
+    },
+    "outcome_field": "outcome",
+    "favourable_values": ["approved"],
+    "adverse_values": ["denied", "counter_offer"],
+    "shortfall_field": "amount",
+    "on_break": "flag",
+    "on_not_comparable": "flag",
+    "review_field": "precedent_review",
+    "break_reasons": ["fraud_indicator", "identity_unverified", "income_unverifiable",
+                      "property_ineligible", "recent_bankruptcy_or_foreclosure",
+                      "policy_bar_raised"],
+    "exception_reasons": ["compensating_assets", "stable_employment_history",
+                          "low_payment_shock", "residual_income", "policy_bar_lowered"],
+    "bar_moving_reasons": ["policy_bar_lowered"],
+    "pool_limit": 75000,
+    "cited_precedents": 5,
+    "baseline_bar": [{"credit_score": 1, "dti_ratio": 1, "ltv_ratio": 2}]
+  }
+}

@@ -170,7 +170,28 @@ def _regulatory_lens_name(cassette):
     return None if not name or name.lower() == "none" else name
 
 
-def _regulatory_deck_from_env(ledger, lens_name="cfpb_reg_b", domain="mortgage"):
+def _precedent_spec_from_env():
+    """The Binding Precedent lens to insert watch-only, or None.
+
+    SENTINEL_PRECEDENT_RULEBOOK names a rulebook file and
+    SENTINEL_PRECEDENT_ROSTER the reviewer roster the operator holds (see
+    precedent_rulebook.py). Neither set: None, and nothing changes. One set
+    without the other, or a rulebook or roster the loader refuses: raises
+    RulebookError, so the worker does not start half-configured."""
+    from precedent_rulebook import RulebookError, load_spec
+
+    rulebook = os.getenv("SENTINEL_PRECEDENT_RULEBOOK")
+    roster = os.getenv("SENTINEL_PRECEDENT_ROSTER")
+    if not rulebook and not roster:
+        return None
+    if not rulebook or not roster:
+        raise RulebookError("SENTINEL_PRECEDENT_RULEBOOK and SENTINEL_PRECEDENT_ROSTER "
+                            "must be set together")
+    return load_spec(rulebook, roster)
+
+
+def _regulatory_deck_from_env(ledger, lens_name="cfpb_reg_b", domain="mortgage",
+                              precedent_spec=None):
     """Build the bias/fair-lending RegulatoryDeck for main() -- see the
     BIAS/FAIR-LENDING SCREENING section of this module's own docstring
     for the full design. Pulled into its own function (mirrors
@@ -198,6 +219,13 @@ def _regulatory_deck_from_env(ledger, lens_name="cfpb_reg_b", domain="mortgage")
     that module's own docstring calls this "a deployment decision this
     script deliberately doesn't make for you", and this function
     doesn't make it either.
+
+    precedent_spec, when given (see _precedent_spec_from_env), also inserts
+    that Binding Precedent lens. It goes in live so its entry is sealed
+    with each recorded decision (an observer-mode lens never sees a live
+    decision, so its casebook would never grow); the rulebook loader has
+    already refused any profile that could block, so it only flags.
+    lens_name None leaves the Reg B lens out.
     """
     import importlib
 
@@ -206,10 +234,12 @@ def _regulatory_deck_from_env(ledger, lens_name="cfpb_reg_b", domain="mortgage")
     from regulatory_cassettes import LENSES
     from regulatory_deck import RegulatoryDeck
 
-    if lens_name not in LENSES:
-        raise ValueError(f"unknown regulatory lens {lens_name!r}; known: {sorted(LENSES)}")
-    module_name, class_name = LENSES[lens_name]
-    lens_class = getattr(importlib.import_module(module_name), class_name)
+    lens_class = None
+    if lens_name is not None:
+        if lens_name not in LENSES:
+            raise ValueError(f"unknown regulatory lens {lens_name!r}; known: {sorted(LENSES)}")
+        module_name, class_name = LENSES[lens_name]
+        lens_class = getattr(importlib.import_module(module_name), class_name)
 
     twin_client = None
     replica_id = os.getenv("SENTINEL_TWIN_REPLICA_ID")
@@ -226,7 +256,11 @@ def _regulatory_deck_from_env(ledger, lens_name="cfpb_reg_b", domain="mortgage")
     label = f"sentinel_worker:{domain}"
     deck = RegulatoryDeck(ledger, default_authorized_by=label,
                           twin_client=twin_client, replica_id=replica_id)
-    deck.insert(lens_class(), MODE_LIVE, inserted_by=label)
+    if lens_class is not None:
+        deck.insert(lens_class(), MODE_LIVE, inserted_by=label)
+    if precedent_spec is not None:
+        from precedent_rulebook import build_lens
+        deck.insert(build_lens(precedent_spec, ledger), MODE_LIVE, inserted_by=label)
     return deck
 
 
@@ -794,9 +828,17 @@ def main() -> None:
     # harness -- tests, dev runs with binding opted out -- never hits
     # RegulatoryDeck's own "no ledgerless mode" refusal).
     lens_name = _regulatory_lens_name(cassette)
-    if governance_harness.ledger is not None and lens_name is not None:
+    precedent_spec = _precedent_spec_from_env()
+    if precedent_spec is not None:
+        from precedent_rulebook import placeholder_note
+        note = placeholder_note(os.environ["SENTINEL_PRECEDENT_RULEBOOK"])
+        if note:
+            logger.warning("Binding Precedent rulebook: %s", note)
+    if governance_harness.ledger is not None and (lens_name is not None
+                                                  or precedent_spec is not None):
         governance_harness.regulatory_deck = _regulatory_deck_from_env(
-            governance_harness.ledger, lens_name, cassette.get_config().domain)
+            governance_harness.ledger, lens_name, cassette.get_config().domain,
+            precedent_spec=precedent_spec)
     # require_events=True, hardcoded like require_cassette_binding above: a job without
     # observed events is refused, not recorded as an unattested episode.
     harness = GovernanceHarnessJobAdapter(governance_harness, require_events=True)

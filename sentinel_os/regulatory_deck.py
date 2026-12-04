@@ -355,6 +355,13 @@ class RegulatoryDeck:
     def _live_entries(self) -> List[InsertedLens]:
         return [e for e in self._active.values() if e.mode == MODE_LIVE]
 
+    def records_every_decision(self) -> bool:
+        """True when a live lens declares RECORDS_EVERY_DECISION: it reads
+        its record from the decision rows, so the harness writes a row for
+        every decision it screens, governed or not."""
+        return any(getattr(e.lens, "RECORDS_EVERY_DECISION", False) is True
+                   for e in self._live_entries())
+
     def _disclose(self, entry: InsertedLens, finding: RegulatoryFinding) -> None:
         """Write one finding's disclosure event. Deliberately NO
         try/except: a failed disclosure write must abort the action it

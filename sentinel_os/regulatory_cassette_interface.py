@@ -55,7 +55,7 @@ from __future__ import annotations
 import json
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Mapping, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from episode import Episode, outcome_mismatches
 
@@ -182,6 +182,12 @@ class DecisionMaterial:
                          among several, never a required one.
     outcome           -- the recorded outcome/output mapping.
     source            -- "episode" | "ledger" (evidence context only).
+    requested         -- what was asked for, on its own (episodes), or
+                         None when the source does not keep it apart.
+                         input_fields lets the recorded attributes
+                         override a requested value of the same name;
+                         a check that needs the request itself reads it
+                         here.
     """
 
     subject_id: str
@@ -191,6 +197,7 @@ class DecisionMaterial:
     mismatched_fields: Tuple[str, ...]
     outcome: Dict[str, Any]
     source: str
+    requested: Optional[Dict[str, Any]] = None
 
 
 def material_from_episode(episode: Episode) -> DecisionMaterial:
@@ -211,6 +218,7 @@ def material_from_episode(episode: Episode) -> DecisionMaterial:
         mismatched_fields=tuple(m.name for m in outcome_mismatches(episode)),
         outcome=dict(episode.actual),
         source="episode",
+        requested=dict(episode.requested),
     )
 
 

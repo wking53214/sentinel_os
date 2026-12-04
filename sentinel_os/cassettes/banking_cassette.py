@@ -117,7 +117,12 @@ class BankingCassette(Cassette, RoutingTopology, SelfHealing):
             # cassette_capabilities.py (543c546), a shared code-hash surface
             # file, landed after 2.0.5 was introduced, so the code hash moved
             # under 2.0.5. This cassette's own behavior is UNCHANGED.
-            version="2.0.6",
+            # 2.0.6 -> 2.0.7: the Binding Precedent watch-only work changed two shared code-hash
+            # surface files, regulatory_cassette_interface.py (step 53: decision
+            # material keeps the request apart) and regulatory_deck.py (step 57:
+            # records_every_decision), so the code hash moved under 2.0.6. This
+            # cassette's own behaviour is UNCHANGED.
+            version="2.0.7",
             description="Financial services & banking",
             domain="banking"
         )

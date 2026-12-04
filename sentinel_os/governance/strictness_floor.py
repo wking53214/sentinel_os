@@ -35,6 +35,12 @@ A report, not a gate, until a floor_policy row at level "enforced" says
 otherwise (governance/floor_policy.py), exactly like the lens and evidence
 floors. Nothing here stops a row from being written.
 
+A decision recorded below its governance trigger with no governor consulted
+(output "governed": False, its hashed input showing an issue count under
+the trigger its sealed policy declares, no model named and no outcome
+obligation) had no reasoning judged, so like a fail-closed refusal it is
+neither reported nor allowed to lower the floor.
+
 Pure function: no database, no clock.
 """
 
@@ -62,13 +68,48 @@ def mode_of_output(output: Any) -> Optional[str]:
     return mode if isinstance(mode, str) and mode in MODE_ORDER else None
 
 
+GOVERNED_KEY = "governed"
+
+
+def recorded_without_governor(row: Mapping[str, Any]) -> bool:
+    """True for a decision recorded below its governance trigger with no
+    governor consulted: its output says "governed": False and its own
+    hashed input shows an issue count under the trigger, which is the
+    trigger its sealed policy_parameters declare; it names no model and
+    opens no outcome obligation. Nothing judged its reasoning, so it says
+    nothing about the mode. A row that says it
+    was not governed while its input shows it was owed governance is not
+    one of these, and is held to the floor like any other."""
+    output, given = row.get("output"), row.get("input_data")
+    if not isinstance(output, dict) or output.get(GOVERNED_KEY) is not False:
+        return False
+    if not isinstance(given, dict):
+        return False
+    # A row recorded without a governor names no model and owes no outcome.
+    if row.get("model_identity") is not None or row.get("outcome_obligation") is not None:
+        return False
+    count, trigger = given.get("issue_count"), given.get("governance_trigger")
+    if not (isinstance(count, int) and not isinstance(count, bool)
+            and isinstance(trigger, int) and not isinstance(trigger, bool)
+            and count < trigger):
+        return False
+    # The trigger in the input must be the one the sealed policy declares.
+    policy = row.get("policy_parameters")
+    params = policy.get("parameters") if isinstance(policy, dict) else None
+    spec = params.get("governance_trigger") if isinstance(params, dict) else None
+    sealed = spec.get("value") if isinstance(spec, dict) else None
+    return type(sealed) is int and sealed == trigger
+
+
 def strictness_floor_findings(rows: Iterable[Mapping[str, Any]]
                               ) -> List[Tuple[Any, str, Optional[Any]]]:
     """Every decision sealed under a weaker mode than its node is held to.
 
     rows, oldest first, each with "id", "record_kind", "node",
-    "authorized_by", "output" (the decision's output mapping) and, for a
-    floor_policy row, "data". Returns (row id, detail, enforced since) in
+    "authorized_by", "output" (the decision's output mapping),
+    "input_data", "policy_parameters", "model_identity" and
+    "outcome_obligation" (read only for a row that says it was not
+    governed) and, for a floor_policy row, "data". Returns (row id, detail, enforced since) in
     row order, as the other floors do.
     """
     held: Dict[Any, Tuple[str, Any]] = {}      # node -> (mode, row id that raised it)
@@ -90,6 +131,8 @@ def strictness_floor_findings(rows: Iterable[Mapping[str, Any]]
         node, mode = row.get("node"), mode_of_output(output)
         if mode is None and isinstance(output, dict) and output.get("approved") is False:
             continue        # failed closed with nothing judged: no word on the mode
+        if mode is None and recorded_without_governor(row):
+            continue        # below the trigger, no governor: no word on the mode
         floor = held.get(node)
         if floor is not None and (mode is None
                                   or MODE_ORDER.index(mode) < MODE_ORDER.index(floor[0])):

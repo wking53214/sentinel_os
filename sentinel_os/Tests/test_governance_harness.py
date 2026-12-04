@@ -257,7 +257,7 @@ def test_harness_binds_cassette_on_construction():
                "cassette_hash, cassette_code_hash "
                "FROM ledger_entries WHERE record_kind='cassette_binding' "
                "AND cassette_version=%s ORDER BY id DESC LIMIT 1",
-               ("mortgage:mortgage-v1:1.0.2",))
+               ("mortgage:mortgage-v1:1.0.3",))
     row = cur.fetchone()
     assert row is not None, "expected a cassette_binding row for mortgage"
     # The stored current_hash must actually be what the canonical entry

@@ -282,7 +282,12 @@ class MortgageCassette(Cassette, OutcomeObligations, InterpretationTestable):
             # code hash requires a new version string rather than a
             # silent re-bind, and Tests/test_cassette_version_labels.py
             # now fails when one moves without it.
-            version="1.0.2",
+            # 1.0.2 -> 1.0.3: the Binding Precedent watch-only work changed two shared code-hash
+            # surface files, regulatory_cassette_interface.py (step 53: decision
+            # material keeps the request apart) and regulatory_deck.py (step 57:
+            # records_every_decision), so the code hash moved under 1.0.2. This
+            # cassette's own behaviour is UNCHANGED.
+            version="1.0.3",
             description="Residential mortgage lending",
             domain="mortgage",
         )

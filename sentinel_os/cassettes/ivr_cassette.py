@@ -165,7 +165,14 @@ class IvrCassette(Cassette, TelephonyIngest, RoutingTopology,
             # under 2.0.6. This cassette's own behavior is UNCHANGED. 2.0.7
             # and 2.0.8 are skipped on purpose: GSA-815's own IVR cassette
             # uses them under the same name.
-            version="2.0.9",
+            # 2.0.9 -> 2.0.10: the Binding Precedent watch-only work changed two shared code-hash
+            # surface files, regulatory_cassette_interface.py (step 53: decision
+            # material keeps the request apart) and regulatory_deck.py (step 57:
+            # records_every_decision), so the code hash moved under 2.0.9. This
+            # cassette's own behaviour is UNCHANGED. 2.0.10, not a reused
+            # label: GSA-815's IVR cassette has used 2.0.2, 2.0.4, 2.0.5, 2.0.7
+            # and 2.0.8, and this repo 2.0.3, 2.0.6 and 2.0.9.
+            version="2.0.10",
             description="Traditional call center IVR",
             domain="ivr"
         )
