@@ -141,12 +141,18 @@ CHECK_FAILED = "precedent_check_failed"
 
 
 class WatchOnlyPrecedentLens(bp.BindingPrecedentLens):
-    """The Binding Precedent lens with one difference: a check that fails
+    """The Binding Precedent lens with two differences. A check that fails
     (its ledger read raises, or anything else inside the lens does) never
     stops the decision. annotate() seals no entry (None, so the replay
     reports the row as screened by nothing) and review() returns one flag
     saying the check failed and why, by exception type only. Its content,
-    and so its content hash, is the plain lens's."""
+    and so its content hash, is the plain lens's.
+
+    RECORDS_EVERY_DECISION asks the harness to record every decision this
+    lens screens, below the governance trigger too (marked "governed":
+    False), so a full approval joins the casebook."""
+
+    RECORDS_EVERY_DECISION = True
 
     def annotate(self, material):
         try:

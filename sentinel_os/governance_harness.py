@@ -77,6 +77,10 @@ import logging
 logger = logging.getLogger("sentinel_os.governance_harness")
 
 
+UNGOVERNED_REASONING = ("below_governance_trigger: recorded without a governor because a "
+                        "live lens records every decision it screens")
+
+
 class GovernanceHarness:
     """Domain-agnostic governance path: judge, decide whether to govern,
     consult the governor, write the ledger. No telephony, no queues, no
@@ -286,6 +290,20 @@ class GovernanceHarness:
             "ledger_bound": self.ledger is not None,
         }
         if not governance_required:
+            # A live lens that records every decision it screens (the
+            # watch-only precedent lens: its casebook is the recorded rows)
+            # gets this one written too, marked as not governed. No governor
+            # is consulted and no outcome obligation is opened.
+            if (self.ledger is not None and self.regulatory_deck is not None
+                    and self.regulatory_deck.records_every_decision()):
+                unreviewed = {"safe": True, "reasoning": UNGOVERNED_REASONING,
+                              "model_identity": None, "cost": None}
+                extra = {"live_lenses": live_lenses}
+                if observed_events:
+                    extra["observed_events"] = observed_events
+                self._write_decision(episode, params, issue_count, unreviewed,
+                                     governed=False, **extra)
+                result["decision_recorded"] = True
             return result
 
         try:
@@ -395,10 +413,16 @@ class GovernanceHarness:
 
     def _write_decision(self, episode: Episode, params, issue_count: int,
                         decision: Dict[str, Any], observed_events: Optional[Any] = None,
-                        live_lenses: Optional[Dict[str, Any]] = None) -> None:
+                        live_lenses: Optional[Dict[str, Any]] = None,
+                        governed: bool = True) -> None:
         from governance.ledger_postgres import GovernanceDecisionRecord
         from epistemic.dit_gate import integrity_summary
         output = {"approved": bool(decision.get("safe"))}
+        if not governed:
+            # Below the trigger, recorded without a governor. It rides in the
+            # hashed output, and the strictness floor reads it together with
+            # the issue count and trigger sealed in input_data.
+            output["governed"] = False
         summary = integrity_summary(decision.get("reasoning_integrity"))
         if summary is not None:
             output["reasoning_integrity"] = summary
@@ -424,7 +448,8 @@ class GovernanceHarness:
             output=output,
             model_identity=decision.get("model_identity"),
             ai_cost=decision.get("cost"),
-            outcome_obligation=self._outcome_obligation_declaration(),
+            outcome_obligation=(self._outcome_obligation_declaration() if governed
+                                else None),
         )
 
         # MANDATORY CONSERVATION BOUNDARY: verify episode -> judgment as a
