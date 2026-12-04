@@ -457,3 +457,29 @@ def test_an_entry_on_a_row_that_is_not_a_decision_is_not_read():
     assert tc.verify_rows(doctored) is None           # that column is not hashed there
     assert bp.entry_of_row(doctored[2], record.identity) is None
     assert record.verdict(doctored)["verdict"] == vp.INCONSISTENT
+
+
+def test_a_row_that_names_the_lens_but_seals_no_entry_is_reported():
+    """The lens floor counts a row as screened when the lens is named. A
+    writer that names it and seals nothing in its place has hidden the
+    decision from every comparison."""
+    for nothing in (None, "x", [], 0, False):
+        record = Record()
+        record.decide(MIDDLE, "approve")
+        record.decide(STRONG, "deny", forge=lambda entry, nothing=nothing: nothing)
+        record.decide(WEAK, "deny")
+        assert tc.verify_rows(record.rows) is None
+        replay = bp.recheck_rows(record.rows, record.identity, record.profile)
+        assert replay["ok"] is False, nothing
+        assert replay["mismatches"][0]["hash"] == record.rows[2]["current_hash"]
+        assert replay["mismatches"][0]["fields"] == ["entry"]
+        assert record.verdict()["verdict"] == vp.INCONSISTENT
+
+
+def test_a_row_another_lens_screened_is_not_this_lenses_business():
+    record = _with_a_break()
+    rows = copy.deepcopy(record.rows)
+    rows.append(dict(rows[1], id=5, input_data={"episode_id": "other"},
+                     decision_output={"approved": True,
+                                      bp.OUTPUT_KEY: {"regulatory:cfpb-ecoa-reg-b:1.0.0": None}}))
+    assert bp.recheck_rows(_seal(rows), record.identity, record.profile)["ok"] is True

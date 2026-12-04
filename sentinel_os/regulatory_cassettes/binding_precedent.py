@@ -626,6 +626,17 @@ def _not_comparable_given(recorded: Mapping[str, Any], pool_size: int, at_limit:
 ENTRY_NOT_ONE_THE_RULE_WRITES = "not a value the rule writes for this factor list"
 
 
+def _names_lens_without_an_entry(row: Mapping[str, Any], identity: str) -> bool:
+    """True when a decision row lists this lens among those that screened
+    it but carries nothing a Binding Precedent lens writes in its place.
+    The lens always seals an entry, so a bare name is not its work."""
+    if row.get("record_kind", DECISION_KIND) != DECISION_KIND:
+        return False
+    output = row.get("decision_output", row.get("output"))
+    lenses = output.get(OUTPUT_KEY) if isinstance(output, dict) else None
+    return isinstance(lenses, dict) and identity in lenses
+
+
 def _unreadable_entry(recorded: Mapping[str, Any], profile: Mapping[str, Any]
                       ) -> Optional[str]:
     """The key that makes a comparable entry unreadable, or None.
@@ -669,6 +680,12 @@ def recheck_rows(rows: Iterable[Mapping[str, Any]], identity: str,
     for row in rows:
         recorded = entry_of_row(row, identity)
         if recorded is None:
+            if _names_lens_without_an_entry(row, identity):
+                # the row says this lens screened it and seals no entry: the
+                # lens floor would count it as screened and nothing compared it
+                mismatches.append({"hash": row.get("current_hash"), "fields": ["entry"],
+                                   "recorded": {"entry": None},
+                                   "recomputed": {"entry": ENTRY_NOT_ONE_THE_RULE_WRITES}})
             continue
         at_limit = len(pool) >= profile["pool_limit"]
         if recorded.get("status") == STATUS_NOT_COMPARABLE:
