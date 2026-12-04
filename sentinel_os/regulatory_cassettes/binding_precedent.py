@@ -689,9 +689,13 @@ def recheck_rows(rows: Iterable[Mapping[str, Any]], identity: str,
             continue
         review = {"reason": recorded.get("reason"), "reviewer": recorded.get("reviewer"),
                   "signature": recorded.get("review_signature")}
+        subject = _row_subject(row, recorded.get("subject"))
+        if recorded.get("subject") is not None and recorded["subject"] != str(subject):
+            # by the entry's own word the review was for someone else: it
+            # acknowledges nothing here, whatever its signature verifies under
+            review["signature"] = None
         expected = evaluate(recorded["bands"], recorded["outcome"], review, pool, profile,
-                            identity=identity,
-                            subject_id=_row_subject(row, recorded.get("subject")))
+                            identity=identity, subject_id=subject)
         differing = sorted(key for key in ("status", "binding", "against", "against_count",
                                            "pool_size", "subject")
                            if recorded.get(key) != expected.get(key))
