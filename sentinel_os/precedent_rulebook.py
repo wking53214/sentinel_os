@@ -110,9 +110,44 @@ def placeholder_note(rulebook_path: str) -> Any:
     return rulebook.get("placeholder") if isinstance(rulebook, dict) else None
 
 
+CHECK_FAILED = "precedent_check_failed"
+
+
+class WatchOnlyPrecedentLens(bp.BindingPrecedentLens):
+    """The Binding Precedent lens with one difference: a check that fails
+    (its ledger read raises, or anything else inside the lens does) never
+    stops the decision. annotate() seals no entry (None, so the replay
+    reports the row as screened by nothing) and review() returns one flag
+    saying the check failed and why, by exception type only. Its content,
+    and so its content hash, is the plain lens's."""
+
+    def annotate(self, material):
+        try:
+            return super().annotate(material)
+        except Exception:
+            self._pending = None
+            return None
+
+    def review(self, material):
+        try:
+            return super().review(material)
+        except Exception as exc:
+            self._pending = None
+            return [bp.RegulatoryFinding(
+                check=bp.CHECK_NAME, subject_id=material.subject_id,
+                regulation=self._regulation, action=bp.ACTION_FLAG,
+                classification=CHECK_FAILED, score=1.0,
+                evidence={"error": type(exc).__name__,
+                          "why": "The precedent check could not run on this decision, so it "
+                                 "was not held to the record and seals no entry.",
+                          "score_meaning": "1.0 = the decision was not checked; not a "
+                                           "measure of severity"})]
+
+
 def build_lens(spec: Mapping[str, Any], ledger) -> bp.BindingPrecedentLens:
-    """The lens over a ledger's own decision and revocation read paths."""
-    lens = bp.BindingPrecedentLens(
+    """The watch-only lens over a ledger's own decision and revocation read
+    paths."""
+    lens = WatchOnlyPrecedentLens(
         name=spec["name"], version=spec["version"], profile=dict(spec["profile"]),
         precedent_source=bp.ledger_rows_source(ledger),
         regulation=spec["regulation"], authority=spec["authority"],

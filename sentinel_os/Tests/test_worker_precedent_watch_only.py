@@ -131,3 +131,35 @@ def test_the_env_switch_is_off_by_default_and_refuses_half_a_config(monkeypatch,
     monkeypatch.delenv("SENTINEL_PRECEDENT_RULEBOOK")
     with pytest.raises(pr.RulebookError, match="set together"):
         _precedent_spec_from_env()
+
+
+@pytest.mark.parametrize("read", ["get_decisions", "revoked_reviewers"])
+def test_a_check_that_fails_inside_the_lens_is_flagged_and_the_decision_recorded(
+        worker, monkeypatch, read):
+    """Retest 5, D1: a failing ledger read inside the lens used to escape
+    and stop the decision being written."""
+    harness, _, identity = worker
+    _submit(worker, "W-0", 600, 0.48, 0.99, "denied")       # the index is built
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("read failed")
+    monkeypatch.setattr(harness.ledger, read, broken)
+    result = _submit(worker, "W-6", 760, 0.30, 0.70, "denied")
+    monkeypatch.undo()
+    [finding] = _precedent_findings(result)
+    assert finding["classification"] == pr.CHECK_FAILED and finding["action"] == "flag"
+    assert finding["evidence"]["error"] == "RuntimeError"
+    assert result["decision_recorded"] and not result["governance_blocked"]
+    newest = harness.ledger.get_decisions(limit=1)[0]
+    assert newest["output"][bp.OUTPUT_KEY] == {identity: None}
+
+
+def test_the_watch_only_lens_has_the_plain_lens_content_hash(test_ledger, roster):
+    from cassette_forensics import compute_cassette_hash
+    from regulatory_cassette_interface import validate_regulatory_cassette
+    from witness_checks import sealed_lens
+    spec = pr.load_spec(RULEBOOK, roster)
+    watch_only = pr.build_lens(spec, test_ledger)
+    assert isinstance(watch_only, pr.WatchOnlyPrecedentLens)
+    assert compute_cassette_hash(validate_regulatory_cassette(watch_only)) == \
+        sealed_lens([], spec)["content_hash"]
