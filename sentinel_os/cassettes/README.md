@@ -20,7 +20,11 @@ manifest** declaring which opt-in surfaces the domain genuinely has:
 - `telephony_ingest` — ingests phone calls; owns the Twilio thresholds
   and the call-shaped scoring surface.
 - `routing_topology` — routes work through named queues.
-- `rl` — trains against a reward signal.
+- `rl` is no longer a kernel capability (ledger DR-G4-020): nothing
+  called `compute_reward`, so the contract moved to GSA-815, the IVR
+  application, which registers it with the validator as its own
+  opt-in capability. On the kernel alone, a manifest naming `rl` is
+  refused as an unknown capability.
 - `self_healing` — allows governed self-adjustment inside declared
   bounds.
 
@@ -43,10 +47,11 @@ approved-but-reduced — not just formal denials).
 ## The cassettes in this directory
 
 - `ivr_cassette.py` — the **reference implementation**: the domain
-  that happens to enable all four capabilities. A reference, not a
+  that happens to enable the most capabilities (telephony, routing,
+  self-healing). A reference, not a
   template other domains contort into.
 - `banking_cassette.py` — first cassette to use the split honestly:
-  routing + rl + self_healing, **no** telephony (no real banking call
+  routing + self_healing, **no** telephony (no real banking call
   data exists yet, so the capability is off rather than faked).
   Judges the same episodes as IVR by different rules — that
   difference is the point of the system, not a bug. A fraud escalation

@@ -34,6 +34,14 @@ class APIKeyManager:
                     "refusing to start with a silently-generated development key. "
                     "Set ICEBERG_API_KEYS=key:name explicitly."
                 )
+            # FORTRESS_ENV=production is the repo's production switch (sage_k
+            # uses it the same way): never start production on a generated key.
+            if os.getenv("FORTRESS_ENV") == "production":
+                raise RuntimeError(
+                    "ICEBERG_API_KEYS is not set and FORTRESS_ENV=production -- "
+                    "refusing to start with a generated development key. "
+                    "Set ICEBERG_API_KEYS=key:name explicitly."
+                )
             # Generate a default development key
             dev_key = self._generate_key()
             self.keys[dev_key] = {

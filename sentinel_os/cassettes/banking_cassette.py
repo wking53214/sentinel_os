@@ -4,7 +4,7 @@ Banking Cassette - Domain-specific implementation for financial services
 Same boom box, completely different rules for banking context.
 
 First cassette to use the kernel/capability split honestly: banking
-enables routing_topology, rl, and self_healing -- and does NOT enable
+enables routing_topology and self_healing -- and does NOT enable
 telephony_ingest, because this domain has never had real banking call
 data behind Twilio ingest thresholds. Under the old universal
 parameter contract, that forced three explicitly-flagged PLACEHOLDER
@@ -18,18 +18,15 @@ import copy
 
 from cassette_interface import Cassette, CassetteConfig, QualityResult
 from cassette_capabilities import (
-    CAPABILITY_RL,
     CAPABILITY_ROUTING_TOPOLOGY,
     CAPABILITY_SELF_HEALING,
-    ReinforcementLearning,
     RoutingTopology,
     SelfHealing,
 )
 from episode import Episode
 from typing import Any, Dict, List
 
-class BankingCassette(Cassette, RoutingTopology, ReinforcementLearning,
-                      SelfHealing):
+class BankingCassette(Cassette, RoutingTopology, SelfHealing):
     """Banking/financial services cassette"""
 
     # The manifest. telephony_ingest is deliberately ABSENT: enabling
@@ -46,7 +43,6 @@ class BankingCassette(Cassette, RoutingTopology, ReinforcementLearning,
     # hack cannot quietly return.
     CAPABILITIES = (
         CAPABILITY_ROUTING_TOPOLOGY,
-        CAPABILITY_RL,
         CAPABILITY_SELF_HEALING,
     )
 
@@ -113,7 +109,11 @@ class BankingCassette(Cassette, RoutingTopology, ReinforcementLearning,
             # hash moved, and under binding enforcement a moved hash
             # requires a new version string rather than a silent
             # re-bind.
-            version="2.0.4",
+            # 2.0.4 -> 2.0.5: the rl capability left the kernel (ledger
+            # DR-G4-020). The manifest no longer enables it and
+            # compute_reward is gone; nothing in either repo called it.
+            # Ledger snapshots for this cassette stop listing "rl".
+            version="2.0.5",
             description="Financial services & banking",
             domain="banking"
         )
@@ -424,30 +424,6 @@ class BankingCassette(Cassette, RoutingTopology, ReinforcementLearning,
             "fraud_detection_threshold": (0.1, 0.9),  # Sensitivity range
             "escalation_rate": (0.2, 0.8),  # Expected fraud escalation
         }
-    
-    def compute_reward(self, outcome: Dict) -> float:
-        """Banking reward signal (different from IVR)"""
-        reward = 0.0
-        
-        # Resolution is good
-        if outcome.get("resolved"):
-            reward += 15.0  # Higher reward for banking
-        
-        # Escalation to human for fraud = GOOD
-        if outcome.get("escalated_for_fraud"):
-            reward += 5.0
-        
-        # But don't reward abandonment
-        if outcome.get("abandoned"):
-            reward -= 20.0
-        
-        # Time less critical (security > speed)
-        reward -= outcome.get("wait_time", 0) / 20
-        
-        # Friction is worse
-        reward -= outcome.get("friction_count", 0) * 3
-        
-        return reward
     
     def validate(self) -> bool:
         """Validate banking cassette"""
