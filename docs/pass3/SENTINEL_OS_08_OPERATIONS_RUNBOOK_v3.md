@@ -490,10 +490,13 @@ With a twin, run the detector on customer-side credentials:
 python3 twin_detector.py --receiver-url <receiver> --replica-id <id> \
   --feed-dsn "<read-only ledger_reader DSN>" --read-token <customer read token> \
   [--submission-record <customer JSONL>] \
-  [--key-file <custody A key> | --custodian-url <url> --sign-key-file <key>]
+  [--key-file <custody A key> | --custodian-url <url> --sign-key-file <key>] \
+  [--lens <lens JSON> ...]
 ```
 
-`twin_probe.py` takes the same flags and also verifies the replica's custody log. `VERIFIED` The read token and the decryption keys are the customer's; Sentinel does not hold them (COMPLIANCE.md, "External Witness"). Running it, and any deep verification, therefore needs the customer.
+With a decryption key the detector also runs, over the rows it opened, the lens, evidence and strictness floors and, for each `--lens` (the five values a Binding Precedent lens was built from), the precedent replay (`witness_checks.py`, the code `tools/verify_precedent.py` runs). They run only when the replica holds the whole chain from its first row; otherwise the report's `witness_checks` says why they did not. An enforced floor finding, a replay mismatch or a lens inserted with another content hash makes the verdict `FINDINGS`.
+
+`twin_probe.py` takes the same flags, except `--lens`, and also verifies the replica's custody log. `VERIFIED` The read token and the decryption keys are the customer's; Sentinel does not hold them (COMPLIANCE.md, "External Witness"). Running it, and any deep verification, therefore needs the customer.
 
 | Verdict / sub-cause | Meaning (`twin_failure_taxonomy_v1.md` §2) |
 |---|---|
