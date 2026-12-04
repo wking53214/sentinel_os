@@ -14,8 +14,11 @@ The eight steps, and what each must show:
   3. Deny a case at least as strong as an approved precedent P. A disclosure
      citing P's hash is on the chain, the decision is blocked, and no
      decision row is written.
-  4. Resubmit it with a listed reason and a named reviewer. The decision row
-     is written carrying the break, the reason and the reviewer.
+  4. Resubmit it with a listed reason and a named reviewer, whose signature
+     over this case the sealed profile can check. The decision row is written
+     carrying the break, the reason, the reviewer and the signature. The same
+     case with the reviewer's name but no signature, or with a signature made
+     for another case, stays blocked.
   5. On a copy of the operator's rows, delete P, and separately alter P and
      re-seal the whole chain. Both are caught by the replay (recheck_rows)
      and by the twin detector holding an honest copy of the hashes.
@@ -81,6 +84,11 @@ PROFILE = {
     "cited_precedents": 5,
 }
 EXAMINER = "first-light:examiner"
+# The reviewer's key pair is generated for this run and never stored. Only
+# the public half goes into the profile the deck seals.
+REVIEWER = "underwriter:j.ortiz"
+_REVIEWER_PRIVATE, _REVIEWER_PUBLIC = tc.generate_signing_keypair()
+PROFILE["reviewers"] = {REVIEWER: _REVIEWER_PUBLIC}
 STRONGEST = {"credit_score": 800, "dti": 10, "ltv": 50, "reserves_months": 24}
 CONSISTENT_DECISIONS = 200
 
@@ -195,11 +203,15 @@ def _run_first_light():
         _episode("FL-break", STRONGEST, "deny"), issue_count=1)
     seen["after_step_3"] = _chain()
 
-    # Step 4: resubmit with a listed reason and a named reviewer.
+    # Step 4: resubmit with a listed reason and a named reviewer, who signs
+    # for this case as the step 3 finding described it.
+    shown = seen["step_3_result"]["regulatory_findings"][0]["evidence"]
+    signed = {"reason": "fraud_indicator", "reviewer": REVIEWER,
+              "signature": bp.sign_review(
+                  lens.identity, "FL-break-reviewed", shown["own_bands"], shown["outcome"],
+                  "fraud_indicator", REVIEWER, _REVIEWER_PRIVATE)}
     seen["step_4_result"] = harness.process(
-        _episode("FL-break-reviewed", STRONGEST, "deny",
-                 {"reason": "fraud_indicator", "reviewer": "underwriter:j.ortiz"}),
-        issue_count=1)
+        _episode("FL-break-reviewed", STRONGEST, "deny", signed), issue_count=1)
     seen["after_step_4"] = _chain()
 
     # Step 6: a new boot tries the same version with a changed factor list.
@@ -215,6 +227,16 @@ def _run_first_light():
     # The unchanged lens is still accepted on a new boot (control).
     seen["step_6_control"] = second_deck.insert(_lens(rebooted.ledger), MODE_LIVE)
     rebooted.shutdown()
+
+    # Step 4, attacked: the reviewer's name with no signature, then the
+    # signature the reviewer made for a different case.
+    seen["before_forgery"] = _chain()
+    seen["unsigned_result"] = harness.process(
+        _episode("FL-break-unsigned", STRONGEST, "deny",
+                 {"reason": "fraud_indicator", "reviewer": REVIEWER}), issue_count=1)
+    seen["replayed_result"] = harness.process(
+        _episode("FL-break-replayed", STRONGEST, "deny", signed), issue_count=1)
+    seen["after_forgery"] = _chain()
     seen["before_step_8"] = _chain()
 
     # Step 8: restart with the lens switched off, record one decision.
@@ -343,6 +365,43 @@ def test_step_4_reviewed_break_is_recorded_with_reason_and_reviewer(light):
     assert entry["reviewer"] == "underwriter:j.ortiz"
     assert entry["binding"] is False
     assert entry["against"][0] == _precedent_p(light)["current_hash"]
+
+
+def test_step_4_acknowledgment_is_the_reviewers_signature_not_a_name(light):
+    entry = _entry(_decisions(light["after_step_4"])[-1], light)
+    assert entry["subject"] == "FL-break-reviewed"
+    # anyone with the sealed profile can check who acknowledged this break
+    assert tc.verify_signature(
+        bp.review_payload(light["identity"], entry["subject"], entry["bands"],
+                          entry["outcome"], entry["reason"], entry["reviewer"]),
+        entry["review_signature"], PROFILE["reviewers"][entry["reviewer"]]) is True
+
+    # the name without the signature, and a signature made for another case
+    for result, refused in ((light["unsigned_result"], bp.REJECTED_UNSIGNED),
+                            (light["replayed_result"], bp.REJECTED_SIGNATURE)):
+        assert result["governance_blocked"] is True
+        [finding] = result["regulatory_findings"]
+        assert finding["classification"] == "precedent_break_unexplained"
+        assert finding["action"] == "block"
+        assert finding["evidence"]["review_refused"] == refused
+    added = light["after_forgery"][len(light["before_forgery"]):]
+    assert [row["record_kind"] for row in added] == ["regulatory_disclosure"] * 2
+    assert len(_decisions(light["after_forgery"])) == len(_decisions(light["before_forgery"]))
+
+
+def test_step_4_operator_cannot_write_an_acknowledgment_the_reviewer_did_not_sign(light):
+    honest = light["after_step_4"]
+    assert _recheck(honest, light)["ok"] is True
+    for forge in (lambda e: e.pop("review_signature"),
+                  lambda e: e.update(reason="collateral_defect"),
+                  lambda e: e.update(subject="FL-somebody-else")):
+        operator = copy.deepcopy(honest)
+        row = _decisions(operator)[-1]
+        forge(_entry(row, light))
+        replay = _recheck(operator, light)
+        assert replay["ok"] is False
+        assert replay["mismatches"][0]["hash"] == row["current_hash"]
+        assert replay["mismatches"][0]["recomputed"]["status"] == bp.STATUS_BREAK_UNEXPLAINED
 
 
 def test_no_break_landed_without_a_finding(light):

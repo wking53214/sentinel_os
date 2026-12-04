@@ -103,7 +103,7 @@ def statement_payload(rows: Iterable[Mapping[str, Any]], decision_hash: str,
 
     footing = {key: own[key] for key in ("bands", "outcome", "status", "binding",
                                          "against", "against_count")}
-    for key in ("reason", "reviewer"):
+    for key in ("reason", "reviewer", "subject", "review_signature"):
         if key in own:
             footing[key] = own[key]
     return {

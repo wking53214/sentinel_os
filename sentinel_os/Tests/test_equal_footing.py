@@ -254,6 +254,27 @@ def test_statement_counts_earlier_decisions_that_were_not_compared(record, keys)
     assert _verify(statement, record, keys) == {"ok": True, "problems": []}
 
 
+def test_statement_carries_the_reviewers_signature_for_the_reader_to_check(keys):
+    reviewer_private, reviewer_public = generate_signing_keypair()
+    profile = dict(copy.deepcopy(PROFILE), reviewers={"j.ortiz": reviewer_public})
+    made = Record()
+    made.lens._profile = profile
+    made.decide(MIDDLE, "approve")
+    bands, _ = bp.bands_for(STRONG, profile)
+    denied = made.decide(STRONG, "deny", {
+        "reason": "fraud_indicator", "reviewer": "j.ortiz",
+        "signature": bp.sign_review(made.identity, "app", bands, bp.OUTCOME_ADVERSE,
+                                    "fraud_indicator", "j.ortiz", reviewer_private)})
+    statement = ef.build_statement(made.rows, denied, made.identity, profile, LENS_HASH, *keys)
+    footing = statement["footing"]
+    assert footing["status"] == bp.STATUS_BREAK_ACKNOWLEDGED and footing["subject"] == "app"
+    assert ef.verify_signature(
+        bp.review_payload(made.identity, footing["subject"], footing["bands"],
+                          footing["outcome"], footing["reason"], footing["reviewer"]),
+        footing["review_signature"], reviewer_public) is True
+    assert ef.verify_statement(statement, made.rows, profile, LENS_HASH, keys[1])["ok"] is True
+
+
 def test_pool_digest_is_a_full_sha256_and_moves_with_any_entry(record):
     pool = bp.precedents_from_rows(record.rows, record.identity)
     digest = ef.pool_digest(pool)

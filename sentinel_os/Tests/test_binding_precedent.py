@@ -34,6 +34,7 @@ from regulatory_cassette_interface import (
 from regulatory_cassettes import LENSES
 from regulatory_cassettes import binding_precedent as bp
 from regulatory_cassettes.binding_precedent import BindingPrecedentLens
+from twin_custody import generate_signing_keypair
 
 PROFILE = {
     "factors": {
@@ -497,6 +498,164 @@ def test_recheck_trusts_recorded_facts_and_checks_what_follows_from_them():
     entry["outcome"] = bp.OUTCOME_ADVERSE
     result = bp.recheck_rows(rows, book.lens.identity, PROFILE)
     assert result["ok"] is False and result["mismatches"][0]["hash"] == "h1"
+
+
+# --- who may acknowledge -----------------------------------------------------
+
+REVIEWER = "underwriter:j.ortiz"
+
+
+@pytest.fixture
+def roster():
+    """A profile that declares one reviewer, and that reviewer's private key.
+    The pair is generated per test; no key is written in this file."""
+    private, public = generate_signing_keypair()
+    return dict(copy.deepcopy(PROFILE), reviewers={REVIEWER: public}), private
+
+
+def _signed(book, private, fields=STRONG, decision="deny", reason="fraud_indicator",
+            subject="app", identity=None):
+    bands, _ = bp.bands_for(fields, PROFILE)
+    return {"reason": reason, "reviewer": REVIEWER,
+            "signature": bp.sign_review(
+                identity or book.lens.identity, subject, bands,
+                bp.outcome_of({"decision": decision}, PROFILE), reason, REVIEWER, private)}
+
+
+def test_roster_is_part_of_the_validated_profile(roster):
+    profile, _ = roster
+    assert bp.profile_violations(profile) == []
+    validate_regulatory_cassette(Book(profile).lens)
+    for bad, expected in [
+        (dict(profile, reviewers=[REVIEWER]), "must be a mapping"),
+        (dict(profile, reviewers={REVIEWER: "not a key"}), "base64 Ed25519 public key"),
+        (dict(profile, reviewers={REVIEWER: 7}), "base64 Ed25519 public key"),
+        (dict(profile, reviewers={" ": profile["reviewers"][REVIEWER]}), "non-empty, trimmed"),
+    ]:
+        assert any(expected in v for v in bp.profile_violations(bad)), expected
+
+
+def test_a_profile_that_blocks_must_say_who_may_lift_the_block(roster):
+    profile, _ = roster
+    assert bp.profile_violations(dict(profile, on_break="block")) == []
+    unnamed = dict(copy.deepcopy(PROFILE), on_break="block")
+    assert any("requires declared reviewers" in v for v in bp.profile_violations(unnamed))
+    with pytest.raises(RegulatoryValidationError):
+        validate_regulatory_cassette(Book(unnamed).lens)
+
+
+def test_signed_review_acknowledges_and_is_recorded_with_its_signature(roster):
+    profile, private = roster
+    book = Book(profile)
+    book.decide(MIDDLE, "approve")
+    review = _signed(book, private)
+    entry = book.decide(STRONG, "deny", review)
+    assert entry["status"] == bp.STATUS_BREAK_ACKNOWLEDGED
+    assert entry["reviewer"] == REVIEWER and entry["subject"] == "app"
+    assert entry["review_signature"] == review["signature"]
+    assert "review_refused" not in entry
+
+
+def test_a_name_and_a_reason_are_not_enough_once_reviewers_are_declared(roster):
+    profile, private = roster
+    other_private, _ = generate_signing_keypair()
+    cases = [
+        ({"reason": "fraud_indicator", "reviewer": REVIEWER}, bp.REJECTED_UNSIGNED),
+        ({"reason": "fraud_indicator", "reviewer": REVIEWER, "signature": ""},
+         bp.REJECTED_UNSIGNED),
+        ({"reason": "fraud_indicator", "reviewer": REVIEWER, "signature": "AAAA"},
+         bp.REJECTED_SIGNATURE),
+        ({"reason": "fraud_indicator", "reviewer": REVIEWER, "signature": "not base64 !"},
+         bp.REJECTED_SIGNATURE),
+        ({"reason": "fraud_indicator", "reviewer": "someone.else", "signature": "AAAA"},
+         bp.REJECTED_REVIEWER),
+        ({"reason": "fraud_indicator", "signature": "AAAA"}, bp.REJECTED_REVIEWER),
+        ({"reason": "did not like it", "reviewer": REVIEWER}, bp.REJECTED_REASON),
+    ]
+    probe = Book(profile)
+    forgeries = [
+        _signed(probe, other_private),                               # another key
+        _signed(probe, private, subject="another-case"),             # another case
+        _signed(probe, private, fields=MIDDLE),                      # other facts
+        _signed(probe, private, decision="approve"),                 # other outcome
+        _signed(probe, private, identity="regulatory:mortgage_precedent:9.9"),
+        dict(_signed(probe, private, reason="unverifiable_income"), reason="fraud_indicator"),
+    ]
+    cases += [(forged, bp.REJECTED_SIGNATURE) for forged in forgeries]
+    for review, refused in cases:
+        book = Book(profile)
+        book.decide(MIDDLE, "approve")
+        entry = book.decide(STRONG, "deny", review)
+        assert entry["status"] == bp.STATUS_BREAK_UNEXPLAINED, review
+        assert entry["review_refused"] == refused, review
+        assert "reviewer" not in entry and "review_signature" not in entry
+
+
+def test_block_is_lifted_only_by_the_reviewers_signature(roster):
+    profile, private = roster
+    book = Book(dict(profile, on_break="block"))
+    book.decide(MIDDLE, "approve")
+    named_only = {"reason": "fraud_indicator", "reviewer": REVIEWER}
+    [finding] = book.lens.review(book.material(STRONG, "deny", named_only))
+    assert finding.action == ACTION_BLOCK
+    assert finding.evidence["review_refused"] == bp.REJECTED_UNSIGNED
+    [finding] = book.lens.review(book.material(STRONG, "deny", _signed(book, private)))
+    assert finding.action == ACTION_FLAG
+    assert finding.classification == "precedent_break_acknowledged"
+    assert finding.evidence["review_signature"]
+
+
+def test_signed_exception_can_move_the_bar_and_an_unsigned_one_cannot(roster):
+    profile, private = roster
+    book = Book(profile)
+    book.decide(MIDDLE, "deny")
+    unsigned = book.decide(WEAK, "approve",
+                           {"reason": "policy_bar_lowered", "reviewer": REVIEWER})
+    assert unsigned["status"] == bp.STATUS_EXCEPTION_UNEXPLAINED and unsigned["binding"] is False
+    signed = book.decide(WEAK, "approve", _signed(book, private, fields=WEAK,
+                                                  decision="approve",
+                                                  reason="policy_bar_lowered"))
+    assert signed["status"] == bp.STATUS_EXCEPTION_ACKNOWLEDGED and signed["binding"] is True
+
+
+def test_replay_checks_the_reviewers_signature_from_the_row_alone(roster):
+    profile, private = roster
+    other_private, _ = generate_signing_keypair()
+    book = Book(profile)
+    book.decide(MIDDLE, "approve")
+    book.decide(STRONG, "deny", _signed(book, private))
+    book.decide(STRONG, "deny")
+    assert bp.recheck_rows(book.rows, book.lens.identity, profile)["ok"] is True
+
+    def forged(change):
+        rows = copy.deepcopy(book.rows)
+        change(rows)
+        return bp.recheck_rows(rows, book.lens.identity, profile)
+
+    def entry_of(rows, index):
+        return rows[index]["output"][bp.OUTPUT_KEY][book.lens.identity]
+
+    # an operator writes "acknowledged" onto a break nobody signed for
+    written = forged(lambda rows: entry_of(rows, 2).update(
+        status=bp.STATUS_BREAK_ACKNOWLEDGED, reason="fraud_indicator", reviewer=REVIEWER))
+    assert written["ok"] is False and written["mismatches"][0]["hash"] == "h2"
+    # ... or signs it with a key that is not the reviewer's
+    self_signed = forged(lambda rows: entry_of(rows, 2).update(
+        status=bp.STATUS_BREAK_ACKNOWLEDGED, reason="fraud_indicator", reviewer=REVIEWER,
+        subject="app", review_signature=_signed(book, other_private)["signature"]))
+    assert self_signed["ok"] is False
+    # ... or changes the reason on a break that was honestly signed
+    assert forged(lambda rows: entry_of(rows, 1).update(
+        reason="unverifiable_income"))["ok"] is False
+    assert forged(lambda rows: entry_of(rows, 1).pop("review_signature"))["ok"] is False
+
+
+def test_without_a_roster_the_reviewer_is_a_name_and_the_entry_says_so():
+    book = Book()
+    book.decide(MIDDLE, "approve")
+    entry = book.decide(STRONG, "deny", {"reason": "fraud_indicator", "reviewer": "j.ortiz"})
+    assert entry["status"] == bp.STATUS_BREAK_ACKNOWLEDGED
+    assert "review_signature" not in entry and "subject" not in entry
 
 
 # --- the index ---------------------------------------------------------------

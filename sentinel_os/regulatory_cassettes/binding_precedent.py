@@ -16,6 +16,18 @@ from the profile's fixed list and a named reviewer; otherwise it is recorded
 as unexplained. Nothing here decides whether a departure was justified. It
 makes the departure visible, and impossible to record without a finding.
 
+Who may acknowledge. A profile may declare `reviewers`: reviewer name ->
+Ed25519 public key. Then a reason and a name are not enough: the review must
+carry that reviewer's signature over this lens identity, this case, its
+bands, its outcome and the reason (review_payload). The roster is part of
+the sealed profile, the signature is recorded in the entry, and the replay
+checks it again from the row alone, so neither the party submitting the case
+nor the operator writing the row can acknowledge a departure on a reviewer's
+behalf. A profile that blocks on a break must declare reviewers: a block any
+submitter can lift is not a block. Without a roster (flag mode only) the
+reviewer is a name and nothing more, and the entry says so by carrying no
+signature.
+
 A decision that cannot be compared (a declared factor is missing, or the
 outcome is neither a declared favourable nor a declared adverse value) is
 also a finding. Leaving a field out would otherwise be the cheapest way past
@@ -59,6 +71,8 @@ inserts it. It is a first-light capability, exercised by its tests.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import bisect
 import json
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
@@ -73,6 +87,7 @@ from regulatory_cassette_interface import (
     RegulatoryCassetteConfig,
     RegulatoryFinding,
 )
+from twin_custody import sign, verify_signature
 
 CHECK_NAME = "binding_precedent"
 OUTPUT_KEY = "live_lenses"
@@ -93,6 +108,16 @@ STATUS_NOT_COMPARABLE = "not_comparable"
 # Optional profile key: what a not-comparable decision's finding does.
 ON_NOT_COMPARABLE_KEY = "on_not_comparable"
 
+# Optional profile key: who may acknowledge a departure, name -> Ed25519
+# public key (base64, as twin_custody.generate_signing_keypair returns it).
+REVIEWERS_KEY = "reviewers"
+REVIEW_STATEMENT = "binding-precedent-review/1"
+
+REJECTED_REASON = "reason_not_listed"
+REJECTED_REVIEWER = "reviewer_not_declared"
+REJECTED_UNSIGNED = "signature_missing"
+REJECTED_SIGNATURE = "signature_invalid"
+
 BASELINE_PREFIX = "baseline:"
 BASELINE_UNMET = "baseline:unmet"
 
@@ -106,6 +131,15 @@ _REQUIRED_PROFILE_KEYS = (
 # ---------------------------------------------------------------------------
 # Profile validation
 # ---------------------------------------------------------------------------
+
+def _is_public_key(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        return len(base64.b64decode(value, validate=True)) == 32
+    except (binascii.Error, ValueError):
+        return False
+
 
 def profile_violations(profile: Any) -> List[str]:
     """Every reason this profile cannot be used. Empty means usable."""
@@ -158,6 +192,19 @@ def profile_violations(profile: Any) -> List[str]:
         value = profile[key]
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
             found.append(f"{key} must be a positive integer")
+
+    reviewers = profile.get(REVIEWERS_KEY, {})
+    if not isinstance(reviewers, dict):
+        found.append(f"{REVIEWERS_KEY} must be a mapping of reviewer name to public key")
+    else:
+        for name, key in reviewers.items():
+            if not isinstance(name, str) or not name.strip() or name != name.strip():
+                found.append(f"{REVIEWERS_KEY} name {name!r} must be a non-empty, trimmed string")
+            if not _is_public_key(key):
+                found.append(f"{REVIEWERS_KEY}['{name}'] must be a base64 Ed25519 public key")
+        if profile["on_break"] == ACTION_BLOCK and not reviewers:
+            found.append(f"on_break '{ACTION_BLOCK}' requires declared {REVIEWERS_KEY}: a block "
+                         f"that any submitter can lift with a name is not a block")
 
     if profile.get(ON_NOT_COMPARABLE_KEY, ACTION_FLAG) not in (ACTION_FLAG, ACTION_BLOCK):
         found.append(f"{ON_NOT_COMPARABLE_KEY} must be '{ACTION_FLAG}' or '{ACTION_BLOCK}'")
@@ -219,19 +266,66 @@ def at_least_as_strong(a: Mapping[str, int], b: Mapping[str, int],
     return _at_least(_strength(a, profile), _strength(b, profile))
 
 
-def _acknowledged(review: Any, reasons: List[str]) -> bool:
-    return (isinstance(review, dict)
-            and review.get("reason") in reasons
-            and isinstance(review.get("reviewer"), str)
-            and bool(review["reviewer"].strip()))
+def review_payload(identity: str, subject_id: str, bands: Mapping[str, int],
+                   outcome: str, reason: str, reviewer: str) -> Dict[str, Any]:
+    """What a reviewer signs: this rulebook, this case, these banded facts,
+    this outcome, this reason. A signature for one case, or for one reading
+    of its facts, is no use for another."""
+    return {"statement": REVIEW_STATEMENT, "lens_identity": identity,
+            "subject": subject_id,
+            "bands": {name: int(bands[name]) for name in sorted(bands)},
+            "outcome": outcome, "reason": reason, "reviewer": reviewer}
+
+
+def sign_review(identity: str, subject_id: str, bands: Mapping[str, int], outcome: str,
+                reason: str, reviewer: str, signing_priv_b64: str) -> str:
+    """The reviewer's signature, made with the reviewer's own private key."""
+    return sign(review_payload(identity, subject_id, bands, outcome, reason, reviewer),
+                signing_priv_b64)
+
+
+def _acknowledgment(review: Any, reasons: List[str], profile: Mapping[str, Any],
+                    identity: Optional[str], subject_id: Optional[str],
+                    bands: Mapping[str, int], outcome: str
+                    ) -> Tuple[bool, Optional[str], Optional[str]]:
+    """(acknowledged, signature that proved it, why a declared-roster review
+    was refused). With no roster declared, a listed reason and a name are
+    all there is to check, as before."""
+    named = (isinstance(review, dict) and isinstance(review.get("reviewer"), str)
+             and bool(review["reviewer"].strip()))
+    roster = profile.get(REVIEWERS_KEY) or {}
+    if not roster:
+        return bool(named and review.get("reason") in reasons), None, None
+    if not isinstance(review, dict):
+        return False, None, None
+    if review.get("reason") not in reasons:
+        return False, None, REJECTED_REASON
+    reviewer = review["reviewer"].strip() if named else None
+    if reviewer not in roster:
+        return False, None, REJECTED_REVIEWER
+    signature = review.get("signature")
+    if not isinstance(signature, str) or not signature:
+        return False, None, REJECTED_UNSIGNED
+    try:
+        proven = verify_signature(
+            review_payload(str(identity), str(subject_id), bands, outcome,
+                           review["reason"], reviewer),
+            signature, roster[reviewer])
+    except Exception:  # an unreadable signature or key proves nothing
+        proven = False
+    return (True, signature, None) if proven else (False, None, REJECTED_SIGNATURE)
 
 
 def evaluate(bands: Mapping[str, int], outcome: str, review: Any,
-             pool: List[Mapping[str, Any]], profile: Mapping[str, Any]) -> Dict[str, Any]:
+             pool: List[Mapping[str, Any]], profile: Mapping[str, Any], *,
+             identity: Optional[str] = None, subject_id: Optional[str] = None
+             ) -> Dict[str, Any]:
     """One decision against the pool. Returns its entry (JSON-safe).
 
     pool is every earlier entry under the same lens identity, oldest first,
-    each a mapping with "hash", "bands", "outcome" and "binding".
+    each a mapping with "hash", "bands", "outcome" and "binding". identity
+    and subject_id are what a reviewer's signature is checked against when
+    the profile declares reviewers; they are not used otherwise.
     """
     mine = _strength(bands, profile)
     favourable = [p for p in pool if p["binding"] and p["outcome"] == OUTCOME_FAVOURABLE]
@@ -266,15 +360,22 @@ def evaluate(bands: Mapping[str, int], outcome: str, review: Any,
         entry.update(status=STATUS_CONSISTENT, binding=True)
         return entry
 
-    if _acknowledged(review, reasons):
+    acknowledged, signature, refused = _acknowledgment(
+        review, reasons, profile, identity, subject_id, bands, outcome)
+    if acknowledged:
         entry.update(
             status=f"{kind}_acknowledged",
             binding=(kind == "exception" and review["reason"] in profile["bar_moving_reasons"]),
             reason=review["reason"],
             reviewer=review["reviewer"].strip(),
         )
+        if signature is not None:
+            # what the replay needs to check the signature from the row alone
+            entry.update(subject=str(subject_id), review_signature=signature)
     else:
         entry.update(status=f"{kind}_unexplained", binding=False)
+        if refused is not None:
+            entry["review_refused"] = refused
     return entry
 
 
@@ -429,7 +530,8 @@ class PrecedentIndex:
         if rows:
             self.last_hash = rows[-1].get("current_hash")
 
-    def assess(self, bands: Mapping[str, int], outcome: str, review: Any) -> Dict[str, Any]:
+    def assess(self, bands: Mapping[str, int], outcome: str, review: Any,
+               subject_id: Optional[str] = None) -> Dict[str, Any]:
         mine = _strength(bands, self.profile)
         follows = (any(_at_least(mine, held) for held in self._favourable)
                    or any(_at_least(mine, point) for point in self._baseline))
@@ -439,7 +541,8 @@ class PrecedentIndex:
             departs = not follows and (bool(self._baseline) or any(
                 _at_least(held, mine) for held in self._adverse))
         if departs:
-            return evaluate(bands, outcome, review, self.entries, self.profile)
+            return evaluate(bands, outcome, review, self.entries, self.profile,
+                            identity=self.identity, subject_id=subject_id)
         return {"bands": {name: int(bands[name]) for name in sorted(bands)},
                 "outcome": outcome, "pool_size": len(self.entries),
                 "against": [], "against_count": 0,
@@ -475,8 +578,10 @@ def recheck_rows(rows: Iterable[Mapping[str, Any]], identity: str,
         if recorded is None or recorded.get("status") == STATUS_NOT_COMPARABLE:
             continue
         checked += 1
-        review = {"reason": recorded.get("reason"), "reviewer": recorded.get("reviewer")}
-        expected = evaluate(recorded["bands"], recorded["outcome"], review, pool, profile)
+        review = {"reason": recorded.get("reason"), "reviewer": recorded.get("reviewer"),
+                  "signature": recorded.get("review_signature")}
+        expected = evaluate(recorded["bands"], recorded["outcome"], review, pool, profile,
+                            identity=identity, subject_id=recorded.get("subject"))
         differing = sorted(key for key in ("status", "binding", "against", "against_count",
                                            "pool_size")
                            if recorded.get(key) != expected.get(key))
@@ -560,7 +665,7 @@ class BindingPrecedentLens(RegulatoryCassette):
             # Never drop old precedent to make room: stop comparing, loudly.
             return not_comparable("pool_limit_reached", pool_size), index
         review = material.input_fields.get(profile["review_field"])
-        return index.assess(bands, outcome, review), index
+        return index.assess(bands, outcome, review, material.subject_id), index
 
     @staticmethod
     def _key(material: DecisionMaterial) -> str:
@@ -625,7 +730,7 @@ class BindingPrecedentLens(RegulatoryCassette):
             "score_meaning": "1.0 = the decision departs from recorded precedent; "
                              "not a measure of severity and not a legal conclusion",
         }
-        for key in ("reason", "reviewer"):
+        for key in ("reason", "reviewer", "review_signature", "review_refused"):
             if key in entry:
                 evidence[key] = entry[key]
         return [RegulatoryFinding(
