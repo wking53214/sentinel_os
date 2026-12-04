@@ -16,7 +16,7 @@ from governance import floor_policy as fp
 from governance.evidence_floor import UNEVIDENCED, evidence_floor_findings
 from governance.lens_floor import lens_floor_findings
 from governance_harness import GovernanceHarness
-from Tests.test_floor_policy import (OFFICER, PG_CONFIG, StubDecider, _chain,  # noqa: F401  (marked_ledger: fixture)
+from Tests.test_floor_policy import (OFFICER, PG_CONFIG, StubDecider,  # noqa: F401  (marked_ledger: fixture)
                                      marked_ledger, marker)
 
 
@@ -103,7 +103,7 @@ def _decide(harness, episode_id, with_events):
     return harness.ledger.get_decisions(limit=1)[0]["id"]
 
 
-def test_the_chain_reports_then_enforces_a_decision_without_its_evidence(marked_ledger):
+def test_the_chain_reports_then_enforces_a_decision_without_its_evidence(marked_ledger):  # noqa: F811
     harness = GovernanceHarness(PG_CONFIG, MortgageCassette())
     harness.decider = StubDecider()
     _decide(harness, "EV-1", with_events=False)             # before any evidence: owes none
