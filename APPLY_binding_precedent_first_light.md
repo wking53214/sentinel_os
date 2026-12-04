@@ -30,6 +30,39 @@ without a disclosed finding, and each person can be given a signed statement tha
    back from the ledger matches the one given at decision time.
 6. This note.
 
+Steps 7 to 14 were authorized by the owner on 2026-12-04, from a list of open items: keep the lens floor a report and build the
+floor marker; build the authenticated reviewer, the missing-factor finding and the indexed bar; close ratchet gaps 2 and 5; add
+the witness replay and the documents.
+
+7. `binding_precedent.py`: a decision that cannot be compared is a finding. A case that leaves out a declared factor, or records
+   an outcome the profile does not declare, used to pass in silence. `review` now returns `precedent_not_comparable` naming the
+   cause, with the profile's optional `on_not_comparable` action ("flag" by default, or "block"). `comparability(rows, identity)`
+   counts screened, compared and not-compared decisions by cause. The statement counts earlier decisions that were not compared.
+8. `binding_precedent.py`: the indexed bar. `PrecedentIndex` holds every comparable entry and the two frontiers (weakest binding
+   approvals, strongest binding refusals), is built once from the record and then reads only rows it has not seen. `pool_limit`
+   is now a loud limit: at the limit each further decision is recorded as not comparable (`pool_limit_reached`) and no precedent
+   drops out. `annotate` and the `review` that follows are one assessment and one read.
+9. `binding_precedent.py`, `equal_footing.py`: the authenticated reviewer. A profile may declare `reviewers` (name to Ed25519
+   public key). With a roster, a break or exception is acknowledged only by a listed reason from a declared reviewer whose
+   signature over this case (lens identity, subject, bands, outcome, reason) verifies. The signature is recorded in the entry,
+   so the replay and the statement check who acknowledged it from the row alone. A refused review is disclosed with its cause. A
+   profile with `on_break: "block"` must declare reviewers. Without a roster the reviewer is a name, as before.
+10. `governance/floor_policy.py`, `governance/lens_floor.py`, `governance/ledger_postgres.py`, `canonical_fields.py`: the floor
+    marker. A `floor_policy` row records that a floor is `enforced` or only at `report` from that row forward, and who decided
+    (`PostgreSQLLedger.record_floor_policy`). For the lens floor, an unscreened decision after an `enforced` row is a violation
+    in `verify_chain`; one before it stays under `unscreened`. A later `report` row releases it. A row that names no one changes
+    nothing. Nothing writes the marker at boot.
+11. `governance/ledger_postgres.py`: the code-hash floor (ratchet gap 2). Once a cassette version is bound with a code hash,
+    `bind_cassette_version` refuses a later load that presents none, the same conflict as a different hash.
+12. `Tests/test_repository_ratchets.py` and its baseline: repository ratchets (gap 5). Every test skip site (26) and every test,
+    fault-injection or override switch in a production module (5) is recorded; a new one fails, and so does a recorded one that
+    is gone. Nothing is removed by this step.
+13. `tools/verify_precedent.py`, `AUDIT_PLAYBOOK.md`, `README.md`, `COMPLIANCE.md`: the witness-side replay. From a ledger
+    export and the lens as declared, with no database, it checks the lens against the content hash recorded at insertion,
+    re-runs the rule over the rows, reads the lens floor and its markers, and can check a statement against a pinned key. It
+    prints `CONSISTENT` or `INCONSISTENT`. The playbook gains checks 7.9 and 7.10.
+14. This note, extended.
+
 ## First light result
 All eight steps pass on the real write path (PostgreSQL 16, immutability script applied, real deck and harness, mortgage
 cassette, attestation enforced with the suite's test key).
@@ -46,6 +79,8 @@ cassette, attestation enforced with the suite's test key).
 | 8 | New boot with no deck records a decision; then a removal row; then another decision | First row reported UNSCREENED; row after the removal not reported |
 
 ## Deviations from the Phase 0 plan
+The first and fourth entries below were true at step 6. Steps 10 and 9 have since changed them; see "Deviations in steps 7 to
+13".
 - **Lens floor is a report, not a chain violation.** Addendum A of the Phase 0 record said the verifier would report an
   unscreened decision as a violation. The first version did that. In the full suite it made the pre-existing
   `Tests/test_governance_harness_stress.py::test_concurrent_ledger_writes_from_multiple_harnesses_at_volume` fail, because the
@@ -61,31 +96,61 @@ cassette, attestation enforced with the suite's test key).
 - **Reviewer is a string in the episode**, not a human-selection ledger row. The reason and reviewer arrive in the episode's
   attributes under the profile's `review_field`.
 
+## Deviations in steps 7 to 13
+- **The reviewer is authenticated by signature, not by the human-selection row (step 9).** The owner's option named the existing
+  human-selection ledger row. `record_human_selection` needs a `governance_decision` parent, and a blocked break has none. Its
+  `selected_by` is a string the caller supplies, authenticated only as "written by the deployment". A reviewer signature checked
+  against a roster sealed in the lens profile was built instead: the operator cannot produce it, and anyone holding the profile
+  can check it. Cost: changing the roster means a new lens version, which starts a new pool.
+- **The floor marker is an entry in `CONTRACT_CANONICAL_FIELDS`, not a new canonical form (step 10).** Phase 0 said "modelled on
+  the attestation marker". That marker has its own field list and its own branch at each of the three recompute sites. Rule 3
+  says never a second list, so the marker is one more line in the existing fixed-form list and is written through the existing
+  shared path. It is not a contract row; the list's comment says so. `get_contract_rows` filters by counterparty and never
+  returns it.
+- **The floor marker is generic in name only (step 10).** `KNOWN_FLOORS` is `("lens",)`. Held gaps 3 (epistemic mode) and 4
+  (evidence) each need their own check before their name is added. Neither was built.
+- **Gap 5 pins, it does not remove (step 12).** The 26 skip sites and 5 production switches are all still there.
+
 ## Behaviour that changes on existing paths
 - A governed decision judged through a `RegulatoryDeck` now has `live_lenses` in its hashed `output`. This includes the
   worker's CFPB path: its rows gain `{"regulatory:cfpb-ecoa-reg-b:1.0.0": null}`. Rows written before this change are untouched
   and verify as before. Without a deck the row and the `_write_decision` call are exactly what they were.
 - `verify_chain` returns one more key, `unscreened`. `scripts/verify_ledger.py` prints those rows with a `?` prefix.
 - `GovernedJudgment` has one more field, defaulted.
+- Step 11: `bind_cassette_version` raises a binding conflict where it used to return `exists`, in one case: the version was
+  first bound with a code hash and the later load presents none. Both in-repo callers always send one.
+- Step 10: `verify_chain` can report an unscreened decision as a violation, only on a ledger where someone has recorded an
+  `enforced` floor_policy row. No code path writes one.
+- Step 13: `COMPLIANCE.md` is re-stamped at `main` @ `49697f4`. The pull request's CI had failed on the document freshness gate
+  (`tools/doc_freshness.py`) from step 2 onward, and on nothing else; the suite, ruff and bandit passed there.
 
 ## Existing tests edited
-None.
+No test that existed before this branch was edited. Two tests this branch added in steps 1 and 5 were edited by later steps,
+under rule 6:
+- Step 7: `Tests/test_binding_precedent.py::test_lens_is_silent_on_consistent_and_not_comparable_decisions`. One assertion: the
+  not-comparable case now expects one finding. The name was left as it was.
+- Step 9: `Tests/test_binding_precedent_first_light.py`. The profile declares its reviewer (block mode now requires one), and
+  the step 4 review carries the reviewer's signature. Six lines replaced; the other first-light assertions are unchanged.
 
 ## Tests added
-105, all passing.
-- 49 in `Tests/test_binding_precedent.py` (no database)
+163, all passing.
+- 69 in `Tests/test_binding_precedent.py` (no database)
 - 5 in `Tests/test_decision_row_names_live_lenses.py`
 - 15 in `Tests/test_lens_floor.py`
-- 20 in `Tests/test_equal_footing.py` (no database)
-- 16 in `Tests/test_binding_precedent_first_light.py`
+- 22 in `Tests/test_equal_footing.py` (no database)
+- 18 in `Tests/test_binding_precedent_first_light.py`
+- 20 in `Tests/test_floor_policy.py`
+- 3 in `Tests/test_code_hash_floor.py`
+- 4 in `Tests/test_repository_ratchets.py` (no database)
+- 7 in `Tests/test_verify_precedent_tool.py`
 
-Full suite at the end (`python -m pytest . ../tools` from `sentinel_os/`): 1341 passed, 22 skipped, 0 failed. Before this
-branch: 1236 passed, 22 skipped. The 22 skips are the same ones, unrelated to this work. `ruff==0.15.22 check .` and
-`bandit==1.9.4 -r . -c bandit.yaml` are clean.
+Full suite at the end of step 13 (`python -m pytest . ../tools` from `sentinel_os/`): 1399 passed, 22 skipped, 0 failed. At the
+end of step 6: 1341 passed. Before this branch: 1236 passed, 22 skipped. The 22 skips are the same ones, unrelated to this
+work. `ruff==0.15.22 check .` and `bandit==1.9.4 -r . -c bandit.yaml` are clean. `tools/doc_freshness.py` prints FRESH.
 
 ## Not touched
-No ledger column. No `OPTIONAL_HASHED_FIELDS` entry. No hard-coded key: the statement key is the caller's, and the tests
-generate a pair per run. No truncated hash. The lens is not in `regulatory_cassettes.LENSES` and `sentinel_worker.py` is
+No ledger column. No `OPTIONAL_HASHED_FIELDS` entry. No hard-coded key: the statement key is the caller's, reviewer keys are
+public keys in the profile, and the tests generate every pair per run. No truncated hash. The lens is not in `regulatory_cassettes.LENSES` and `sentinel_worker.py` is
 unchanged, so no worker inserts it and nothing is blocked outside the first-light test.
 
 ## Known limits
@@ -94,11 +159,18 @@ unchanged, so no worker inserts it and nothing is blocked outside the first-ligh
   row and no decision row.
 - The check in `judge` and the row write are not one transaction. Two concurrent decisions can each pass a check the other
   would have changed. `recheck_rows` is the authority and reports it afterwards.
-- The pool is read through `get_decisions(limit=pool_limit)`, a full read per decision. It is a window, not an index: past
-  `pool_limit` decisions the oldest precedent drops out silently and the replay disagrees. Production needs an indexed bar.
+- The index (step 8) is per process and in memory. A new boot rebuilds it from the whole record. Past `pool_limit` every
+  decision is recorded as not comparable until the profile is replaced under a new version.
+- A reviewer signature proves the holder of a declared key signed for this case. It does not prove the key is still held by
+  that person, and there is no revocation short of a new lens version.
 - The pool is scoped by lens identity only, across nodes and customers. Per-customer pools need the customer cassette lock.
 - The statement is checked against rows; the rows must be verified separately (`verify_chain`, or the customer's copy through
-  `twin_custody.verify_rows`). The witness side was not extended to run the replay or the lens floor itself.
+  `twin_custody.verify_rows`). `tools/verify_precedent.py` (step 13) runs the replay and the lens floor on a copy, but the twin
+  receiver itself does not: nothing runs them automatically as rows arrive.
+- The lens floor is enforced only where a person has recorded it. `twin_custody.verify_rows` does not read floor_policy rows;
+  the offline tool and `verify_chain` do. Enforcing the floor on a ledger with old unexplained gaps is safe, since only rows
+  after the marker count, but a deployment that runs one node both with and without a deck will then fail verification.
+- Nothing calls `record_floor_policy`. There is no command for it yet; it is a library call.
 - The statement signer in first light is a key generated by the test. Who holds that key in production is undecided, and it
   must not be the operator alone.
 - Lens floor: a lens version change counts as a removal of the old version and is owed a removal row. A deployment that runs
