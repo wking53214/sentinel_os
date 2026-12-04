@@ -15,6 +15,23 @@ over {replica_id, primary_id, nonce, requester}. The custodian verifies it
 against the customer signing key registered for that replica. Nonces are
 single-use (replay of a captured authorization is refused and logged).
 
+Equal Footing Statements (POST /sign-statement): the custodian also signs a
+borrower's statement (equal_footing.py), with a statement key of its own that
+no one else holds, and only from the customer's sealed replica. The request
+carries replica entries, which only this custodian can open; it decrypts each
+one in its own slot, checks that the rows link unbroken from the first and
+that each row's hash recomputes, checks that the lens the request names was
+inserted on that chain with that content hash, and recomputes the statement
+itself. The input comes from the customer, not the operator: the request
+must carry the customer's signature over the replica, requester, a single-use
+nonce, the decision, and digests of the lens and of the entries, so only
+entries the customer vouches for from its own replica are signed over, and a
+history rewritten after it was shipped (which the customer's witness would
+catch) cannot be. Sealing to the custodian keeps the rows private to it; it
+is the customer's signature, not the envelope, that says where they came
+from. A statement is personal, so no one else may ask.
+Every request, granted or refused, is logged as for decryption.
+
 Reference implementation notes: registration is unauthenticated and state is
 file-backed JSON/JSONL under ~/custodian; a production custodian fronts this
 with its own customer authentication and durable storage. The wire contract
@@ -62,9 +79,13 @@ class CustodianState:
             spriv, spub = generate_signing_keypair()
             self.keys = {"recipient_priv": rpriv, "recipient_pub": rpub,
                          "log_sign_priv": spriv, "log_sign_pub": spub}
-            fd = os.open(self.keys_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "w") as fh:
-                json.dump(self.keys, fh)
+            self._save_keys()
+        if "statement_sign_priv" not in self.keys:
+            # a key of its own for statements: a log signature and a statement
+            # signature say different things and must not be interchangeable
+            priv, pub = generate_signing_keypair()
+            self.keys.update(statement_sign_priv=priv, statement_sign_pub=pub)
+            self._save_keys()
         self.replicas: Dict[str, str] = (
             json.load(open(self.replicas_path)) if os.path.exists(self.replicas_path) else {})
         self.nonces = set(
@@ -77,6 +98,11 @@ class CustodianState:
                     rec = json.loads(line)
                     self.last_hash = rec["curr_hash"]
                     self.seq = rec["seq"]
+
+    def _save_keys(self) -> None:
+        fd = os.open(self.keys_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as fh:
+            json.dump(self.keys, fh)
 
     def _save(self, path: str, obj: Any) -> None:
         with open(path, "w") as fh:
@@ -112,6 +138,74 @@ class CustodianState:
             return True
 
 
+STATEMENT_REQUEST_FIELDS = ("decision_hash", "lens", "entries", "nonce", "auth_sig")
+LENS_SPEC_KEYS = ("name", "version", "profile", "regulation", "authority")
+
+
+def statement_authorization(replica_id: Any, requester: str, nonce: Any, decision_hash: Any,
+                            lens: Any, entries: Any) -> Dict[str, Any]:
+    """What the customer signs to ask for one statement. The lens and the
+    entries enter as full SHA-256 digests, so a signed request cannot be
+    reused with other rows or another rulebook."""
+    return {"purpose": "sign_statement", "replica_id": replica_id, "requester": requester,
+            "nonce": nonce, "decision_hash": decision_hash,
+            "lens_digest": hashlib.sha256(canonical_json(lens)).hexdigest(),
+            "entries_digest": hashlib.sha256(canonical_json(entries)).hexdigest()}
+
+
+def statement_from_replica(replica_id: str, entries: list, decision_hash: str,
+                           lens_spec: Dict[str, Any], recipient_priv: str,
+                           statement_priv: str, statement_pub: str) -> Dict[str, Any]:
+    """Open the customer's sealed entries and sign the statement they give.
+
+    Raises (CustodyError, ValueError, KeyError, TypeError) when it cannot
+    honestly be made: an envelope that does not open in its slot, a row
+    whose hash does not recompute or that does not link to the row before
+    (the first must link to "genesis"), a lens the chain did not insert with
+    this content hash, or a statement equal_footing refuses. Signature
+    attestations on the rows are not checked here: that is the witness's
+    walk (twin_custody.verify_rows), which holds the attestation keys.
+    """
+    # lazy: the decryption path never needs the lens code
+    import equal_footing as ef
+    from cassette_forensics import compute_cassette_hash
+    from regulatory_cassette_interface import validate_regulatory_cassette
+    from regulatory_cassettes import binding_precedent as bp
+    from twin_custody import recompute_current_hash
+
+    missing = [key for key in LENS_SPEC_KEYS if key not in lens_spec]
+    if missing:
+        raise ValueError(f"lens is missing {missing}")
+    rows = []
+    previous = "genesis"
+    for entry in entries:
+        aad = {"replica_id": replica_id, "primary_id": int(entry["primary_id"]),
+               "current_hash": entry["current_hash"]}
+        row = json.loads(open_envelope(entry["envelope"], recipient_priv, aad))
+        if row.get("id") != aad["primary_id"] or row.get("current_hash") != aad["current_hash"]:
+            raise ValueError(f"entry {aad['primary_id']}: sealed row is not the row its slot names")
+        if row.get("previous_hash") != previous:
+            raise ValueError(f"entry {aad['primary_id']}: does not link to the row before it; "
+                             f"entries must run unbroken from the chain's first row")
+        if recompute_current_hash(row) != row["current_hash"]:
+            raise ValueError(f"entry {aad['primary_id']}: hash does not recompute")
+        rows.append(row)
+        previous = row["current_hash"]
+
+    lens = bp.BindingPrecedentLens(
+        name=lens_spec["name"], version=lens_spec["version"], profile=lens_spec["profile"],
+        precedent_source=lambda limit: [], regulation=lens_spec["regulation"],
+        authority=lens_spec["authority"])
+    content_hash = compute_cassette_hash(validate_regulatory_cassette(lens))
+    inserted = [row for row in rows if row.get("record_kind") == "regulatory_cassette_inserted"
+                and row.get("cassette_version") == lens.identity]
+    if not inserted or any(row.get("cassette_hash") != content_hash for row in inserted):
+        raise ValueError(f"the chain does not insert lens {lens.identity!r} with this "
+                         f"lens's content hash")
+    return ef.build_statement(rows, decision_hash, lens.identity, lens_spec["profile"],
+                              content_hash, statement_priv, statement_pub)
+
+
 def build_app(state: CustodianState) -> FastAPI:
     app = FastAPI(title="twin-custodian", version="1.0")
 
@@ -123,7 +217,8 @@ def build_app(state: CustodianState) -> FastAPI:
     def public_keys():
         return {"recipient_pub": state.keys["recipient_pub"],
                 "recipient_fp": fingerprint(state.keys["recipient_pub"]),
-                "log_sign_pub": state.keys["log_sign_pub"]}
+                "log_sign_pub": state.keys["log_sign_pub"],
+                "statement_sign_pub": state.keys["statement_sign_pub"]}
 
     @app.post("/register-replica")
     def register(body: Dict[str, Any]):
@@ -173,6 +268,46 @@ def build_app(state: CustodianState) -> FastAPI:
         state.log({"event": "decrypt", "replica_id": replica_id,
                    "primary_id": primary_id, "requester": requester, "granted": True})
         return {"plaintext_b64": base64.b64encode(plaintext).decode("ascii")}
+
+    @app.post("/sign-statement")
+    def sign_statement(body: Dict[str, Any]):
+        replica_id = body.get("replica_id")
+        requester = str(body.get("requester", "unknown"))
+        decision_hash = body.get("decision_hash")
+        logged = {"event": "sign_statement", "replica_id": replica_id,
+                  "requester": requester, "decision_hash": decision_hash}
+
+        def refuse(status: int, why: str):
+            state.log({**logged, "granted": False, "reason": why})
+            raise HTTPException(status_code=status, detail=why)
+
+        customer_pub = state.replicas.get(replica_id or "")
+        if not customer_pub:
+            refuse(403, "replica not registered with custodian")
+        missing = [k for k in STATEMENT_REQUEST_FIELDS if k not in body]
+        if missing:
+            refuse(403, f"missing {missing}")
+        lens, entries = body["lens"], body["entries"]
+        if not isinstance(lens, dict) or not isinstance(entries, list) or not entries:
+            refuse(422, "lens must be an object and entries a non-empty list")
+        if not verify_signature(statement_authorization(replica_id, requester, body["nonce"],
+                                                        decision_hash, lens, entries),
+                                body["auth_sig"], customer_pub):
+            refuse(403, "customer authorization signature invalid")
+        if not state.consume_nonce(str(body["nonce"])):
+            refuse(403, "nonce replay")
+
+        try:
+            statement = statement_from_replica(
+                replica_id, entries, decision_hash, lens, state.keys["recipient_priv"],
+                state.keys["statement_sign_priv"], state.keys["statement_sign_pub"])
+        except (CustodyError, ValueError, KeyError, TypeError) as exc:
+            refuse(422, f"no statement: {exc}")
+
+        state.log({**logged, "granted": True, "lens_identity": statement["lens_identity"],
+                   "statement_digest": hashlib.sha256(canonical_json(statement)).hexdigest()})
+        return {"statement": statement,
+                "statement_sign_pub": state.keys["statement_sign_pub"]}
 
     @app.get("/audit-log")
     def audit_log(replica_id: Optional[str] = None):

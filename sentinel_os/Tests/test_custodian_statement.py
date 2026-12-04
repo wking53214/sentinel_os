@@ -1,0 +1,201 @@
+"""The custodian signs an Equal Footing Statement only from the customer's
+sealed replica, and only when the customer asks.
+
+No database and no network: the custodian app runs in a FastAPI TestClient
+over a temporary home, and the replica entries are sealed here the way
+twin_shipper seals them (canonical JSON of the row, AAD naming its slot).
+The rows come from the chain-sealed Record used by the replay attack tests.
+
+Run: pytest Tests/test_custodian_statement.py -q
+"""
+import copy
+import json
+import os
+import stat
+
+import pytest
+from fastapi.testclient import TestClient
+
+import equal_footing as ef
+import twin_custody as tc
+from regulatory_cassettes import binding_precedent as bp
+from Tests.test_precedent_replay_attacks import MIDDLE, PROFILE, STRONG, Record, _seal
+from twin_custodian import (CustodianState, build_app, statement_authorization,
+                            verify_audit_log)
+
+REPLICA = "replica-acme"
+REQUESTER = "acme_lending/compliance"
+
+
+@pytest.fixture
+def desk(tmp_path):
+    """A custodian, a registered customer, and a record with one approval
+    and one unexplained denial (the statement's subject)."""
+    state = CustodianState(str(tmp_path / "custodian"))
+    client = TestClient(build_app(state))
+    customer_priv, customer_pub = tc.generate_signing_keypair()
+    assert client.post("/register-replica", json={
+        "replica_id": REPLICA, "customer_sign_pub": customer_pub}).status_code == 200
+    record = Record()
+    record.decide(MIDDLE, "approve")
+    assert record.decide(STRONG, "deny")["status"] == bp.STATUS_BREAK_UNEXPLAINED
+    keys = client.get("/public-keys").json()
+    return {"state": state, "client": client, "customer": customer_priv, "record": record,
+            "recipient": keys["recipient_pub"], "statement_pub": keys["statement_sign_pub"]}
+
+
+def _entries(rows, recipient_pub):
+    return [{"primary_id": row["id"], "current_hash": row["current_hash"],
+             "envelope": tc.seal(tc.canonical_json(row), recipient_pub,
+                                 {"replica_id": REPLICA, "primary_id": row["id"],
+                                  "current_hash": row["current_hash"]})}
+            for row in rows]
+
+
+def _request(desk, rows=None, lens=None, nonce="n-1", signer=None, decision=None):
+    record = desk["record"]
+    rows = record.rows if rows is None else rows
+    entries = _entries(rows, desk["recipient"])
+    lens = record.spec if lens is None else lens
+    decision = record.rows[-1]["current_hash"] if decision is None else decision
+    signed = statement_authorization(REPLICA, REQUESTER, nonce, decision, lens, entries)
+    return {"replica_id": REPLICA, "requester": REQUESTER, "nonce": nonce,
+            "decision_hash": decision, "lens": lens, "entries": entries,
+            "auth_sig": tc.sign(signed, signer or desk["customer"])}
+
+
+def _log(desk):
+    return desk["client"].get("/audit-log", params={"replica_id": REPLICA}).json()["events"]
+
+
+def test_a_customer_signed_request_over_its_replica_gets_a_statement_anyone_can_check(desk):
+    made = desk["client"].post("/sign-statement", json=_request(desk))
+    assert made.status_code == 200, made.text
+    statement, pub = made.json()["statement"], made.json()["statement_sign_pub"]
+    assert pub == desk["statement_pub"]
+    record = desk["record"]
+    assert statement["footing"]["status"] == bp.STATUS_BREAK_UNEXPLAINED
+    # the borrower or a regulator checks it with the custodian's pinned key
+    assert ef.verify_statement(statement, record.rows, record.profile, record.content_hash,
+                               pub, lens_identity=record.identity) == {"ok": True, "problems": []}
+    [granted] = [e for e in _log(desk) if e["event"] == "sign_statement"]
+    assert granted["granted"] is True and granted["lens_identity"] == record.identity
+    log = desk["client"].get("/audit-log").json()
+    assert verify_audit_log(log["events"], log["log_sign_pub"])["ok"] is True
+
+
+def test_the_statement_key_is_the_custodians_own_and_not_its_log_key(desk):
+    keys = desk["client"].get("/public-keys").json()
+    assert keys["statement_sign_pub"] != keys["log_sign_pub"]
+    mode = stat.S_IMODE(os.stat(desk["state"].keys_path).st_mode)
+    assert mode == 0o600
+
+
+def test_an_older_custodian_home_gains_a_statement_key_and_keeps_its_others(tmp_path):
+    home = tmp_path / "older"
+    first = CustodianState(str(home))
+    older = {k: v for k, v in first.keys.items() if not k.startswith("statement_")}
+    with open(first.keys_path, "w") as fh:
+        json.dump(older, fh)
+    again = CustodianState(str(home))
+    assert {k: again.keys[k] for k in older} == older
+    assert again.keys["statement_sign_pub"]
+    assert stat.S_IMODE(os.stat(again.keys_path).st_mode) == 0o600
+
+
+@pytest.mark.parametrize("change, why", [
+    (lambda desk, body: body.update(auth_sig=tc.sign({"x": 1}, desk["customer"])),
+     "signature invalid"),
+    (lambda desk, body: body.update(
+        auth_sig=_request(desk, signer=tc.generate_signing_keypair()[0])["auth_sig"]),
+     "signature invalid"),
+    (lambda desk, body: body.update(requester="someone_else"), "signature invalid"),
+    (lambda desk, body: body.update(decision_hash=desk["record"].rows[1]["current_hash"]),
+     "signature invalid"),
+    (lambda desk, body: body.update(replica_id="replica-unknown"), "not registered"),
+    (lambda desk, body: body.pop("auth_sig"), "missing"),
+])
+def test_only_the_customer_may_ask_and_only_for_what_it_signed(desk, change, why):
+    body = _request(desk)
+    change(desk, body)
+    refused = desk["client"].post("/sign-statement", json=body)
+    assert refused.status_code == 403 and why in refused.json()["detail"]
+    assert [e["granted"] for e in _log(desk) if e["event"] == "sign_statement"] in ([False], [])
+
+
+def test_entries_swapped_after_the_customer_signed_are_refused(desk):
+    body = _request(desk)
+    body["entries"] = _entries(desk["record"].rows[:-1], desk["recipient"])
+    assert desk["client"].post("/sign-statement", json=body).status_code == 403
+
+
+def test_a_nonce_is_used_once(desk):
+    assert desk["client"].post("/sign-statement", json=_request(desk)).status_code == 200
+    again = desk["client"].post("/sign-statement", json=_request(desk))
+    assert again.status_code == 403 and "nonce replay" in again.json()["detail"]
+
+
+def _refused(desk, **request):
+    made = desk["client"].post("/sign-statement", json=_request(desk, **request))
+    assert made.status_code == 422, made.text
+    [event] = [e for e in _log(desk) if e["event"] == "sign_statement"]
+    assert event["granted"] is False
+    return made.json()["detail"]
+
+
+def test_a_selection_of_the_replica_is_refused(desk):
+    rows = desk["record"].rows
+    assert "does not link" in _refused(desk, rows=rows[1:])
+
+
+def test_a_row_altered_inside_its_envelope_is_refused(desk):
+    rows = copy.deepcopy(desk["record"].rows)
+    rows[-1]["decision_output"][bp.OUTPUT_KEY][desk["record"].identity]["status"] = (
+        bp.STATUS_CONSISTENT)
+    assert "hash does not recompute" in _refused(desk, rows=rows)
+
+
+def test_the_custodian_vouches_for_the_rows_it_is_given_not_for_the_true_history(desk):
+    """The custodian does not know the true history; the customer's witness
+    does. If the rows the customer submits were rewritten and re-sealed so
+    that the denial reads as reviewed (on a lens with no roster a listed
+    reason and a name are a valid sign-off), the rows chain and replay, and
+    the custodian signs what they say. That statement then fails against
+    the true record, which is where a rewrite is caught. The custodian's
+    part is that only the customer can submit rows, signed over their
+    digest, so the operator cannot."""
+    record = desk["record"]
+    rows = copy.deepcopy(record.rows)
+    record.entry(rows, -1).update(status=bp.STATUS_BREAK_ACKNOWLEDGED,
+                                  reason="fraud_indicator", reviewer="r.alvarez")
+    rewritten = _seal(rows)
+    made = desk["client"].post("/sign-statement", json=_request(
+        desk, rows=rewritten, decision=rewritten[-1]["current_hash"]))
+    assert made.status_code == 200
+    statement = made.json()["statement"]
+    assert ef.verify_statement(statement, rewritten, record.profile, record.content_hash,
+                               desk["statement_pub"], lens_identity=record.identity)["ok"]
+    against_truth = ef.verify_statement(statement, record.rows, record.profile,
+                                        record.content_hash, desk["statement_pub"],
+                                        lens_identity=record.identity)
+    assert against_truth["ok"] is False
+
+
+def test_a_lens_the_chain_did_not_insert_is_refused(desk):
+    other = dict(desk["record"].spec, profile=dict(PROFILE, pool_limit=999))
+    assert "does not insert lens" in _refused(desk, lens=other)
+
+
+def test_a_lens_missing_a_part_is_refused(desk):
+    lens = {k: v for k, v in desk["record"].spec.items() if k != "authority"}
+    assert "missing ['authority']" in _refused(desk, lens=lens)
+
+
+def test_an_envelope_that_does_not_open_in_its_slot_is_refused(desk):
+    body = _request(desk)
+    body["entries"][0]["current_hash"] = desk["record"].rows[1]["current_hash"]
+    body["auth_sig"] = tc.sign(statement_authorization(
+        REPLICA, REQUESTER, body["nonce"], body["decision_hash"], body["lens"],
+        body["entries"]), desk["customer"])
+    made = desk["client"].post("/sign-statement", json=body)
+    assert made.status_code == 422 and made.json()["detail"].startswith("no statement")
