@@ -408,3 +408,24 @@ def test_a_factor_list_cannot_be_cut_at_nan_or_infinity():
         profile = copy.deepcopy(PROFILE)
         profile["factors"]["score"]["bands"] = cuts
         assert any("finite numbers" in v for v in bp.profile_violations(profile)), cuts
+
+
+# --- the replay's pool is the rule's, not the record's -----------------------
+
+def test_a_forged_binding_is_not_taken_as_precedent_for_the_rows_after_it():
+    """An unexplained exception does not bind. A writer seals it as binding
+    and the next decision is then judged against it. The replay reports the
+    forged row and, because its own pool holds what the rule gives, the row
+    that was judged against the forgery as well."""
+    record = Record()
+    record.decide(MIDDLE, "deny")
+    forged = record.decide(WEAK, "approve", forge=lambda entry: dict(entry, binding=True))
+    assert forged["status"] == bp.STATUS_EXCEPTION_UNEXPLAINED
+    after = record.decide(WEAK, "deny")
+    assert after["status"] == bp.STATUS_BREAK_UNEXPLAINED     # judged against the forgery
+
+    replay = bp.recheck_rows(record.rows, record.identity, record.profile)
+    assert [m["hash"] for m in replay["mismatches"]] == [
+        record.rows[2]["current_hash"], record.rows[3]["current_hash"]]
+    assert replay["mismatches"][0]["fields"] == ["binding"]
+    assert replay["mismatches"][1]["recomputed"]["status"] == bp.STATUS_CONSISTENT
