@@ -14,6 +14,7 @@ from canonical_fields import (CONTRACT_CANONICAL_FIELDS,
                               observed_event_canonical,
                               ATTESTATION_POLICY_RECORD_KIND,
                               FLOOR_POLICY_RECORD_KIND,
+                              REVIEWER_REVOCATION_RECORD_KIND,
                               attestation_policy_canonical)
 from cns.gate import GateOutcome, GatePosition, subject_digest as cns_subject_digest
 import os as _os_for_anchor  # noqa: E402  (aliased below; see _head_anchor_path)
@@ -955,6 +956,65 @@ class PostgreSQLLedger:
             finding=None, node="ledger",
             reason=f"{floor} floor is at level {level} from this row",
             cassette_hash=None, authorized_by=set_by)
+
+    def record_reviewer_revocation(self, lens_identity: str, reviewer: str,
+                                   revoked_by: str,
+                                   revoked_at: Optional[str] = None) -> Dict[str, Any]:
+        """Record that `reviewer`'s key stops counting for one Binding
+        Precedent lens identity from this row forward.
+
+        The sealed roster is not edited (that would be a different lens):
+        acknowledgments the reviewer signed before this row replay as they
+        were, and the casebook is kept. `revoked_by` names who decided and
+        is the row's authorized_by. A person's act: nothing in this ledger
+        calls it. Writes nothing when the chain already revokes that
+        reviewer for that identity. There is no un-revoke; a reviewer who
+        should count again is declared in a new lens version.
+        """
+        for name, value in (("lens_identity", lens_identity), ("reviewer", reviewer),
+                            ("revoked_by", revoked_by)):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"record_reviewer_revocation requires {name}")
+        if reviewer in self.revoked_reviewers(lens_identity):
+            return {"status": "unchanged", "lens_identity": lens_identity,
+                    "reviewer": reviewer}
+        if revoked_at is None:
+            from datetime import datetime, timezone  # lazy: keeps the cold path clean
+            revoked_at = datetime.now(timezone.utc).isoformat()
+        return self._append_contract_row(
+            record_kind=REVIEWER_REVOCATION_RECORD_KIND, cassette_version=lens_identity,
+            canonical_extra={"lens_identity": lens_identity, "reviewer": reviewer,
+                             "revoked_at": revoked_at},
+            finding=None, node="ledger",
+            reason=f"reviewer {reviewer} is revoked for {lens_identity} from this row",
+            cassette_hash=None, authorized_by=revoked_by)
+
+    def revoked_reviewers(self, lens_identity: str) -> List[str]:
+        """The reviewers this chain revokes for `lens_identity`, in row
+        order. Read-only. Only a row that names who revoked counts."""
+        conn = self.pool.getconn()
+        try:
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT authorized_by, data FROM ledger_entries
+                WHERE record_kind = %s ORDER BY id ASC
+            """, (REVIEWER_REVOCATION_RECORD_KIND,))
+            found = cursor.fetchall()
+            conn.rollback()
+        finally:
+            self.pool.putconn(conn)
+        revoked: List[str] = []
+        for who, raw in found:
+            try:
+                data = self._as_json(raw)
+            except (ValueError, TypeError):
+                continue
+            if (isinstance(who, str) and who.strip() and isinstance(data, dict)
+                    and data.get("lens_identity") == lens_identity
+                    and isinstance(data.get("reviewer"), str) and data["reviewer"]
+                    and data["reviewer"] not in revoked):
+                revoked.append(data["reviewer"])
+        return revoked
 
     def floor_enforced_since(self, floor: str) -> Optional[int]:
         """The id of the floor_policy row from which `floor` is enforced on

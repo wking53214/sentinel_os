@@ -148,6 +148,12 @@ OPTIONAL_HASHED_FIELDS = (
 # three call sites stay visually comparable.
 FLOOR_POLICY_RECORD_KIND = "floor_policy"
 
+#: A named person's recorded act that one reviewer's key stops counting for
+#: one Binding Precedent lens identity from this row forward
+#: (regulatory_cassettes/binding_precedent.py). Earlier acknowledgments by
+#: that reviewer stay what they were.
+REVIEWER_REVOCATION_RECORD_KIND = "reviewer_revocation"
+
 CONTRACT_CANONICAL_FIELDS: Dict[str, tuple] = {
     # Data arrived under a contract. Starts the retention clock.
     "contract_ingest": ("counterparty", "ingest_id", "data_scope",
@@ -170,6 +176,7 @@ CONTRACT_CANONICAL_FIELDS: Dict[str, tuple] = {
     # only reported, from this row forward (governance/floor_policy.py). It
     # has the same fixed shape, so it uses this list and its three sites.
     FLOOR_POLICY_RECORD_KIND: ("floor", "level", "set_at"),
+    REVIEWER_REVOCATION_RECORD_KIND: ("lens_identity", "reviewer", "revoked_at"),
 }
 
 # Which contract kinds carry a finding body (stored in decision_output and

@@ -125,6 +125,9 @@ REJECTED_REASON = "reason_not_listed"
 REJECTED_REVIEWER = "reviewer_not_declared"
 REJECTED_UNSIGNED = "signature_missing"
 REJECTED_SIGNATURE = "signature_invalid"
+REJECTED_REVOKED = "reviewer_revoked"
+
+REVOCATION_KIND = "reviewer_revocation"       # canonical_fields.REVIEWER_REVOCATION_RECORD_KIND
 
 BASELINE_PREFIX = "baseline:"
 BASELINE_UNMET = "baseline:unmet"
@@ -303,7 +306,8 @@ def sign_review(identity: str, subject_id: str, bands: Mapping[str, int], outcom
 
 def _acknowledgment(review: Any, reasons: List[str], profile: Mapping[str, Any],
                     identity: Optional[str], subject_id: Optional[str],
-                    bands: Mapping[str, int], outcome: str
+                    bands: Mapping[str, int], outcome: str,
+                    revoked: Iterable[str] = ()
                     ) -> Tuple[bool, Optional[str], Optional[str]]:
     """(acknowledged, signature that proved it, why a declared-roster review
     was refused). With no roster declared, a listed reason and a name are
@@ -320,6 +324,10 @@ def _acknowledgment(review: Any, reasons: List[str], profile: Mapping[str, Any],
     reviewer = review["reviewer"].strip() if named else None
     if reviewer not in roster:
         return False, None, REJECTED_REVIEWER
+    if reviewer in revoked:
+        # still on the sealed roster, so earlier sign-offs replay; a recorded
+        # revocation says this key stops counting from that row forward
+        return False, None, REJECTED_REVOKED
     signature = review.get("signature")
     if not isinstance(signature, str) or not signature:
         return False, None, REJECTED_UNSIGNED
@@ -335,14 +343,16 @@ def _acknowledgment(review: Any, reasons: List[str], profile: Mapping[str, Any],
 
 def evaluate(bands: Mapping[str, int], outcome: str, review: Any,
              pool: List[Mapping[str, Any]], profile: Mapping[str, Any], *,
-             identity: Optional[str] = None, subject_id: Optional[str] = None
-             ) -> Dict[str, Any]:
+             identity: Optional[str] = None, subject_id: Optional[str] = None,
+             revoked: Iterable[str] = ()) -> Dict[str, Any]:
     """One decision against the pool. Returns its entry (JSON-safe).
 
     pool is every earlier entry under the same lens identity, oldest first,
     each a mapping with "hash", "bands", "outcome" and "binding". identity
     and subject_id are what a reviewer's signature is checked against when
-    the profile declares reviewers; they are not used otherwise.
+    the profile declares reviewers; they are not used otherwise. revoked
+    names the declared reviewers whose key no longer counts for this
+    decision (revocation_of_row).
     """
     mine = _strength(bands, profile)
     favourable = [p for p in pool if p["binding"] and p["outcome"] == OUTCOME_FAVOURABLE]
@@ -378,7 +388,7 @@ def evaluate(bands: Mapping[str, int], outcome: str, review: Any,
         return entry
 
     acknowledged, signature, refused = _acknowledgment(
-        review, reasons, profile, identity, subject_id, bands, outcome)
+        review, reasons, profile, identity, subject_id, bands, outcome, revoked)
     if acknowledged:
         entry.update(
             status=f"{kind}_acknowledged",
@@ -559,7 +569,8 @@ class PrecedentIndex:
             self.last_hash = rows[-1].get("current_hash")
 
     def assess(self, bands: Mapping[str, int], outcome: str, review: Any,
-               subject_id: Optional[str] = None) -> Dict[str, Any]:
+               subject_id: Optional[str] = None,
+               revoked: Iterable[str] = ()) -> Dict[str, Any]:
         mine = _strength(bands, self.profile)
         follows = (any(_at_least(mine, held) for held in self._favourable)
                    or any(_at_least(mine, point) for point in self._baseline))
@@ -570,11 +581,32 @@ class PrecedentIndex:
                 _at_least(held, mine) for held in self._adverse))
         if departs:
             return evaluate(bands, outcome, review, self.entries, self.profile,
-                            identity=self.identity, subject_id=subject_id)
+                            identity=self.identity, subject_id=subject_id,
+                            revoked=revoked)
         return {"bands": {name: int(bands[name]) for name in sorted(bands)},
                 "outcome": outcome, "pool_size": len(self.entries),
                 "against": [], "against_count": 0,
                 "status": STATUS_CONSISTENT, "binding": True}
+
+
+def revocation_of_row(row: Mapping[str, Any], identity: str) -> Optional[str]:
+    """The reviewer a reviewer_revocation row revokes for this lens
+    identity, or None. A revocation that names no one who made it revokes
+    nothing, like every other accountable row on the chain."""
+    if row.get("record_kind") != REVOCATION_KIND:
+        return None
+    who, data = row.get("authorized_by"), row.get("data")
+    if not isinstance(who, str) or not who.strip() or not isinstance(data, dict):
+        return None
+    reviewer = data.get("reviewer")
+    if data.get("lens_identity") != identity or not isinstance(reviewer, str) or not reviewer:
+        return None
+    return reviewer
+
+
+def ledger_revocations_source(ledger, identity: str) -> Callable[[], List[str]]:
+    """Who is revoked for this lens identity on a ledger's chain right now."""
+    return lambda: ledger.revoked_reviewers(identity)
 
 
 def ledger_rows_source(ledger) -> Callable[[int], List[Mapping[str, Any]]]:
@@ -678,8 +710,13 @@ def recheck_rows(rows: Iterable[Mapping[str, Any]], identity: str,
     """
     pool: List[Dict[str, Any]] = []
     mismatches: List[Dict[str, Any]] = []
+    revoked: set = set()
     checked = 0
     for row in rows:
+        gone = revocation_of_row(row, identity)
+        if gone is not None:
+            revoked.add(gone)       # from this row forward; nothing before it moves
+            continue
         recorded = entry_of_row(row, identity)
         if recorded is None:
             if _names_lens_without_an_entry(row, identity):
@@ -722,7 +759,8 @@ def recheck_rows(rows: Iterable[Mapping[str, Any]], identity: str,
             # its signature verifies under
             review["signature"] = None
         expected = evaluate(recorded["bands"], recorded["outcome"], review, pool, profile,
-                            identity=identity, subject_id=subject)
+                            identity=identity, subject_id=subject,
+                            revoked=frozenset(revoked))
         differing = sorted(key for key in ("status", "binding", "against", "against_count",
                                            "pool_size", "subject")
                            if recorded.get(key) != expected.get(key))
@@ -747,6 +785,10 @@ class BindingPrecedentLens(RegulatoryCassette):
     sealed before the first decision is checked against it, and a changed
     list under the same version is refused there.
 
+    revocation_source(), when given, returns the declared reviewers whose
+    key no longer counts (ledger_revocations_source wraps a ledger's own
+    read of its reviewer_revocation rows); without it nobody is revoked.
+
     precedent_source(limit) returns the newest `limit` recorded
     governance_decision rows, oldest first (ledger_rows_source wraps a
     ledger's own read path). The lens reads it through a PrecedentIndex.
@@ -756,11 +798,13 @@ class BindingPrecedentLens(RegulatoryCassette):
 
     def __init__(self, name: str, version: str, profile: Dict[str, Any],
                  precedent_source: Callable[[int], Iterable[Mapping[str, Any]]],
-                 regulation: str, authority: str):
+                 regulation: str, authority: str,
+                 revocation_source: Optional[Callable[[], Iterable[str]]] = None):
         self._name = name
         self._version = version
         self._profile = profile
         self._source = precedent_source
+        self._revocations = revocation_source
         self._regulation = regulation
         self._authority = authority
         self._index: Optional[PrecedentIndex] = None
@@ -806,7 +850,8 @@ class BindingPrecedentLens(RegulatoryCassette):
             # Never drop old precedent to make room: stop comparing, loudly.
             return not_comparable(CAUSE_POOL_LIMIT, pool_size), index
         review = material.input_fields.get(profile["review_field"])
-        return index.assess(bands, outcome, review, material.subject_id), index
+        revoked = frozenset(self._revocations()) if self._revocations is not None else frozenset()
+        return index.assess(bands, outcome, review, material.subject_id, revoked), index
 
     @staticmethod
     def _key(material: DecisionMaterial) -> str:
