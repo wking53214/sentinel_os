@@ -66,7 +66,7 @@ Legend: 🟢 documented and usable · 🟡 partially documented · 🔴 not docu
 | Known operational defects | 🟢 |
 | Human intervention points | 🟢 |
 | Operational boundaries and restrictions | 🟢 |
-| Response to a failed integrity check | 🔴 |
+| Response to a failed integrity check | 🟡, see §12 (added 2026-12-04); stated gaps in §12.7 |
 | Monitoring and alerting | 🔴 |
 | Backup and restore | 🔴 |
 | Retention and archival | 🔴 |
@@ -351,13 +351,13 @@ clean, findings = ledger.verify_chain()
 
 ## 10. NOT DOCUMENTED — OPERATIONAL GAP REGISTER
 
-`UNKNOWN` for every item. Recorded as absences in the source material, not as recommendations.
+`UNKNOWN` for every item except Integrity response, which §12 now answers. Recorded as absences in the source material, not as recommendations.
 
 **Observation**
 No monitoring, alerting, metrics endpoint, log aggregation, structured-logging specification, dashboard, service-level objective, or automated health probe. `FACT` The only dashboard-related code was removed as dead code.
 
 **Integrity response**
-No procedure for a chain verification that returns dirty. No definition of who is notified, what is preserved, what is halted, or what the escalation path is. No requirement to record that a verification occurred, or its result.
+`VERIFIED` Closed 2026-12-04 (history-sweep finding DR-G4-012). The procedure for a chain verification that returns dirty is §12: detection, what is halted, what is preserved, how to read each finding, the twin cross-check, decision and resumption. It is written against the live code, not the source documents. What it still cannot answer, including who decides and how a verification is recorded, is listed as stated gaps in §12.7.
 
 **Data protection**
 No backup procedure. No restore procedure. No restore testing. No retention policy. No archival strategy. No encryption at rest. No read-access logging.
@@ -398,8 +398,147 @@ The system's purpose is to detect tampering. It can detect tampering — through
 
 `INTERPRETATION` A detection capability with no documented response is a capability that produces an alarm nobody has decided how to answer. Every other gap in §10 is a normal maturity gap for a system of this age. This one sits directly on the system's reason for existing.
 
+`VERIFIED` (2026-12-04) §12 now supplies this procedure, written against the live code. What the code still does not support is listed in §12.7.
+
+---
+
+## 12. INTEGRITY RESPONSE PROCEDURE
+
+Added 2026-12-04 to close history-sweep finding DR-G4-012. Unlike the rest of this document, this section was written against the live code at `origin/main` `7ff6d26`, not the Pass 3 source documents. `VERIFIED` marks a statement read in the current code or its current docs. `DERIVED` marks a consequence of two or more verified facts. `GAP` marks something the procedure needs that nothing in the repository provides; it is stated, not filled in. Paths are relative to `sentinel_os/` unless they start with `tools/`.
+
+This section extends the five-step summary in `sentinel_os/DEPLOYMENT.md` ("Ledger integrity incidents") and agrees with it. Where either disagrees with the code, the code is the authority.
+
+### 12.1 How a failure is detected
+
+`VERIFIED` Five commands can report an integrity failure:
+
+| Command | What it checks | A failure looks like | Exit code on failure |
+|---|---|---|---|
+| `python3 scripts/verify_ledger.py [--db NAME]` | `PostgreSQLLedger.verify_chain(mode="audit")` over every row of `ledger_entries` | `verify_chain ..... FAILED`, then one `  ! Entry N: ...` line per violation | 1 |
+| `scripts/ledger_backup_verify.sh [OUTFILE]` | dumps the ledger, restores it into a throwaway database, runs `verify_ledger.py` on the copy | failure at its step `[3/3]` | non-zero |
+| `python3 twin_detector.py ...` | the live primary's hash feed against the customer's replica (§12.5) | `"verdict": "FINDINGS"` | 2 |
+| `python3 twin_probe.py ...` | the detector plus the replica's custody log | `"conformant": false` | 2 |
+| `python3 tools/verify_receipts.py --export ... --anchor ... --trusted-fingerprints ...` | an export from `scripts/export_ledger.py`, offline, with the witness's own checks from `twin_custody.py` | `TAMPERED`, `TRANSPLANTED`, `SEED_FORGED`, `TRUNCATED` or `UNATTESTED`, with the first failing row only | 1 (2 when no trusted key material is held) |
+
+**Reading `verify_ledger.py`.** `VERIFIED`
+
+- Exit 1 is also what Python returns on an uncaught exception, for example an unreachable database or a ledger that refuses to start. Only the `verify_chain ..... FAILED` line means the check ran and found violations; a traceback means it did not run. Exit 2 is an argument error: `POSTGRES_PASSWORD` or `ICEBERG_LEDGER_RUNTIME_PASSWORD` is not set.
+- Lines prefixed `?` are the separate `unscreened` list (lens floor, `AUDIT_PLAYBOOK.md` 7.9). They are not violations and do not change the exit code, unless a `floor_policy` row has set the lens floor to `enforced`; rows after it are reported as `!` violations. A `?` line alone is a screening question for the explanation 7.9 asks for, not an integrity incident.
+- Read the `entries` line too. On an empty table `verify_chain` returns `ok` with zero entries before its anchor check runs, so a full wipe (`AUDIT_PLAYBOOK.md` H5) prints `OK` even when `ICEBERG_LEDGER_ANCHOR_PATH` is set. `tools/verify_receipts.py` does compare an empty export against the anchor and reports `TRUNCATED`. Zero entries on a ledger that has carried traffic is a failure, whatever the `OK` says.
+- A verification run writes nothing. The script opens the ledger with `append_policy_marker=False` (asserted by `test_verify_ledger_readonly.py`).
+- Strict mode: `verify_chain()` with no argument runs `mode="strict"` and raises an exception carrying the whole violation list instead of returning. Any other mode returns one dict, `{"ok", "entries", "violations", "unscreened"}`. The `clean, findings = ledger.verify_chain()` form in §5 does not match the current code.
+- Run it with the writer's configuration, or checks are skipped or misreported. The ledger refuses to start without `ICEBERG_LEDGER_ATTESTATION_KEY` unless the dev-only override is set, and with no key held the `authorized_by` checks do not run. A key missing from `ICEBERG_LEDGER_ATTESTATION_KEYS_PREVIOUS` makes every row it signed report `unrecognised key` (DEPLOYMENT.md, "Key rotation"). The `TRUNCATED` check runs only when `ICEBERG_LEDGER_ANCHOR_PATH` is set, and the ledger checks at startup that the anchor's directory is writable, so point it at a copy of the anchor in a writable directory (§12.2 step 2).
+
+`GAP` Nothing runs any of these on a schedule or raises an alert. Detection is a person running a command, or a backup job that has `ledger_backup_verify.sh` wired in, which DEPLOYMENT.md ("Backups") asks for and the repository does not do. This is the Observation gap in §10.
+
+### 12.2 First actions: stop writes, preserve evidence, change nothing
+
+1. **Stop the writers.** `VERIFIED` In the `docker-compose.yml` profile the `worker` service (`sentinel_worker.py`) is the process configured with ledger credentials and the anchor volume; it appends every governed decision. The ingress's human-review routes append `human_selection` rows through `human_review_ledger.py` wherever the ingress is given `POSTGRES_PASSWORD`; the compose profile gives it none. Stop the worker, and the ingress too if it has ledger credentials: `docker-compose stop worker` (add `ingress` as needed). Jobs not yet processed stay in the Redis transmission queue, and a job whose ledger write fails is never acked (COMPLIANCE.md, "Incident Response"). `GAP` There is no read-only or maintenance mode: the ledger has no switch that refuses appends while leaving reads up, so halting writes means stopping processes. There is no inventory of writers outside the compose profile (for example a GSA-815 deployment, `run_mortgage_population.py`, or a direct caller of `governance_harness.py`); whoever runs them must stop them.
+2. **Copy the head anchor before anything else.** `VERIFIED` After every successful append the writer atomically rewrites the file at `ICEBERG_LEDGER_ANCHOR_PATH` (compose: `/var/lib/sentinel/anchor/ledger.anchor` on the `ledger_anchor` volume, mounted on the worker only) with the signed head hash and row count. It is the only record outside the database of what the head was. Copy it out once the writers have stopped.
+3. **Snapshot the database.** `VERIFIED` A plain `pg_dump` (DEPLOYMENT.md step 1). `scripts/ledger_backup_verify.sh OUTFILE` also writes a custom-format dump to `OUTFILE`; on a dirty chain it keeps that file and exits non-zero at step `[3/3]`, which is the expected result here.
+4. **Export the rows.** `VERIFIED` `python3 scripts/export_ledger.py --out <file>` writes every shipped column of every row, in id order, to one JSON file that later checks can read with no database connection. It is the input to `tools/verify_receipts.py` (§12.4).
+5. **Keep the output.** Save the full `verify_ledger.py` output (every `!` and `?` line), the detector or probe JSON if run, and the commit of the deployed code. `DERIVED` The canonical form each record kind hashes is defined in code, so a verifier at a different commit can disagree with the writer.
+6. **Do not repair anything.** `VERIFIED` Do not UPDATE, DELETE or re-insert rows, and do not disable the immutability triggers to do it. The runtime role cannot (SELECT and INSERT only). The table owner can, with `ALTER TABLE ledger_entries DISABLE TRIGGER USER` (`AUDIT_PLAYBOOK.md` §2), and that is the act this procedure exists to detect. There is no per-row re-signing (DEPLOYMENT.md). `DERIVED` A hand repair cannot be told apart from tampering afterwards and destroys the evidence. Do not run the §6 remedy "drop `ledger_entries` and rebuild from the twin": the error string it cites does not occur in the current code, and `GAP` no tool in the repository rebuilds a primary from a replica.
+7. **Do not change the writer's key set during the freeze.** `VERIFIED` A new current key makes the next ledger start append an `attestation_policy` marker, which is a write. Removing a key from `..._KEYS_PREVIOUS` turns every row it signed into `unrecognised key`. Key changes on the writer belong to the resume decision (§12.6). Setting keys on the verifier only, for analysis, writes nothing (§12.4).
+8. **Leave the twin as it is.** `VERIFIED` Do not requeue or force dead-lettered deliveries. `twin_failure_taxonomy_v1.md` §4: a `409` means the replica already holds a different row at that id; investigate before forcing.
+
+### 12.3 Reading each violation
+
+`VERIFIED` from `verify_chain` in `governance/ledger_postgres.py`. `N` is the row id.
+
+| Violation text | What the code checked | What it can mean |
+|---|---|---|
+| `Entry N: chain broken (prev_hash mismatch)` | row N's `previous_hash` against row N-1's stored `current_hash` | a row inserted, deleted or reordered between them, or N-1's `current_hash` changed. Run the row-count continuity query in `AUDIT_PLAYBOOK.md` §3 for id gaps |
+| `Entry N: content hash mismatch (stored=..., recomputed=...)` | SHA-256 of the canonical form rebuilt from row N's columns against its stored `current_hash` | content changed after it was written, storage corruption, a restore from a bad source, or the verifier's canonical form for that record kind no longer matching the writer's |
+| `Entry N: hash recomputation failed (...)` | the canonical form could not be rebuilt at all, for example an unreadable JSON column | corruption or code drift; not tampering by itself |
+| `Entry N: authorized_by attestation invalid (...)` | the HMAC over the `authorized_by` claim, under the key the signature names | the claim changed after signing. Checked independently of the SHA-256 chain |
+| `Entry N: authorized_by signed by an unrecognised key (...)` | the signature's key fingerprint against current, previous and retired keys | a key missing from the verifier's configuration, or a signature made with a key the deployment never held. Always a violation |
+| `Entry N: authorized_by signed by a retired key and attestation is enforced (...)` | the signing key is in `..._KEYS_RETIRED` | history a distrusted key could have forged |
+| `Entry N: UNATTESTED (...)` | an `authorized_by` claim with no signature after the first `attestation_policy` row | a writer without a key, or a row added by someone without one |
+| `Entry N: TRANSPLANTED (subject_digest ...)` | the row's `subject_digest` recomputed from its own `input_data` | a verdict moved onto content it was not issued for |
+| `Entry N: SEED_FORGED (...)` | `shuffle_seed` re-derived under the held keys | the gate order was not chosen by the server |
+| `Entry N: TRUNCATED (...)` or `Chain: TRUNCATED (...)` | the rows against the head anchor | fewer rows than the anchor sealed, or a different hash at the anchored position: the tail was cut or the chain rebuilt. An unreadable or missing anchor is reported the same way |
+| `Entry N: UNSCREENED (...; the lens floor has been enforced since entry M)` | a decision missing a live lens that screened earlier decisions for the node | a screening finding, not chain integrity (`AUDIT_PLAYBOOK.md` 7.9) |
+
+### 12.4 Corruption, defect or tampering
+
+**Rule out the verifier and its configuration first.**
+
+- `VERIFIED` `unrecognised key` across a run of older rows, appearing right after a key change, is the rotation-order mistake DEPLOYMENT.md describes. Put the old key back in `..._KEYS_PREVIOUS` on the verifier and run it again.
+- `VERIFIED` `Chain: TRUNCATED` naming an anchor that cannot be read is about the anchor file or its path, not the chain. Run again against the copy from §12.2 step 2.
+- `VERIFIED` The code names a real false-positive class: a record kind with no matching branch in the verifier fails its own verification, "a false DIVERGE indistinguishable from tampering" in the code's words. `DERIVED` If every violation is on one `record_kind` and they start after a code change, suspect writer and verifier drift. List the kinds with `SELECT id, record_kind FROM ledger_entries WHERE id IN (...)`, then cross-check with the second implementation: `tools/verify_receipts.py` over the §12.2 export uses the witness's recomputation (`twin_custody.py`), not `ledger_postgres.py`. If it prints `VERIFIED` where `verify_chain` reports a content mismatch, the two recompute sites disagree; report that as a software defect through `SECURITY.md`, not as tampering. It needs the anchor and the trusted key fingerprints; each `attestation_policy` row records the fingerprint it was written under (`data->>'key_fingerprint'`).
+- `VERIFIED` To see which rows a suspected key signed, run the verifier (not the writer) with that key in `ICEBERG_LEDGER_ATTESTATION_KEYS_RETIRED`; under enforcement its rows report `retired key` (DEPLOYMENT.md, "Key rotation" step 5).
+
+**Signs of deliberate action.** `DERIVED` from what each check covers:
+
+- An `authorized_by attestation invalid` row with no content hash mismatch on the same row: the claim is inside the hashed canonical form, so the stored `current_hash` was recomputed to match. Storage corruption does not recompute a SHA-256.
+- `TRANSPLANTED` or `SEED_FORGED` on a row whose content hash verifies: the code describes both as catching an attacker who recomputes `current_hash`.
+- A clean `verify_chain` together with a twin `DIVERGE` / `clear_hash_mismatch` on rows already witnessed, or a `TRUNCATED` against the anchor: a self-consistent rewrite (`AUDIT_PLAYBOOK.md` H3), which `verify_chain` alone cannot see.
+- Twin `EXTRA`: rows the replica holds that the primary no longer has, the wipe class (H5).
+
+**What leans toward corruption.** `INTERPRETATION` A single content hash mismatch or recomputation failure, chain links intact on both sides of it, no attestation, digest or seed finding, and a plausible cause such as a disk error, a failed migration or a restore (DEPLOYMENT.md step 3).
+
+`GAP` The code cannot tell an in-place edit of one row from storage corruption of that row: both are one content hash mismatch. The only source of what the row originally said is the twin's encrypted copy (§12.5). And a clean `verify_chain` is not exoneration (H3, H5).
+
+### 12.5 Using the twin, if configured
+
+`VERIFIED` The twin ships only when `TWIN_TARGETS_FILE` names targets for the shipper; COMPLIANCE.md describes it as off by default. Without it, the primary-alone limit applies: a self-consistent rewrite or a wipe is detectable only through the head anchor, if one is configured, and a full wipe only through `tools/verify_receipts.py` (§12.1).
+
+With a twin, run the detector on customer-side credentials:
+
+```bash
+python3 twin_detector.py --receiver-url <receiver> --replica-id <id> \
+  --feed-dsn "<read-only ledger_reader DSN>" --read-token <customer read token> \
+  [--submission-record <customer JSONL>] \
+  [--key-file <custody A key> | --custodian-url <url> --sign-key-file <key>]
+```
+
+`twin_probe.py` takes the same flags and also verifies the replica's custody log. `VERIFIED` The read token and the decryption keys are the customer's; Sentinel does not hold them (COMPLIANCE.md, "External Witness"). Running it, and any deep verification, therefore needs the customer.
+
+| Verdict / sub-cause | Meaning (`twin_failure_taxonomy_v1.md` §2) |
+|---|---|
+| `DIVERGE` / `clear_hash_mismatch` | the primary's hashes differ from what was witnessed: a rewrite after shipping |
+| `DIVERGE` / `envelope_unopenable` or `payload_hash_mismatch` | the replica's own copy is damaged or altered (deep verification only) |
+| `DIVERGE` / `cassette_snapshot_forgery` | the primary's `cassette_snapshot` differs from the witnessed copy (deep verification only) |
+| `MISSING` / `present_on_primary_not_replica` | not shipped: withheld, or lagging. Check `GET /replica/{id}/head` and whether the sync worker is running before reading it as tampering |
+| `MISSING` / `absent_everywhere` | submitted by the customer, absent from the primary entirely (needs `--submission-record`) |
+| `EXTRA` | on the replica, gone from the primary: the wipe class |
+| `PENDING` | younger than the SLA window; not a verdict |
+
+`VERIFIED` Limits. The twin protects only rows shipped before the tamper; a row altered before its first sync matches honestly. Without a decryptor the comparison is of clear hashes only, so a row edited on the primary with `current_hash` left alone shows `MATCH` here (and a content hash mismatch in `verify_chain`).
+
+`GAP` No tool shows the replica's decrypted copy of a row beside the primary's current row, so establishing what row N originally said needs the customer to decrypt it by hand. Nothing checks the replica's completeness before it is relied on, beyond the submission-record cross-check (the Availability entry in §10).
+
+### 12.6 Who decides, what is recorded, when to resume
+
+**Who decides.** `GAP` No role, approver or separation of duties exists in the repository; §8 records one named individual as the only documented human role. `VERIFIED` `SECURITY.md` routes a suspected software defect, such as the recompute disagreement in §12.4, to the maintainer through GitHub's private vulnerability reporting. The customer holds the twin's keys. The deployer must name, before go-live, who owns the decisions below; this runbook cannot. Those decisions are: whether the finding is a reportable incident (DEPLOYMENT.md step 5 treats a confirmed rewrite as one), whether to restore, and whether to retire a key.
+
+**What is recorded.** `GAP` The ledger has no record kind for a verification run or an incident, and writing to a ledger under question is what §12.2 forbids. Nothing in the repository records that a verification ran, or its result. Until something does, keep outside the ledger: the §12.2 artifacts (verifier output, dump, anchor copy, export, detector or probe JSON, deployed commit), when writers were stopped and started, the §12.4 classification and its evidence, and who decided each point above.
+
+**When to resume.** `VERIFIED` A violating row cannot be fixed or removed: the ledger is append-only and has no re-signing. On the same database every later `verify_ledger.py` run reports the same violations and exits 1, and `ledger_backup_verify.sh` fails on every backup of it. So there are two paths, and the decision owner chooses:
+
+- **Resume on the existing ledger**, with the violations recorded as known. `GAP` No tool records a violation as acknowledged or compares a later run against a recorded list; every later run must be compared by hand, and the verifier is no longer a pass/fail gate for that database.
+- **Restore** from the last backup whose `ledger_backup_verify.sh` run passed (DEPLOYMENT.md step 3). Rows written after that backup leave the primary; they remain in the preserved dump and, if shipped, in the twin. `GAP` No tool re-appends them. `DERIVED` A restored ledger reissues row ids the twin already holds with different hashes: the replica keeps its pre-restore rows at those ids, the detector reports `DIVERGE` on them, and the receiver refuses a delivery that would store a different row at an id it holds (`409`, taxonomy T-4). Until the next append rewrites the anchor, the restored chain has fewer rows than the anchor sealed and `verify_chain` reports `TRUNCATED`. DEPLOYMENT.md step 5 applies: restoring does not clear the finding.
+
+`DERIVED` Before restarting writers: the §12.2 evidence is preserved and copied off the host; the verifier result for the database that will take writes is either clean or exactly the recorded list; the §12.4 classification is written down; if a key is suspected, it has moved to `..._KEYS_RETIRED` and a new current key is set (DEPLOYMENT.md, "Key rotation"), knowing the next start appends a marker for it; and the decision owner has signed off. Then start the services (`docker-compose up -d`, DEPLOYMENT.md) and run `verify_ledger.py` again to confirm nothing new appears.
+
+### 12.7 Stated gaps
+
+Each is something this procedure needs that the repository does not provide. None is filled in here.
+
+1. No scheduled verification and no alert when one fails (§12.1).
+2. No read-only or maintenance mode, and no inventory of ledger writers outside the compose profile (§12.2 step 1).
+3. No named decision owner, approver, escalation path or separation of duties (§12.6).
+4. No record of a verification run or an incident, in the ledger or anywhere else, and no prescribed store or retention for the evidence (§12.6).
+5. No way to mark a violation as known, and no tool to compare a later run against a recorded list (§12.6).
+6. No tool to rebuild a primary from the twin or to re-append rows lost to a restore; the §6 "rebuild from the twin" remedy has no tooling (§12.2 step 6, §12.6).
+7. No tool to show the replica's decrypted copy of a row beside the primary's (§12.5).
+8. A lone content hash mismatch cannot be classified as edit or corruption from the code (§12.4).
+9. No notification path beyond `SECURITY.md` for software defects: no paging, contact list or customer notification step.
+10. `verify_chain` does not check the head anchor on an empty table, so `verify_ledger.py` reports a full wipe as `OK` with zero entries; only `tools/verify_receipts.py` catches it (§12.1).
+
 ---
 
 **End of Document 8.**
 
-`FACT` Grounded solely in the four source documents at repository state `68cadfb`. No procedure has been invented, inferred from convention, or reconstructed. Sections marked `UNKNOWN` are empty because the source material is silent, and are listed rather than omitted so that the silence is visible.
+`FACT` Grounded solely in the four source documents at repository state `68cadfb`, except §12, which was added on 2026-12-04 and is grounded in the live code at `7ff6d26`. No procedure has been invented, inferred from convention, or reconstructed. Sections marked `UNKNOWN` are empty because the source material is silent, and are listed rather than omitted so that the silence is visible.
