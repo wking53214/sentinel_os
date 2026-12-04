@@ -10,21 +10,6 @@
    "file": "sentinel_os/governance/ledger_postgres.py",
    "line": "ENV_CONSERVATION_DEV_OVERRIDE = \"ICEBERG_LEDGER_CONSERVATION_DEV_OVERRIDE\"",
    "rule": "override switch"
-  },
-  {
-   "file": "sentinel_os/twin_shipper.py",
-   "line": "one_row = os.environ.get(\"TWIN_SHIPPER_ONEROW\") == \"1\"",
-   "rule": "test or fault-injection switch"
-  },
-  {
-   "file": "sentinel_os/twin_shipper.py",
-   "line": "skip_sids = {s for s in os.environ.get(\"TWIN_SHIPPER_SKIP_SIDS\", \"\").split(\",\") if s}",
-   "rule": "test or fault-injection switch"
-  },
-  {
-   "file": "sentinel_os/twin_sync_worker.py",
-   "line": "if os.environ.pop(\"TWIN_SYNC_CORRUPT_ONCE\", None):",
-   "rule": "test or fault-injection switch"
   }
  ],
  "skip_sites": [

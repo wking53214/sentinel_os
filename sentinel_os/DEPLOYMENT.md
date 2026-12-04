@@ -44,7 +44,6 @@
 | `TWIN_CUSTODIAN_HOME` / `TWIN_CUSTODIAN_PORT` | `~/custodian` / `8400` | Settings for `twin_custodian.py`. |
 | `TWIN_SYNC_TIMEOUT` | the sync worker's `--timeout` | Network timeout, in seconds, for the twin sync worker. |
 | `SENTINEL_TWIN_REPLICA_ID` / `SENTINEL_TWIN_RECEIVER_URL` / `SENTINEL_SHIP_TOKEN` | unset | When all three are set, the worker's regulatory deck reports to the twin receiver. `SENTINEL_SHIP_TOKEN` is also the default ship token for `obligation_sweep.py`. |
-| `TWIN_SHIPPER_ONEROW` / `TWIN_SHIPPER_SKIP_SIDS` | unset | Test hooks for the twin shipper. Do not set them in production. |
 | `SEALED_CHANNEL_RUNTIME_USER` / `SEALED_CHANNEL_RUNTIME_PASSWORD` | unset (user required) | Restricted role for the sealed demographic channel. It refuses to start without a user and has no privileged fallback. |
 | `SENTINEL_BISG_RESEARCH_MODE` | `false` | Set to `true` to turn on BISG race and ethnicity estimation in the cohort sweep. It is an estimate, not ground truth. |
 | `CENSUS_API_KEY` | unset | Census API key the BISG estimator needs for live race tables. |
