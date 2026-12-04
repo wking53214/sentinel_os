@@ -118,3 +118,53 @@ def test_an_enforced_lens_floor_fails():
     result = floor_findings(rows)
     assert [r[0] for r in result["lens"]["enforced"]] == [len(rows)]
     assert check_rows(rows)["reasons"][0].startswith("lens floor: ")
+
+
+def _tool_rows(floor, last_output):
+    """A sealed export whose first decision raises a floor that a marker
+    enforces and whose last decision falls below it."""
+    record = _record()
+    rows = copy.deepcopy(record.rows)
+    rows.insert(1, dict(marker(2, fp.LEVEL_ENFORCED, floor=floor), output=None,
+                        timestamp=None, action_type="floor_policy", previous_value=None,
+                        applied_value=None, reason="", input_data=None,
+                        policy_parameters=None, decision_output=None))
+    for number, row in enumerate(rows, 1):
+        row["id"] = number
+    first, last = rows[2]["decision_output"], rows[3]["decision_output"]
+    if floor == fp.STRICTNESS_FLOOR:
+        first["reasoning_integrity"] = {"status": "pass", "terminal_gate": None,
+                                        "gates": [], "mode": "strict"}
+    else:
+        rows.insert(3, _event(4, rows[2]["input_data"]["episode_id"]))
+        rows[3].update(timestamp=None, action_type="observed_event", previous_value=None,
+                       applied_value=None, reason="", data={}, cassette_version=None,
+                       policy_parameters=None, decision_output=None)
+        rows[4]["id"] = 5
+    last.update(last_output)
+    return record, _seal(rows)
+
+
+def test_the_tool_fails_on_an_enforced_strictness_floor():
+    """Step 40: the offline tool reads the strictness floor too."""
+    import verify_precedent as vp
+    record, rows = _tool_rows(fp.STRICTNESS_FLOOR, {"reasoning_integrity": {
+        "status": "pass", "terminal_gate": None, "gates": [], "mode": "terminal"}})
+    result = vp.check(rows, record.spec)
+    assert result["rows"] is None, result["rows"]
+    assert result["verdict"] == vp.INCONSISTENT
+    # re-sealing moved the hashes the entries cite, so the replay differs too
+    assert any(r.startswith("strictness floor: entry 4 ") for r in result["reasons"]), result["reasons"]
+    assert any(line.startswith("strictness floor 1 downgraded") for line in vp.report(result))
+
+
+def test_the_tool_fails_on_an_enforced_evidence_floor():
+    """Step 40: the offline tool reads the evidence floor too."""
+    import verify_precedent as vp
+    record, rows = _tool_rows(fp.EVIDENCE_FLOOR, {})
+    result = vp.check(rows, record.spec)
+    assert result["rows"] is None, result["rows"]
+    assert result["verdict"] == vp.INCONSISTENT
+    # re-sealing moved the hashes the entries cite, so the replay differs too
+    assert any(r.startswith("evidence floor: entry 5 ") for r in result["reasons"]), result["reasons"]
+    assert any(line.startswith("evidence floor . 1 unevidenced") for line in vp.report(result))

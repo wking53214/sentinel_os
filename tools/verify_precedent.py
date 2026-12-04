@@ -11,8 +11,11 @@ the rows alone:
     replay         does every decision's recorded standing against earlier
                    decisions match what the rule gives when it is run again
                    over the same rows, including each reviewer signature
-    lens floor     did any decision go unscreened by a lens that had been
-                   screening its node, with no recorded removal
+    floors         did any decision go unscreened by a lens that had been
+                   screening its node, with no recorded removal (lens floor),
+                   go without the observed events its node's decisions had
+                   carried (evidence floor), or get sealed under a weaker
+                   epistemic mode than its node was held to (strictness floor)
     statement      (optional) does an Equal Footing Statement someone was
                    handed match these rows and the signer's public key
 
@@ -21,9 +24,9 @@ It prints one line per question and ends with exactly one of
     CONSISTENT
     INCONSISTENT   followed by the first reason
 
-Exit code zero only on CONSISTENT. An unscreened decision written while the
-lens floor was only reported is printed and does not fail; one written after
-a floor_policy row enforced the floor does.
+Exit code zero only on CONSISTENT. A floor finding written while that floor
+was only reported is printed and does not fail; one written after a
+floor_policy row enforced that floor does.
 
     python3 tools/verify_precedent.py --export ledger.json --lens lens.json
     python3 tools/verify_precedent.py --export ledger.json --lens lens.json \\
@@ -41,7 +44,8 @@ The lens file is JSON: {"name", "version", "profile", "regulation",
 JSON written by sentinel_os/scripts/export_ledger.py.
 
 Every check is the library's own function (regulatory_cassettes
-.binding_precedent, governance.lens_floor, equal_footing, twin_custody), so
+.binding_precedent, the three governance floors through witness_checks,
+which the customer's twin detector also runs, equal_footing, twin_custody), so
 this tool adds no second implementation that could drift from the ledger.
 """
 
@@ -61,15 +65,10 @@ for _path in (_KERNEL, _HERE):
 
 import equal_footing as ef  # noqa: E402
 import twin_custody as tc  # noqa: E402
-from cassette_forensics import compute_cassette_hash  # noqa: E402
-from governance.lens_floor import lens_floor_findings  # noqa: E402
-from regulatory_cassette_interface import (RegulatoryValidationError,  # noqa: E402
-                                           validate_regulatory_cassette)
 from regulatory_cassettes import binding_precedent as bp  # noqa: E402
 from verify_receipts import load_export  # noqa: E402
+from witness_checks import LENS_KEYS, floor_findings, sealed_lens  # noqa: E402,F401
 
-LENS_KEYS = ("name", "version", "profile", "regulation", "authority")
-INSERTED_KIND = "regulatory_cassette_inserted"
 CONSISTENT = "CONSISTENT"
 INCONSISTENT = "INCONSISTENT"
 
@@ -81,33 +80,6 @@ def load_lens(path: str) -> Dict[str, Any]:
     if missing:
         raise SystemExit(f"{path}: lens file is missing {missing}; it needs {list(LENS_KEYS)}")
     return spec
-
-
-def sealed_lens(rows: List[Dict[str, Any]], spec: Dict[str, Any]) -> Dict[str, Any]:
-    """The identity and content hash of the lens in hand, and whether the
-    rows recorded that hash when the lens was inserted."""
-    lens = bp.BindingPrecedentLens(
-        name=spec["name"], version=spec["version"], profile=spec["profile"],
-        precedent_source=lambda limit: [], regulation=spec["regulation"],
-        authority=spec["authority"])
-    try:
-        content_hash = compute_cassette_hash(validate_regulatory_cassette(lens))
-    except RegulatoryValidationError as exc:
-        return {"ok": False, "identity": lens.identity, "content_hash": None,
-                "detail": f"the lens in hand is not a valid lens: {exc}"}
-    inserted = [row for row in rows if row.get("record_kind") == INSERTED_KIND
-                and row.get("cassette_version") == lens.identity]
-    result = {"identity": lens.identity, "content_hash": content_hash}
-    if not inserted:
-        return dict(result, ok=False,
-                    detail="the export records no insertion of this lens identity")
-    other = [row for row in inserted if row.get("cassette_hash") != content_hash]
-    if other:
-        return dict(result, ok=False, detail=(
-            f"entry {other[0].get('id')} inserted this identity with content hash "
-            f"{other[0].get('cassette_hash')}, not the hash of the lens in hand"))
-    return dict(result, ok=True,
-                detail=f"content hash recorded at entry {inserted[0].get('id')}")
 
 
 def check(rows: List[Dict[str, Any]], spec: Dict[str, Any],
@@ -143,13 +115,12 @@ def check(rows: List[Dict[str, Any]], spec: Dict[str, Any],
                 f"replay: the decision with hash {first['hash']} records "
                 f"{first['recorded']} and the rule gives {first['recomputed']}")
 
-    found = lens_floor_findings(dict(row, output=row.get("decision_output")) for row in rows)
-    floor = {"reported": [(row_id, detail) for row_id, detail, since in found if since is None],
-             "enforced": [(row_id, detail, since) for row_id, detail, since in found
-                          if since is not None]}
-    if floor["enforced"]:
-        row_id, detail, since = floor["enforced"][0]
-        reasons.append(f"lens floor: entry {row_id} {detail}; enforced since entry {since}")
+    floors = floor_findings(rows)
+    floor = floors["lens"]
+    for name, found in floors.items():
+        if found["enforced"]:
+            row_id, detail, since = found["enforced"][0]
+            reasons.append(f"{name} floor: entry {row_id} {detail}; enforced since entry {since}")
 
     stated = None
     if statement is not None:
@@ -172,7 +143,7 @@ def check(rows: List[Dict[str, Any]], spec: Dict[str, Any],
 
     return {"verdict": INCONSISTENT if reasons else CONSISTENT,
             "reason": reasons[0] if reasons else None, "reasons": reasons,
-            "sealed": sealed, "rows": failing, "replay": replay, "floor": floor,
+            "sealed": sealed, "rows": failing, "replay": replay, "floor": floor, "floors": floors,
             "comparability": comparability, "statement": stated}
 
 
@@ -200,6 +171,13 @@ def report(result: Dict[str, Any]) -> List[str]:
                  f"{len(floor['reported'])} reported")
     lines.extend(f"  ! entry {row_id}: {detail}" for row_id, detail, _ in floor["enforced"])
     lines.extend(f"  ? entry {row_id}: {detail}" for row_id, detail in floor["reported"])
+    for name, label, what in (("evidence", "evidence floor .", "unevidenced"),
+                              ("strictness", "strictness floor", "downgraded")):
+        found = result["floors"][name]
+        lines.append(f"{label} {len(found['enforced'])} {what} under enforcement, "
+                     f"{len(found['reported'])} reported")
+        lines.extend(f"  ! entry {row_id}: {detail}" for row_id, detail, _ in found["enforced"])
+        lines.extend(f"  ? entry {row_id}: {detail}" for row_id, detail in found["reported"])
     if result["statement"] is not None:
         stated = result["statement"]
         lines.append(f"statement ...... {'OK' if stated['ok'] else 'DOES NOT VERIFY'}")
