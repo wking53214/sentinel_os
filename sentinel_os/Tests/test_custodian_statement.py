@@ -21,7 +21,7 @@ import twin_custody as tc
 from regulatory_cassettes import binding_precedent as bp
 from Tests.test_precedent_replay_attacks import MIDDLE, PROFILE, STRONG, Record, _seal
 from twin_custodian import (CustodianState, build_app, statement_authorization,
-                            verify_audit_log)
+                            statement_reply_aad, verify_audit_log)
 
 REPLICA = "replica-acme"
 REQUESTER = "acme_lending/compliance"
@@ -40,8 +40,10 @@ def desk(tmp_path):
     record.decide(MIDDLE, "approve")
     assert record.decide(STRONG, "deny")["status"] == bp.STATUS_BREAK_UNEXPLAINED
     keys = client.get("/public-keys").json()
+    reply_priv, reply_pub = tc.generate_recipient_keypair()
     return {"state": state, "client": client, "customer": customer_priv, "record": record,
-            "recipient": keys["recipient_pub"], "statement_pub": keys["statement_sign_pub"]}
+            "recipient": keys["recipient_pub"], "statement_pub": keys["statement_sign_pub"],
+            "reply_priv": reply_priv, "reply_pub": reply_pub}
 
 
 def _entries(rows, recipient_pub):
@@ -58,10 +60,18 @@ def _request(desk, rows=None, lens=None, nonce="n-1", signer=None, decision=None
     entries = _entries(rows, desk["recipient"])
     lens = record.spec if lens is None else lens
     decision = record.rows[-1]["current_hash"] if decision is None else decision
-    signed = statement_authorization(REPLICA, REQUESTER, nonce, decision, lens, entries)
+    signed = statement_authorization(REPLICA, REQUESTER, nonce, decision, lens, entries,
+                                     desk["reply_pub"])
     return {"replica_id": REPLICA, "requester": REQUESTER, "nonce": nonce,
             "decision_hash": decision, "lens": lens, "entries": entries,
-            "auth_sig": tc.sign(signed, signer or desk["customer"])}
+            "reply_pub": desk["reply_pub"], "auth_sig": tc.sign(signed, signer or desk["customer"])}
+
+
+def _opened(desk, made, body):
+    """The statement, opened with the customer's reply key in its slot."""
+    return json.loads(tc.open_envelope(made.json()["sealed_statement"], desk["reply_priv"],
+                                       statement_reply_aad(REPLICA, body["decision_hash"],
+                                                           body["nonce"])))
 
 
 def _log(desk):
@@ -69,9 +79,10 @@ def _log(desk):
 
 
 def test_a_customer_signed_request_over_its_replica_gets_a_statement_anyone_can_check(desk):
-    made = desk["client"].post("/sign-statement", json=_request(desk))
+    body = _request(desk)
+    made = desk["client"].post("/sign-statement", json=body)
     assert made.status_code == 200, made.text
-    statement, pub = made.json()["statement"], made.json()["statement_sign_pub"]
+    statement, pub = _opened(desk, made, body), made.json()["statement_sign_pub"]
     assert pub == desk["statement_pub"]
     record = desk["record"]
     assert statement["footing"]["status"] == bp.STATUS_BREAK_UNEXPLAINED
@@ -169,10 +180,10 @@ def test_the_custodian_vouches_for_the_rows_it_is_given_not_for_the_true_history
     record.entry(rows, -1).update(status=bp.STATUS_BREAK_ACKNOWLEDGED,
                                   reason="fraud_indicator", reviewer="r.alvarez")
     rewritten = _seal(rows)
-    made = desk["client"].post("/sign-statement", json=_request(
-        desk, rows=rewritten, decision=rewritten[-1]["current_hash"]))
+    body = _request(desk, rows=rewritten, decision=rewritten[-1]["current_hash"])
+    made = desk["client"].post("/sign-statement", json=body)
     assert made.status_code == 200
-    statement = made.json()["statement"]
+    statement = _opened(desk, made, body)
     assert ef.verify_statement(statement, rewritten, record.profile, record.content_hash,
                                desk["statement_pub"], lens_identity=record.identity)["ok"]
     against_truth = ef.verify_statement(statement, record.rows, record.profile,
@@ -196,7 +207,7 @@ def test_an_envelope_that_does_not_open_in_its_slot_is_refused(desk):
     body["entries"][0]["current_hash"] = desk["record"].rows[1]["current_hash"]
     body["auth_sig"] = tc.sign(statement_authorization(
         REPLICA, REQUESTER, body["nonce"], body["decision_hash"], body["lens"],
-        body["entries"]), desk["customer"])
+        body["entries"], body["reply_pub"]), desk["customer"])
     made = desk["client"].post("/sign-statement", json=body)
     assert made.status_code == 422 and made.json()["detail"].startswith("no statement")
 
@@ -265,7 +276,7 @@ def test_an_entry_that_cannot_be_read_is_a_logged_refusal_not_a_crash(desk, spoi
     spoil(body["entries"])
     body["auth_sig"] = tc.sign(statement_authorization(
         REPLICA, REQUESTER, body["nonce"], body["decision_hash"], body["lens"],
-        body["entries"]), desk["customer"])
+        body["entries"], body["reply_pub"]), desk["customer"])
     _logged_refusal(desk, desk["client"].post("/sign-statement", json=body), 422)
 
 
@@ -277,5 +288,37 @@ def test_a_plaintext_that_is_not_a_row_is_a_logged_refusal(desk):
         "replica_id": REPLICA, "primary_id": last["id"], "current_hash": last["current_hash"]})
     body["auth_sig"] = tc.sign(statement_authorization(
         REPLICA, REQUESTER, body["nonce"], body["decision_hash"], body["lens"],
-        body["entries"]), desk["customer"])
+        body["entries"], body["reply_pub"]), desk["customer"])
     _logged_refusal(desk, desk["client"].post("/sign-statement", json=body), 422)
+
+
+def test_a_captured_request_gives_its_submitter_nothing_readable(desk):
+    """Step 36: the statement comes back sealed to the reply key the customer
+    signed over, so whoever submits a captured request cannot read it, and
+    cannot swap in a reply key of their own."""
+    body = _request(desk)
+    made = desk["client"].post("/sign-statement", json=copy.deepcopy(body))
+    assert made.status_code == 200
+    assert "footing" not in made.text and "statement" not in made.json()
+    with pytest.raises(tc.CustodyError):
+        tc.open_envelope(made.json()["sealed_statement"], tc.generate_recipient_keypair()[0],
+                         statement_reply_aad(REPLICA, body["decision_hash"], body["nonce"]))
+    assert _opened(desk, made, body)["footing"]["status"] == bp.STATUS_BREAK_UNEXPLAINED
+    redirected = dict(_request(desk, nonce="n-2"), reply_pub=tc.generate_recipient_keypair()[1])
+    refused = desk["client"].post("/sign-statement", json=redirected)
+    assert refused.status_code == 403 and "signature invalid" in refused.json()["detail"]
+
+
+def test_a_refusal_does_not_put_row_content_in_the_public_log(desk):
+    """Step 36: a refusal raised from the rows' own content is logged and
+    returned by its kind only. The custodian's own checks keep their words."""
+    record = Record()
+    record.decide(MIDDLE, "approve")
+    record.decide({"score": 25}, "deny")                  # debt missing: not comparable
+    cause = record.entry(record.rows, -1)["not_comparable_because"]
+    desk["record"] = record
+    made = desk["client"].post("/sign-statement", json=_request(desk))
+    assert made.status_code == 422
+    public = desk["client"].get("/audit-log").text
+    assert cause not in public and cause not in made.text
+    assert "StatementError" in made.json()["detail"]
