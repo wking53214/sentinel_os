@@ -415,8 +415,14 @@ def why_text(entry: Mapping[str, Any], pool: List[Mapping[str, Any]],
 # ---------------------------------------------------------------------------
 
 def entry_of_row(row: Mapping[str, Any], identity: str) -> Optional[Mapping[str, Any]]:
-    """This lens's entry on one governance_decision row, or None."""
-    output = row.get("output", row.get("decision_output"))
+    """This lens's entry on one governance_decision row, or None.
+
+    decision_output is the stored column, the one a row's hash is recomputed
+    over, so it wins whenever a row carries it. "output" is the same column
+    under the name the ledger's own decision read path gives it; a row that
+    carries both (an export with a key added to it) is read from the hashed
+    one."""
+    output = row.get("decision_output", row.get("output"))
     if not isinstance(output, dict):
         return None
     lenses = output.get(OUTPUT_KEY)

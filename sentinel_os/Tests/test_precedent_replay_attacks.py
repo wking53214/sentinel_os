@@ -1,0 +1,164 @@
+"""
+The replay of a Binding Precedent record, attacked by the party that wrote it.
+
+An independent check of the first-light delivery (RACE Phase 2) found ways a
+record could be written, or an export of it dressed, so that the replay, a
+person's statement and tools/verify_precedent.py all agreed with a record
+the rule would not have produced. Each test here is one of those, on a
+chain-sealed export built in memory: no database, and every row's hash is
+the one twin_custody recomputes.
+
+The writer is the adversary. `forge` is what a writer the operator controls
+would seal in place of the lens's own entry; `_seal` is the operator
+re-sealing the whole chain afterwards.
+
+Run: pytest Tests/test_precedent_replay_attacks.py -q
+"""
+import copy
+import importlib.util
+import json
+import os
+
+import twin_custody as tc
+from cassette_forensics import compute_cassette_hash
+from regulatory_cassette_interface import DecisionMaterial, validate_regulatory_cassette
+from regulatory_cassettes import binding_precedent as bp
+
+_REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+_spec = importlib.util.spec_from_file_location(
+    "verify_precedent", os.path.join(_REPO, "tools", "verify_precedent.py"))
+vp = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(vp)
+
+PROFILE = {
+    "factors": {
+        "score": {"direction": "higher", "bands": [10, 20, 30]},
+        "debt": {"direction": "lower", "bands": [10, 20, 30]},
+    },
+    "outcome_field": "decision",
+    "favourable_values": ["approve"],
+    "adverse_values": ["deny"],
+    "on_break": "flag",
+    "review_field": "precedent_review",
+    "break_reasons": ["fraud_indicator"],
+    "exception_reasons": ["compensating_assets", "policy_bar_lowered"],
+    "bar_moving_reasons": ["policy_bar_lowered"],
+    "pool_limit": 1000,
+    "cited_precedents": 5,
+}
+REVIEWER = "r.alvarez"
+
+MIDDLE = {"score": 15, "debt": 15}
+STRONG = {"score": 25, "debt": 5}
+WEAK = {"score": 5, "debt": 25}
+
+
+def _seal(rows):
+    """Re-seal a whole chain, as someone holding the database could."""
+    rows = json.loads(json.dumps(rows))
+    previous = "genesis"
+    for row in rows:
+        row["previous_hash"] = previous
+        row["current_hash"] = tc.recompute_current_hash(row)
+        previous = row["current_hash"]
+    return rows
+
+
+class Record:
+    """A lens over export rows that are chain-sealed as they are written, so
+    the precedents each entry cites are real row hashes."""
+
+    def __init__(self, profile=PROFILE, version="1.0"):
+        self.profile = copy.deepcopy(profile)
+        self.spec = {"name": "mortgage_precedent", "version": version,
+                     "profile": self.profile, "regulation": "reg", "authority": "test"}
+        self.lens = bp.BindingPrecedentLens(
+            name=self.spec["name"], version=version, profile=self.profile,
+            precedent_source=lambda limit: [r for r in self.rows
+                                            if r["record_kind"] == "governance_decision"][-limit:],
+            regulation="reg", authority="test")
+        self.identity = self.lens.identity
+        self.content_hash = compute_cassette_hash(validate_regulatory_cassette(self.lens))
+        self.rows = _seal([{
+            "id": 1, "record_kind": "regulatory_cassette_inserted",
+            "cassette_version": self.identity, "cassette_hash": self.content_hash,
+            "data": {"mode": "live", "regulation": "reg"}}])
+
+    def decide(self, fields, decision, review=None, subject=None, forge=None):
+        subject = subject or f"ep{len(self.rows)}"
+        inputs = dict(fields)
+        if review is not None:
+            inputs[self.profile["review_field"]] = review
+        entry = self.lens.annotate(DecisionMaterial(
+            subject_id=subject, domain="mortgage", reasons=(), input_fields=inputs,
+            mismatched_fields=(), outcome={"decision": decision}, source="episode"))
+        if forge is not None:
+            entry = forge(entry)
+        self.rows.append({
+            "id": len(self.rows) + 1, "record_kind": "governance_decision",
+            "action_type": "governance_decision", "node": "mortgage",
+            "cassette_version": "mortgage-1", "input_data": {"episode_id": subject},
+            "policy_parameters": {}, "reason": "",
+            "decision_output": {"approved": decision == "approve",
+                                bp.OUTPUT_KEY: {self.identity: entry}},
+            "previous_value": None, "applied_value": None, "data": {}})
+        self.rows = _seal(self.rows)
+        return self.rows[-1]["decision_output"][bp.OUTPUT_KEY][self.identity]
+
+    def entry(self, rows, index):
+        return rows[index]["decision_output"][bp.OUTPUT_KEY][self.identity]
+
+    def verdict(self, rows=None, **more):
+        return vp.check(self.rows if rows is None else rows, self.spec, **more)
+
+
+def _with_a_break():
+    record = Record()
+    record.decide(MIDDLE, "approve")
+    record.decide(STRONG, "deny")           # break_unexplained
+    record.decide(WEAK, "deny")
+    return record
+
+
+def test_the_honest_record_is_consistent_and_a_resealed_forgery_is_not():
+    record = _with_a_break()
+    assert record.entry(record.rows, 2)["status"] == bp.STATUS_BREAK_UNEXPLAINED
+    assert record.verdict()["verdict"] == vp.CONSISTENT
+
+    forged = copy.deepcopy(record.rows)
+    record.entry(forged, 2).update(status=bp.STATUS_CONSISTENT, binding=True,
+                                   against=[], against_count=0)
+    forged = _seal(forged)
+    assert tc.verify_rows(forged) is None             # the chain itself is whole
+    result = record.verdict(forged)
+    assert result["verdict"] == vp.INCONSISTENT and result["reason"].startswith("replay:")
+
+
+# --- the hashed column is the one that is read -------------------------------
+
+def test_a_decoy_output_key_does_not_hide_what_the_hashed_column_says():
+    """An export row is hashed over decision_output. A second, unhashed
+    "output" key carrying an honest-looking history must not be what the
+    replay reads."""
+    record = _with_a_break()
+    forged = copy.deepcopy(record.rows)
+    record.entry(forged, 2).update(status=bp.STATUS_CONSISTENT, binding=True,
+                                   against=[], against_count=0)
+    forged = _seal(forged)
+    for row, honest in zip(forged[1:], record.rows[1:]):
+        row["output"] = copy.deepcopy(honest["decision_output"])      # not hashed
+    assert tc.verify_rows(forged) is None
+
+    assert bp.entry_of_row(forged[2], record.identity)["status"] == bp.STATUS_CONSISTENT
+    assert bp.recheck_rows(forged, record.identity, record.profile)["ok"] is False
+    result = record.verdict(forged)
+    assert result["verdict"] == vp.INCONSISTENT and result["reason"].startswith("replay:")
+
+
+def test_a_row_from_the_ledgers_own_read_path_is_still_read():
+    """get_decisions names the column "output" and carries no decision_output."""
+    record = _with_a_break()
+    live = [{"current_hash": row["current_hash"], "output": row["decision_output"]}
+            for row in record.rows[1:]]
+    replay = bp.recheck_rows(live, record.identity, record.profile)
+    assert replay == {"ok": True, "checked": 3, "mismatches": []}
