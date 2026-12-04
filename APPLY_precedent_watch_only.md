@@ -34,6 +34,7 @@ stops the decision, as it stops every write.
 | 57 | Owner decision: a full approval joins the casebook. A live lens may declare `RECORDS_EVERY_DECISION` and `WatchOnlyPrecedentLens` does; the harness then records a decision below the trigger too, marked `governed` false, approved true (gate outcome pass), with reasoning saying no governor was consulted, and no outcome obligation. |
 | 58 | This record, `COMPLIANCE.md`, the runbook and `AUDIT_PLAYBOOK.md` (how to count governed decisions only). |
 | 59 | Retest 6, D1: the floor trusted the trigger in the row's own input. The exemption now also needs that trigger to equal the sealed policy's, no model identity and no outcome obligation. |
+| 61 | After merging `main` with sentinel_os #168 (which pins each cassette's label to its code hash): steps 53 and 57 changed two shared code-hash surface files, so every kernel cassette's code hash moved. Mortgage 1.0.2 -> 1.0.3, banking 2.0.6 -> 2.0.7, IVR 2.0.9 -> 2.0.10 (none used before in this repo or GSA-815), with the reason in each cassette's version comments and the new hashes in `Tests/test_cassette_version_labels.py`. Behaviour unchanged. |
 | 60 | Retest 6, D2, D3, D4, D7: `AUDIT_PLAYBOOK.md` 7.2 and 7.5 and its scope note, `COMPLIANCE.md`'s transparent-logging entry and the lens docstring no longer say a below-trigger decision never leaves a row; D5 and D6 are known limits 11 and 12. |
 
 Step 57 depends on step 56, which was committed first. No step depends on a helper a later step introduces.
@@ -50,7 +51,16 @@ Step 57 depends on step 56, which was committed first. No step depends on a help
 
 ## Pre-existing tests edited (rule 6)
 
-None. New tests: `Tests/test_binding_precedent_on_cut.py` (step 47), `Tests/test_binding_precedent_shortfall.py`
+All four by step 61, each only the version label or the recorded hash the step changes:
+
+- `Tests/test_cassette_version_labels.py`, `RECORDED_CODE_HASHES`: the three labels and their code hashes.
+- `Tests/test_mortgage_cassette.py::test_config_identity`: `mortgage:mortgage-v1:1.0.2` -> `1.0.3`.
+- `Tests/test_governance_harness.py::test_harness_binds_cassette_on_construction`: the binding row it selects,
+  `mortgage:mortgage-v1:1.0.2` -> `1.0.3`.
+- `Tests/test_rl_out_of_kernel.py`: `test_ivr_version_label_is_new` `2.0.9` -> `2.0.10`, and
+  `test_banking_version_label_is_new` `2.0.6` -> `2.0.7`.
+
+No other pre-existing test was edited. New tests: `Tests/test_binding_precedent_on_cut.py` (step 47), `Tests/test_binding_precedent_shortfall.py`
 (step 48), `Tests/test_precedent_rulebook.py` (step 49), `Tests/test_worker_precedent_watch_only.py` (step 50, on a
 real ledger through the worker's own payload parser and deck builder). Each step's tests fail with its code change
 undone.

@@ -26,9 +26,9 @@ from cassette_schema import cassette_version_of
 
 # cassette_version (domain:name:version) -> cassette_code_hash
 RECORDED_CODE_HASHES = {
-    "mortgage:mortgage-v1:1.0.2": "defd6408718ab86b791353d1e1460fda70d969384165c0fc82a3460675e0bf2b",
-    "ivr:standard-ivr:2.0.9": "2b819438ea988e42a0fd1f9be2709cc47a75c9cd267f7ea95dfb571e5f63ec31",
-    "banking:banking-v1:2.0.6": "a1ac9136a66ef19d5036560d739215171e7d923dee74222e3c80f440e89c58f6",
+    "mortgage:mortgage-v1:1.0.3": "0c3af3116d6155694810b1217138328d16a476399cc06e313341a0f8d93cfd8d",
+    "ivr:standard-ivr:2.0.10": "2e1db13606ee2a8ddc22d3a874e1f92eb32b32eb8631fc12dcdc183a3ad743ca",
+    "banking:banking-v1:2.0.7": "12f1d74f611d52ca3ade947924a5d5b0582ad7e8306a71b64239abd855ce1a73",
 }
 
 _CASSETTE_DIR = Path(__file__).resolve().parent.parent / "cassettes"
