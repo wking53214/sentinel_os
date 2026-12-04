@@ -36,6 +36,21 @@ Plus:
               the wipe/rewrite evidence class (H5): the customer's copy holds
               history the primary no longer admits to.
 
+Witness checks (deep verification only): an opened row must be the row its
+slot names (its id, current_hash and previous_hash are the slot's), or it is
+DIVERGE. When every replica entry was opened and verified, none is still
+awaited inside the SLA, and the first starts the chain, the detector walks
+the rows as a chain (twin_custody.verify_rows, with no keys) and also runs,
+over them, the lens, evidence and strictness floors and,
+for each lens the customer holds (--lens), the Binding Precedent replay
+(witness_checks, the same code tools/verify_precedent.py runs). A floor
+finding is reported until a floor_policy row on the chain enforces that
+floor; a failed chain walk, an enforced finding, a replay mismatch, or a
+lens inserted with another content hash or carried without its insertion
+makes the verdict FINDINGS. When the checks cannot run the report says why
+("ran": false): a check over part of a chain could pass what the whole
+would fail.
+
 Chain order (DAP-6.3): replica entries, ordered by primary_id, must reproduce
 the primary's hash linkage; consecutive present entries must self-link
 (previous_hash == prior current_hash). Wall clocks are never consulted, which
@@ -172,7 +187,8 @@ def run_detection(replica_entries: List[Dict[str, Any]],
                   decryptor: Optional[Any] = None,
                   replica_id: str = "",
                   now: Optional[float] = None,
-                  primary_id_range: Optional[tuple] = None) -> Dict[str, Any]:
+                  primary_id_range: Optional[tuple] = None,
+                  lens_specs: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
     now = now if now is not None else time.time()
     by_pid = {e["primary_id"]: e for e in replica_entries}
     replica_sids = {e["call_sid"] for e in replica_entries if e.get("call_sid")}
@@ -206,6 +222,7 @@ def run_detection(replica_entries: List[Dict[str, Any]],
     pending: List[Dict[str, Any]] = []
     extra: List[Dict[str, Any]] = []
     deep_verified = 0
+    opened: Dict[int, Dict[str, Any]] = {}     # primary_id -> row, deep-verified
 
     # 1) primary feed vs replica (within the replica's covered window) ----
     for p in scoped_feed:
@@ -231,6 +248,17 @@ def run_detection(replica_entries: List[Dict[str, Any]],
                 diverge.append({"primary_id": p["id"], "sub": "envelope_unopenable",
                                 "detail": str(exc)})
                 continue
+            # The envelope opened in this slot, but the row inside names its
+            # own id and hashes: it must be the row the slot names, or a
+            # different row (self-consistent under its own hash) would be
+            # verified and checked in place of the primary's.
+            if (not isinstance(row, dict) or row.get("id") != rep["primary_id"]
+                    or row.get("current_hash") != rep["current_hash"]
+                    or row.get("previous_hash") != rep["previous_hash"]):
+                diverge.append({"primary_id": p["id"], "sub": "plaintext_not_the_slot_row",
+                                "detail": "the opened row's id or hashes are not the ones "
+                                          "its slot names"})
+                continue
             ok, detail = deep_verify_row(row)
             if not ok:
                 diverge.append({"primary_id": p["id"], "sub": "payload_hash_mismatch",
@@ -251,6 +279,7 @@ def run_detection(replica_entries: List[Dict[str, Any]],
                                           "replica's witnessed copy (hash chain intact)"})
                 continue
             deep_verified += 1
+            opened[p["id"]] = row
         match.append(p["id"])
 
     # 2) extras: replica holds what the primary no longer shows (wipe class)
@@ -286,7 +315,12 @@ def run_detection(replica_entries: List[Dict[str, Any]],
                 chain_breaks.append({"at_primary_id": cur["primary_id"],
                                      "sub": "replica_linkage_break"})
 
-    verdict = "CLEAN" if not (diverge or missing or extra or not chain_ok) else "FINDINGS"
+    awaited = [m["primary_id"] for m in pending if "primary_id" in m]
+    witness = (None if decryptor is None
+               else witness_findings(ordered, opened, lens_specs or (), awaited))
+    witness_failed = witness is not None and witness["ran"] and not witness["ok"]
+    verdict = ("CLEAN" if not (diverge or missing or extra or not chain_ok or witness_failed)
+               else "FINDINGS")
     return {
         "dap_version": 1,
         "replica_id": replica_id,
@@ -304,7 +338,40 @@ def run_detection(replica_entries: List[Dict[str, Any]],
         "diverge": diverge, "missing": missing, "pending": pending, "extra": extra,
         "chain_ok": chain_ok, "chain_breaks": chain_breaks,
         "deep_verification": None if decryptor is None else decryptor.via,
+        "witness_checks": witness,
     }
+
+
+def witness_findings(ordered_entries: List[Dict[str, Any]], opened: Dict[int, Dict[str, Any]],
+                     lens_specs: Any = (), awaited: Any = ()) -> Dict[str, Any]:
+    """The replay and the floors over the rows deep verification opened, run
+    only when every entry was opened, none is still awaited inside the SLA,
+    and the first links to the chain's start. The rows are then walked as a
+    chain (twin_custody.verify_rows, with no keys: links, hashes, and an
+    unsigned accountable claim after an attestation_policy marker), so a
+    hole hidden from the feed as well, or an unsigned floor release, fails."""
+    if not ordered_entries:
+        return {"ran": False, "why": "the replica holds no entries"}
+    unopened = [e["primary_id"] for e in ordered_entries if e["primary_id"] not in opened]
+    if unopened:
+        return {"ran": False, "why": (f"{len(unopened)} replica entries were not opened and "
+                                      f"verified, first {unopened[0]}")}
+    if awaited:
+        return {"ran": False, "why": (f"{len(awaited)} entries are still awaited inside the "
+                                      f"SLA, first {awaited[0]}")}
+    rows = [opened[e["primary_id"]] for e in ordered_entries]
+    if rows[0].get("previous_hash") != "genesis":
+        return {"ran": False, "why": (f"entry {rows[0].get('id')} is the replica's first and "
+                                      f"does not link to the chain's start; the checks need "
+                                      f"the chain from its first row")}
+    from twin_custody import verify_rows
+    from witness_checks import check_rows       # lazy: only deep verification needs it
+    result = check_rows(rows, lens_specs)
+    failing = verify_rows(rows)
+    if failing is not None:
+        result["reasons"].insert(0, f"rows: entry {failing[0]} {failing[1]} ({failing[2]})")
+        result["ok"] = False
+    return {"ran": True, **result}
 
 
 def detect(receiver_url: str, replica_id: str, feed_dsn: str,
@@ -312,7 +379,8 @@ def detect(receiver_url: str, replica_id: str, feed_dsn: str,
            sla_seconds: Optional[int] = None,
            decryptor: Optional[Any] = None,
            primary_id_range: Optional[tuple] = None,
-           read_token: Optional[str] = None) -> Dict[str, Any]:
+           read_token: Optional[str] = None,
+           lens_specs: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
     meta = fetch_replica_meta(receiver_url, replica_id, read_token)
     sla = sla_seconds if sla_seconds is not None else int(meta.get("max_lag_seconds", 30))
     report = run_detection(
@@ -320,7 +388,7 @@ def detect(receiver_url: str, replica_id: str, feed_dsn: str,
         primary_feed=fetch_primary_feed(feed_dsn),
         submission_record=load_submission_record(submission_record_path),
         sla_seconds=sla, decryptor=decryptor, replica_id=replica_id,
-        primary_id_range=primary_id_range)
+        primary_id_range=primary_id_range, lens_specs=lens_specs)
     report["custody_model"] = meta.get("custody_model")
     report["site"] = meta.get("site")
     report["is_primary_evidence"] = meta.get("is_primary_evidence")
@@ -341,7 +409,14 @@ def main() -> None:
     ap.add_argument("--requester", default="customer-audit")
     ap.add_argument("--read-token", default=None,
                     help="customer-held read-only token for the receiver's read routes")
+    ap.add_argument("--lens", action="append", default=[],
+                    help="a lens the customer holds (JSON: name, version, profile, regulation, "
+                         "authority); repeatable. Replayed when deep verification is on")
     args = ap.parse_args()
+    lens_specs = []
+    for path in args.lens:
+        with open(path, "r", encoding="utf-8") as fh:
+            lens_specs.append(json.load(fh))
 
     decryptor = None
     if args.key_file:
@@ -353,7 +428,7 @@ def main() -> None:
 
     report = detect(args.receiver_url, args.replica_id, args.feed_dsn,
                     args.submission_record, args.sla_seconds, decryptor,
-                    read_token=args.read_token)
+                    read_token=args.read_token, lens_specs=lens_specs)
     print(json.dumps(report, indent=2, default=str))
     raise SystemExit(0 if report["verdict"] == "CLEAN" else 2)
 
