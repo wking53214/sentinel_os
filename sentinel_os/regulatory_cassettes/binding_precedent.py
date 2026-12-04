@@ -75,8 +75,10 @@ recheck_rows() is the authority and reports that after the fact. The pool
 holds only decisions that were recorded, which today means governed ones.
 The index lives in one process: each worker builds its own from the rows.
 
-This lens is not registered in regulatory_cassettes.LENSES and no worker
-inserts it. It is a first-light capability, exercised by its tests.
+This lens is not registered in regulatory_cassettes.LENSES. A worker inserts
+it only from a rulebook and a separate reviewer roster
+(SENTINEL_PRECEDENT_RULEBOOK and SENTINEL_PRECEDENT_ROSTER, see
+precedent_rulebook.py), live and flag-only ("watch_only").
 """
 
 from __future__ import annotations
