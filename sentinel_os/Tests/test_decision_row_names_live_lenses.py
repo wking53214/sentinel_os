@@ -52,6 +52,7 @@ PROFILE = {
     "bar_moving_reasons": ["policy_bar_lowered"],
     "pool_limit": 1000,
     "cited_precedents": 5,
+    "counterparty_id": "acme_lending",
 }
 
 

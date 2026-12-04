@@ -519,9 +519,21 @@ class RegulatoryCassetteRegistry:
     def register(self, lens: RegulatoryCassette) -> str:
         """Register a lens (fail-loud). Full validation runs here --
         registration is a load path, and no load path admits an
-        unvalidated lens. Returns the lens identity."""
+        unvalidated lens. Returns the lens identity.
+
+        A second, different lens under an identity already registered is
+        refused (ValueError), not swapped in: the identity is what every
+        ledger row names, so a silent replacement would leave rows naming
+        a lens other than the one now registered. Registering the same
+        lens object again is a no-op."""
         validate_regulatory_cassette(lens)
         identity = regulatory_cassette_version_of(lens)
+        held = self.lenses.get(identity)
+        if held is not None and held is not lens:
+            raise ValueError(
+                f"A different lens is already registered as '{identity}'. A new "
+                f"lens needs a new version (or, for Binding Precedent, its own "
+                f"counterparty_id).")
         self.lenses[identity] = lens
         return identity
 
