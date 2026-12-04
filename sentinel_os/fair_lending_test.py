@@ -44,8 +44,21 @@ import io
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
-from regulatory_cassettes.cfpb_reg_b import CFPB_REG_B_PROFILE
-from regulatory_checks import RegulationCheckProfile
+from regulatory_cassette_interface import (
+    SCREENING_DISCLAIMER,
+    DecisionMaterial,
+    RegulatoryFinding,
+)
+from regulatory_cassettes.cfpb_reg_b import CFPB_REG_B_PROFILE, CHECK_REASON_SPECIFICITY
+from regulatory_checks import (
+    MIN_OBSERVATIONS_PER_GEOGRAPHY_GROUP,
+    CohortDecision,
+    GeographicCohortDecision,
+    RegulationCheckProfile,
+    check_geographic_outcome_equity,
+    check_reason_specificity,
+    check_statistical_outcome_equity,
+)
 
 REPORT_KIND = "sentinel_os.fair_lending_test"
 REPORT_VERSION = 1
@@ -258,3 +271,232 @@ def load_decision_export(data: bytes, source_name: str) -> LoadedExport:
         ))
     return LoadedExport(source_name=source_name, rows_read=rows_read,
                         rows=tuple(rows), skipped=tuple(skipped), columns=columns)
+
+
+# ---------------------------------------------------------------------------
+# The three screens
+# ---------------------------------------------------------------------------
+
+CHECK_APPROVAL_RATE_BY_GROUP = "approval_rate_by_group_four_fifths"
+CHECK_APPROVAL_RATE_BY_GEOGRAPHY = "approval_rate_by_geography_four_fifths"
+
+STATUS_FLAG = "flag"
+STATUS_INDETERMINATE = "indeterminate"
+STATUS_PASS = "pass"
+STATUS_NOT_EVALUATED = "not_evaluated"
+
+# Worst first: an overall status is the worst status of any screen.
+_STATUS_ORDER = (STATUS_FLAG, STATUS_INDETERMINATE, STATUS_NOT_EVALUATED, STATUS_PASS)
+
+# The Provenance Rule: every claim is stamped verified, attested, or
+# estimated. A lender export is the lender's own statement of what it
+# decided and why, so everything read from it is attested.
+PROVENANCE_ATTESTED = "attested"
+
+
+def _cohort_status(findings: List[RegulatoryFinding]) -> str:
+    classes = {f.classification for f in findings}
+    if "four_fifths_adverse_impact" in classes:
+        return STATUS_FLAG
+    if any(c.startswith("indeterminate") for c in classes):
+        return STATUS_INDETERMINATE
+    return STATUS_PASS
+
+
+def _rate_table(pairs: List[Tuple[str, bool]]) -> List[Dict[str, Any]]:
+    """Applications, approvals and approval rate per group: descriptive
+    counts shown beside the check's own findings, never a finding."""
+    apps: Dict[str, int] = {}
+    approvals: Dict[str, int] = {}
+    for group, favorable in pairs:
+        apps[group] = apps.get(group, 0) + 1
+        if favorable:
+            approvals[group] = approvals.get(group, 0) + 1
+    return [
+        {"group": g, "applications": apps[g], "approvals": approvals.get(g, 0),
+         "approval_rate": round(approvals.get(g, 0) / apps[g], 4)}
+        for g in sorted(apps)
+    ]
+
+
+def screen_approval_rate_by_group(rows: Tuple[DecisionRow, ...]) -> Dict[str, Any]:
+    """Four-fifths screen on approval rates across the applicant's
+    self-reported race/ethnicity. A self-report is a one-category
+    distribution, exactly the form check_statistical_outcome_equity
+    already accepts."""
+    usable = [r for r in rows if r.group]
+    if not usable:
+        return {
+            "check": CHECK_APPROVAL_RATE_BY_GROUP,
+            "status": STATUS_NOT_EVALUATED,
+            "provenance": None,
+            "why_not_evaluated": "the export carries no applicant race/ethnicity "
+                                 "values (column applicant_race_ethnicity absent "
+                                 "or empty)",
+            "what_would_close_it": "add the applicant's self-reported race and "
+                                   "ethnicity, as collected for HMDA, as an "
+                                   "applicant_race_ethnicity column and run the "
+                                   "test again",
+            "findings": [],
+        }
+    cohort = [CohortDecision(subject_id=r.subject_id, favorable_outcome=r.favorable,
+                             group_distribution={r.group: 1.0}) for r in usable]
+    findings = check_statistical_outcome_equity(
+        cohort, FAIR_HOUSING_SCREEN_PROFILE, check_name=CHECK_APPROVAL_RATE_BY_GROUP)
+    return {
+        "check": CHECK_APPROVAL_RATE_BY_GROUP,
+        "status": _cohort_status(findings),
+        "provenance": PROVENANCE_ATTESTED,
+        "provenance_basis": "self-reported by the applicant, as supplied in "
+                            "the lender's export",
+        "decisions_compared": len(usable),
+        "decisions_without_group": len(rows) - len(usable),
+        "groups": _rate_table([(r.group, r.favorable) for r in usable]),
+        "findings": [f.as_dict() for f in findings],
+    }
+
+
+def screen_approval_rate_by_geography(rows: Tuple[DecisionRow, ...]) -> Dict[str, Any]:
+    """Four-fifths screen on approval rates across property ZIP and
+    county, both tiers at once (check_geographic_outcome_equity)."""
+    usable = [r for r in rows if r.zip_code or r.county_fips]
+    if not usable:
+        return {
+            "check": CHECK_APPROVAL_RATE_BY_GEOGRAPHY,
+            "status": STATUS_NOT_EVALUATED,
+            "provenance": None,
+            "why_not_evaluated": "the export carries no usable property ZIP or "
+                                 "county FIPS values",
+            "what_would_close_it": "add property_zip and/or property_county_fips "
+                                   "columns and run the test again",
+            "findings": [],
+        }
+    cohort = [GeographicCohortDecision(subject_id=r.subject_id, favorable_outcome=r.favorable,
+                                       zip_code=r.zip_code, county_fips=r.county_fips)
+              for r in usable]
+    findings = check_geographic_outcome_equity(
+        cohort, FAIR_HOUSING_SCREEN_PROFILE, check_name=CHECK_APPROVAL_RATE_BY_GEOGRAPHY)
+    # Screen status is the worst tier status; each tier's own status is
+    # stated too, so a lender in one county is not read as failing.
+    tiers = {}
+    for tier, values in (("zip", [(r.zip_code, r.favorable) for r in usable if r.zip_code]),
+                         ("county", [(r.county_fips, r.favorable) for r in usable if r.county_fips])):
+        table = _rate_table(values)
+        # A finding with no tier (too few decisions overall) covers both.
+        tier_findings = [f for f in findings if f.evidence.get("tier") in (tier, None)]
+        tiers[tier] = {
+            "status": _cohort_status(tier_findings),
+            "decisions": len(values),
+            "groups_seen": len(table),
+            "groups_compared": sum(1 for t in table
+                                   if t["applications"] >= MIN_OBSERVATIONS_PER_GEOGRAPHY_GROUP),
+            "minimum_applications_to_compare": MIN_OBSERVATIONS_PER_GEOGRAPHY_GROUP,
+            "groups": table,
+        }
+    return {
+        "check": CHECK_APPROVAL_RATE_BY_GEOGRAPHY,
+        "status": _cohort_status(findings),
+        "provenance": PROVENANCE_ATTESTED,
+        "provenance_basis": "property location as supplied in the lender's export",
+        "decisions_compared": len(usable),
+        "decisions_without_geography": len(rows) - len(usable),
+        "tiers": tiers,
+        "findings": [f.as_dict() for f in findings],
+    }
+
+
+def screen_denial_reasons(rows: Tuple[DecisionRow, ...],
+                          decision_column: str) -> Dict[str, Any]:
+    """Regulation B 1002.9 specific-reasons screen on every denial, using
+    the Reg B lens's own profile and checker unchanged. A denial with no
+    reason on file is reported as "missing" (the denied request is the
+    mismatch the checker needs to see)."""
+    denials = [r for r in rows if not r.favorable]
+    if not denials:
+        return {
+            "check": CHECK_REASON_SPECIFICITY,
+            "status": STATUS_NOT_EVALUATED,
+            "provenance": None,
+            "why_not_evaluated": "the export contains no denials",
+            "what_would_close_it": "nothing to close: there were no denials to screen",
+            "findings": [],
+        }
+    findings: List[RegulatoryFinding] = []
+    flagged_ids = set()
+    for r in denials:
+        material = DecisionMaterial(
+            subject_id=r.subject_id, domain="mortgage", reasons=r.reasons,
+            input_fields=dict(r.inputs), mismatched_fields=(decision_column,),
+            outcome={decision_column: r.decision_raw}, source="lender_export")
+        row_findings = check_reason_specificity(
+            material, CFPB_REG_B_PROFILE, check_name=CHECK_REASON_SPECIFICITY)
+        if row_findings:
+            flagged_ids.add(r.subject_id)
+            findings.extend(row_findings)
+    by_class: Dict[str, int] = {}
+    for f in findings:
+        by_class[f.classification] = by_class.get(f.classification, 0) + 1
+    return {
+        "check": CHECK_REASON_SPECIFICITY,
+        "status": STATUS_FLAG if findings else STATUS_PASS,
+        "provenance": PROVENANCE_ATTESTED,
+        "provenance_basis": "denial reason text as supplied in the lender's export",
+        "denials_screened": len(denials),
+        "denials_flagged": len(flagged_ids),
+        "findings_by_classification": dict(sorted(by_class.items())),
+        "findings": [f.as_dict() for f in findings],
+    }
+
+
+# What this test does not look at, stated in every report so nobody reads
+# silence as a clean result.
+NOT_EVALUATED = (
+    "Counteroffers (an approval for less than was requested) are counted as "
+    "approvals; their reasons are not screened.",
+    "Pricing (rate and fee) disparities are not tested.",
+    "Model inputs are not screened: an export shows outcomes, not which "
+    "fields the deciding model used.",
+    "Estimated race/ethnicity (BISG) is not computed; only self-reported "
+    "values in the export are used.",
+)
+
+
+def run_fair_lending_test(export: LoadedExport, input_sha256: str,
+                          generated_at: str) -> Dict[str, Any]:
+    """Run all three screens and return the report body (unsigned).
+
+    input_sha256 is the full SHA-256 of the exact bytes read, so the
+    report names the file it judged. generated_at is passed in rather
+    than read from the clock so the same input always yields the same
+    body.
+    """
+    screens = {
+        "approval_rate_by_group": screen_approval_rate_by_group(export.rows),
+        "approval_rate_by_geography": screen_approval_rate_by_geography(export.rows),
+        "denial_reason_specificity": screen_denial_reasons(
+            export.rows, export.columns["decision"] or "decision"),
+    }
+    statuses = {name: s["status"] for name, s in screens.items()}
+    overall = min(statuses.values(), key=_STATUS_ORDER.index)
+    approvals = sum(1 for r in export.rows if r.favorable)
+    return {
+        "report_kind": REPORT_KIND,
+        "report_version": REPORT_VERSION,
+        "generated_at": generated_at,
+        "input": {
+            "source_name": export.source_name,
+            "sha256": input_sha256,
+            "rows_read": export.rows_read,
+            "rows_used": len(export.rows),
+            "approvals": approvals,
+            "denials": len(export.rows) - approvals,
+            "rows_skipped": list(export.skipped),
+            "columns_used": dict(export.columns),
+        },
+        "legal_footing": LEGAL_FOOTING,
+        "overall_status": overall,
+        "screen_status": statuses,
+        "screens": screens,
+        "not_evaluated": list(NOT_EVALUATED),
+        "disclaimer": SCREENING_DISCLAIMER,
+    }
