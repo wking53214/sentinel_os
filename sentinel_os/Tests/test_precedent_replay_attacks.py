@@ -588,6 +588,24 @@ def test_a_statement_checked_under_another_counterparty_that_also_screened_it_is
     assert any(p.startswith("cannot be recomputed from the rows") for p in result["problems"])
 
 
+def test_a_row_that_names_no_kind_is_not_read_as_a_decision_by_the_tool():
+    """Dropping a decision row's record_kind and re-sealing leaves every hash
+    recomputing: a row with no kind hashes as a base row, whose hash does not
+    cover the decision columns. The replay defaults a missing kind to a
+    decision (the ledger's own decision read path names none), so the tool
+    refuses an export with such a row instead of reading it."""
+    record = Record()
+    record.decide(MIDDLE, "approve")
+    record.decide(STRONG, "deny")
+    rows = copy.deepcopy(record.rows)
+    del rows[-1]["record_kind"]
+    rows = _seal(rows)
+    assert tc.verify_rows(rows) is None
+    result = record.verdict(rows)
+    assert result["verdict"] == vp.INCONSISTENT
+    assert "names no record_kind" in str(result["reason"])
+
+
 def test_a_statement_that_cannot_be_checked_is_a_verdict_not_a_traceback():
     """A doctored export with a number where a cited row's hash belongs."""
     import equal_footing as ef

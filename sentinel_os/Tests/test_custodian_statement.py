@@ -199,3 +199,22 @@ def test_an_envelope_that_does_not_open_in_its_slot_is_refused(desk):
         body["entries"]), desk["customer"])
     made = desk["client"].post("/sign-statement", json=body)
     assert made.status_code == 422 and made.json()["detail"].startswith("no statement")
+
+
+def _unnamed(rows):
+    """The last decision row with its kind dropped and the chain re-sealed.
+    Read with no kind, the row hashes as a base row, whose hash does not
+    cover the decision columns, yet a reader that defaults the kind would
+    take its entry as a decision."""
+    rows = copy.deepcopy(rows)
+    del rows[-1]["record_kind"]
+    return _seal(rows)
+
+
+def test_a_decision_on_a_row_that_names_no_kind_is_not_signed(desk):
+    rows = _unnamed(desk["record"].rows)
+    assert tc.recompute_current_hash(rows[-1]) == rows[-1]["current_hash"]
+    made = desk["client"].post("/sign-statement", json=_request(
+        desk, rows=rows, decision=rows[-1]["current_hash"]))
+    assert made.status_code == 422
+    assert [e["granted"] for e in _log(desk) if e["event"] == "sign_statement"] == [False]

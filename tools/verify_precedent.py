@@ -124,6 +124,13 @@ def check(rows: List[Dict[str, Any]], spec: Dict[str, Any],
     failing = tc.verify_rows(rows)
     if failing is not None:
         reasons.append(f"rows: entry {failing[0]} {failing[1]} ({failing[2]})")
+    unnamed = next((row.get("id") for row in rows
+                    if not isinstance(row.get("record_kind"), str)), None)
+    if unnamed is not None:
+        # an exported row always names its kind; read without one, a row's
+        # decision columns could hold an entry its hash does not cover
+        reasons.append(f"rows: entry {unnamed} names no record_kind, so an entry read "
+                       f"from it would be covered by no hash")
 
     replay: Dict[str, Any] = {"ok": False, "checked": 0, "mismatches": []}
     comparability: Dict[str, Any] = {}

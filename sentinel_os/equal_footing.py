@@ -96,6 +96,16 @@ def statement_payload(rows: Iterable[Mapping[str, Any]], decision_hash: str,
                   if row.get("current_hash") == decision_hash), None)
     if index is None:
         raise StatementError(f"no decision row with hash {decision_hash!r} in the rows given")
+    unnamed = next((i for i, row in enumerate(rows[:index + 1])
+                    if "previous_hash" in row and not isinstance(row.get("record_kind"), str)),
+                   None)
+    if unnamed is not None:
+        # every row of a recorded chain names its kind. A row that names none
+        # would be read as a decision, and on a row that is not one the
+        # decision columns are outside what its hash covers.
+        raise StatementError(
+            f"row {unnamed} of the chain names no record_kind; an entry read from it "
+            f"would be covered by no hash")
     gap = _first_gap(rows[:index + 1])
     if gap is not None:
         raise StatementError(
