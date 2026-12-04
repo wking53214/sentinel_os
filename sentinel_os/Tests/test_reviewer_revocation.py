@@ -126,6 +126,34 @@ def test_only_a_named_revocation_for_this_lens_revokes(desk, change):
     assert bp.revocation_of_row(row, record.identity) is None
 
 
+def test_a_revocation_reaches_only_the_counterparty_whose_lens_it_names(desk):
+    """Two counterparties share a ledger under the same lens name and
+    version, and the same reviewer is on both rosters. Revoking the reviewer
+    under one counterparty's lens does not revoke them under the other's:
+    the revocation names a lens identity, and the counterparty is part of
+    it. Each counterparty's lens needs its own revocation row."""
+    record, private = desk
+    elsewhere = bp.BindingPrecedentLens(
+        name="mortgage_precedent", version="1.0",
+        profile=dict(record.profile, counterparty_id="borealis_bank"),
+        precedent_source=lambda limit: [], regulation="reg", authority="test").identity
+    assert elsewhere != record.identity
+    assert bp.counterparty_of(elsewhere) == "borealis_bank"
+
+    record.rows = _seal(record.rows + [_revocation(record, identity=elsewhere)])
+    assert bp.revocation_of_row(record.rows[-1], record.identity) is None
+    here = record.decide(STRONG, "deny", subject="two",
+                         review=_signed(record, private[REVIEWER], "two"))
+    assert here["status"] == bp.STATUS_BREAK_ACKNOWLEDGED
+    assert bp.recheck_rows(record.rows, record.identity, record.profile)["ok"] is True
+
+    record.rows = _seal(record.rows + [_revocation(record)])
+    after = record.decide(STRONG, "deny", subject="three",
+                          review=_signed(record, private[REVIEWER], "three"))
+    assert after["review_refused"] == bp.REJECTED_REVOKED
+    assert bp.recheck_rows(record.rows, record.identity, record.profile)["ok"] is True
+
+
 def test_revoking_everyone_does_not_fall_back_to_names_alone(desk):
     record, private = desk
     record.rows = _seal(record.rows + [_revocation(record), _revocation(record, SECOND)])

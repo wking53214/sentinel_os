@@ -502,6 +502,35 @@ def test_a_copied_review_is_not_accepted_on_a_row_whose_input_names_no_one():
         assert replay["mismatches"][0]["recomputed"]["status"] == bp.STATUS_BREAK_UNEXPLAINED
 
 
+def test_a_statement_checked_under_another_counterparty_is_refused_not_raised():
+    """A verifier who pinned another counterparty's lens identity (same lens
+    name and version) is told the statement does not verify. The check
+    answers with problems; it does not raise, and it does not pass."""
+    import equal_footing as ef
+    record = Record()
+    record.decide(MIDDLE, "approve")
+    assert record.decide(STRONG, "deny")["status"] == bp.STATUS_BREAK_UNEXPLAINED
+    private, public = tc.generate_signing_keypair()
+    statement = ef.build_statement(record.rows, record.rows[-1]["current_hash"],
+                                   record.identity, PROFILE, record.content_hash,
+                                   private, public)
+    assert ef.verify_statement(statement, record.rows, PROFILE, record.content_hash, public,
+                               lens_identity=record.identity) == {"ok": True, "problems": []}
+
+    elsewhere = Record(dict(PROFILE, counterparty_id="borealis_bank")).identity
+    assert bp.counterparty_of(elsewhere) == "borealis_bank"
+    pinned = ef.verify_statement(statement, record.rows, PROFILE, record.content_hash, public,
+                                 lens_identity=elsewhere)
+    assert pinned["ok"] is False
+    assert "lens identity is not the pinned one" in pinned["problems"]
+
+    renamed = ef.verify_statement(dict(statement, lens_identity=elsewhere), record.rows,
+                                  PROFILE, record.content_hash, public,
+                                  lens_identity=record.identity)
+    assert renamed["ok"] is False
+    assert "signature does not verify under the pinned key" in renamed["problems"]
+
+
 def test_a_statement_that_cannot_be_checked_is_a_verdict_not_a_traceback():
     """A doctored export with a number where a cited row's hash belongs."""
     import equal_footing as ef
