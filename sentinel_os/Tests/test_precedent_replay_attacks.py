@@ -311,3 +311,45 @@ def test_a_cause_the_rows_cannot_settle_is_shown_not_judged():
     assert result["verdict"] == vp.CONSISTENT
     assert result["comparability"]["by_cause"] == {"missing_factor:score": 1}
     assert "  ? 1 not compared: missing_factor:score" in vp.report(result)
+
+
+# --- an entry the rule could not have written --------------------------------
+
+def _malformed(change):
+    record = _with_a_break()
+    forged = copy.deepcopy(record.rows)
+    change(record.entry(forged, 2))
+    forged = _seal(forged)
+    return record, forged, bp.recheck_rows(forged, record.identity, record.profile)
+
+
+def test_an_entry_missing_a_band_is_reported_not_a_crash():
+    record, forged, replay = _malformed(lambda entry: entry["bands"].pop("debt"))
+    assert replay["ok"] is False
+    assert replay["mismatches"][0] == {
+        "hash": forged[2]["current_hash"], "fields": ["bands"],
+        "recorded": {"bands": {"score": 2}},
+        "recomputed": {"bands": bp.ENTRY_NOT_ONE_THE_RULE_WRITES}}
+    result = record.verdict(forged)
+    assert result["verdict"] == vp.INCONSISTENT and result["reason"].startswith("replay:")
+
+
+def test_bands_the_rule_does_not_write_are_reported():
+    for change in (lambda e: e.update(bands=None),
+                   lambda e: e["bands"].update(score=99),
+                   lambda e: e["bands"].update(score=-1),
+                   lambda e: e["bands"].update(score=True),
+                   lambda e: e["bands"].update(score=1.5),
+                   lambda e: e["bands"].update(income=1)):
+        _, _, replay = _malformed(change)
+        assert replay["mismatches"][0]["fields"] == ["bands"]
+
+
+def test_an_outcome_that_is_neither_is_reported_and_sets_no_precedent():
+    record, forged, replay = _malformed(lambda entry: entry.update(outcome="waived"))
+    assert replay["mismatches"][0]["fields"] == ["outcome"]
+    # the next decision was recorded against a pool that counted the forged
+    # row; the replay does not, so it is named too
+    assert [m["hash"] for m in replay["mismatches"]] == [
+        forged[2]["current_hash"], forged[3]["current_hash"]]
+    assert replay["mismatches"][1]["fields"] == ["pool_size"]

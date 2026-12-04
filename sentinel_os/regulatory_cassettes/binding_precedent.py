@@ -607,6 +607,28 @@ def _not_comparable_given(recorded: Mapping[str, Any], pool_size: int, at_limit:
             "not_comparable_because": cause if possible else CAUSE_NOT_ONE_THE_RULE_GIVES}
 
 
+ENTRY_NOT_ONE_THE_RULE_WRITES = "not a value the rule writes for this factor list"
+
+
+def _unreadable_entry(recorded: Mapping[str, Any], profile: Mapping[str, Any]
+                      ) -> Optional[str]:
+    """The key that makes a comparable entry unreadable, or None.
+
+    The rule writes one whole-number band for each declared factor, between
+    0 and the number of cuts, and one of the two outcomes. Anything else was
+    not written by the rule and cannot be replayed.
+    """
+    bands, factors = recorded.get("bands"), profile["factors"]
+    if (not isinstance(bands, dict) or sorted(bands) != sorted(factors)
+            or any(isinstance(band, bool) or not isinstance(band, int)
+                   or not 0 <= band <= len(factors[name]["bands"])
+                   for name, band in bands.items())):
+        return "bands"
+    if recorded.get("outcome") not in (OUTCOME_FAVOURABLE, OUTCOME_ADVERSE):
+        return "outcome"
+    return None
+
+
 def recheck_rows(rows: Iterable[Mapping[str, Any]], identity: str,
                  profile: Mapping[str, Any]) -> Dict[str, Any]:
     """Replay the rule over recorded rows, oldest first, and report every
@@ -621,7 +643,9 @@ def recheck_rows(rows: Iterable[Mapping[str, Any]], identity: str,
     not acknowledge another's. An entry recorded as not comparable is held
     to what the rows can settle about it (_not_comparable_given), and a
     verdict recorded after the pool reached its limit is reported, because
-    the rule gives none there.
+    the rule gives none there. An entry the rule could not have written
+    (a band missing or out of range, an outcome that is neither) is
+    reported and is not taken as precedent.
     """
     pool: List[Dict[str, Any]] = []
     mismatches: List[Dict[str, Any]] = []
@@ -645,6 +669,13 @@ def recheck_rows(rows: Iterable[Mapping[str, Any]], identity: str,
             mismatches.append({"hash": row.get("current_hash"), "fields": ["status"],
                                "recorded": {"status": recorded.get("status")},
                                "recomputed": {"status": STATUS_NOT_COMPARABLE}})
+            continue
+        unreadable = _unreadable_entry(recorded, profile)
+        if unreadable is not None:
+            # not an entry the rule could have written: reported, never a precedent
+            mismatches.append({"hash": row.get("current_hash"), "fields": [unreadable],
+                               "recorded": {unreadable: recorded.get(unreadable)},
+                               "recomputed": {unreadable: ENTRY_NOT_ONE_THE_RULE_WRITES}})
             continue
         review = {"reason": recorded.get("reason"), "reviewer": recorded.get("reviewer"),
                   "signature": recorded.get("review_signature")}
