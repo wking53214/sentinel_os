@@ -244,6 +244,16 @@ def test_statement_is_refused_when_it_cannot_honestly_be_made(record, keys):
         _build(broken, keys, "h4")
 
 
+def test_statement_counts_earlier_decisions_that_were_not_compared(record, keys):
+    assert _build(record, keys)["earlier_decisions"]["not_comparable"] == 0
+    record.decide({"credit_score": 700}, "deny")
+    later = record.decide(STRONG, "approve")
+    statement = _build(record, keys, later)
+    assert statement["earlier_decisions"]["not_comparable"] == 1
+    assert statement["earlier_decisions"]["compared"] == 6
+    assert _verify(statement, record, keys) == {"ok": True, "problems": []}
+
+
 def test_pool_digest_is_a_full_sha256_and_moves_with_any_entry(record):
     pool = bp.precedents_from_rows(record.rows, record.identity)
     digest = ef.pool_digest(pool)

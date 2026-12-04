@@ -115,6 +115,7 @@ def statement_payload(rows: Iterable[Mapping[str, Any]], decision_hash: str,
         "why": bp.why_text(own, pool, profile),
         "earlier_decisions": {
             "compared": len(pool),
+            "not_comparable": bp.comparability(rows[:index], identity)["not_comparable"],
             "digest": pool_digest(pool),
             "favourable_for_a_case_no_stronger": _tally(no_stronger_favoured),
             "adverse_for_a_case_at_least_as_strong": _tally(as_strong_refused),

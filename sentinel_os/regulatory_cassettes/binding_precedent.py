@@ -16,6 +16,12 @@ from the profile's fixed list and a named reviewer; otherwise it is recorded
 as unexplained. Nothing here decides whether a departure was justified. It
 makes the departure visible, and impossible to record without a finding.
 
+A decision that cannot be compared (a declared factor is missing, or the
+outcome is neither a declared favourable nor a declared adverse value) is
+also a finding. Leaving a field out would otherwise be the cheapest way past
+the check. It never becomes precedent, and comparability() reports how large
+a share of the screened decisions it is.
+
 What makes precedent. Only consistent decisions bind. An acknowledged
 exception binds only when its reason is one of the profile's bar-moving
 reasons (a deliberate, recorded lowering of the bar). Breaks never bind. One
@@ -71,6 +77,9 @@ STATUS_BREAK_ACKNOWLEDGED = "break_acknowledged"
 STATUS_EXCEPTION_UNEXPLAINED = "exception_unexplained"
 STATUS_EXCEPTION_ACKNOWLEDGED = "exception_acknowledged"
 STATUS_NOT_COMPARABLE = "not_comparable"
+
+# Optional profile key: what a not-comparable decision's finding does.
+ON_NOT_COMPARABLE_KEY = "on_not_comparable"
 
 BASELINE_PREFIX = "baseline:"
 BASELINE_UNMET = "baseline:unmet"
@@ -137,6 +146,9 @@ def profile_violations(profile: Any) -> List[str]:
         value = profile[key]
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
             found.append(f"{key} must be a positive integer")
+
+    if profile.get(ON_NOT_COMPARABLE_KEY, ACTION_FLAG) not in (ACTION_FLAG, ACTION_BLOCK):
+        found.append(f"{ON_NOT_COMPARABLE_KEY} must be '{ACTION_FLAG}' or '{ACTION_BLOCK}'")
 
     baseline = profile.get("baseline_bar", [])
     if not isinstance(baseline, list):
@@ -315,6 +327,28 @@ def precedents_from_rows(rows: Iterable[Mapping[str, Any]], identity: str
     return pool
 
 
+def comparability(rows: Iterable[Mapping[str, Any]], identity: str) -> Dict[str, Any]:
+    """How much of what this lens screened it could actually compare.
+
+    A high not-comparable share means the check is being walked around,
+    whether by accident (a feed that drops a field) or on purpose.
+    """
+    screened = 0
+    causes: Dict[str, int] = {}
+    for row in rows:
+        entry = entry_of_row(row, identity)
+        if entry is None:
+            continue
+        screened += 1
+        if entry.get("status") == STATUS_NOT_COMPARABLE:
+            cause = str(entry.get("not_comparable_because"))
+            causes[cause] = causes.get(cause, 0) + 1
+    missed = sum(causes.values())
+    return {"screened": screened, "compared": screened - missed, "not_comparable": missed,
+            "not_comparable_share": (missed / screened) if screened else 0.0,
+            "by_cause": dict(sorted(causes.items()))}
+
+
 def ledger_rows_source(ledger) -> Callable[[int], List[Mapping[str, Any]]]:
     """A precedent source over a ledger's existing decision read path.
 
@@ -430,8 +464,27 @@ class BindingPrecedentLens(RegulatoryCassette):
     def review(self, material: DecisionMaterial) -> List[RegulatoryFinding]:
         entry, pool = self._assess(material)
         status = entry["status"]
-        if status in (STATUS_CONSISTENT, STATUS_NOT_COMPARABLE):
+        if status == STATUS_CONSISTENT:
             return []
+        if status == STATUS_NOT_COMPARABLE:
+            cause = entry["not_comparable_because"]
+            return [RegulatoryFinding(
+                check=CHECK_NAME,
+                subject_id=material.subject_id,
+                regulation=self._regulation,
+                action=self._profile.get(ON_NOT_COMPARABLE_KEY, ACTION_FLAG),
+                classification=f"precedent_{status}",
+                score=1.0,
+                evidence={
+                    "not_comparable_because": cause,
+                    "pool_size": entry["pool_size"],
+                    "why": (f"This decision could not be held to the record ({cause}). "
+                            f"It was not compared with any earlier decision and does "
+                            f"not become precedent."),
+                    "score_meaning": "1.0 = the decision was not compared with recorded "
+                                     "precedent; not a measure of severity",
+                },
+            )]
         action = (self._profile["on_break"] if status == STATUS_BREAK_UNEXPLAINED
                   else ACTION_FLAG)
         cited = [{"precedent_hash": p["hash"], "bands": p["bands"]}

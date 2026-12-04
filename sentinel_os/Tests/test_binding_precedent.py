@@ -315,7 +315,51 @@ def test_pool_is_scoped_to_the_lens_identity():
 def test_lens_is_silent_on_consistent_and_not_comparable_decisions():
     book = Book()
     assert book.lens.review(book.material(MIDDLE, "approve")) == []
-    assert book.lens.review(book.material({"dti": 10}, "deny")) == []
+    assert len(book.lens.review(book.material({"dti": 10}, "deny"))) == 1
+
+
+@pytest.mark.parametrize("fields, decision, cause", [
+    ({"credit_score": 700, "dti": 30}, "deny", "missing_factor:ltv"),
+    ({"credit_score": 700, "dti": 30}, "approve", "missing_factor:ltv"),
+    (STRONG, "refer", "outcome_unrecognised"),
+])
+def test_a_decision_that_cannot_be_compared_is_a_finding(fields, decision, cause):
+    book = Book()
+    book.decide(MIDDLE, "approve")
+    [finding] = book.lens.review(book.material(fields, decision, subject="app-9"))
+    assert finding.check == bp.CHECK_NAME and finding.subject_id == "app-9"
+    assert finding.classification == "precedent_not_comparable"
+    assert finding.action == ACTION_FLAG                      # the default
+    assert finding.evidence["not_comparable_because"] == cause
+    assert cause in finding.evidence["why"]
+    json.dumps(finding.as_dict(), sort_keys=True)
+
+
+def test_profile_chooses_what_a_not_comparable_decision_does():
+    profile = dict(copy.deepcopy(PROFILE), on_not_comparable="block")
+    assert bp.profile_violations(profile) == []
+    book = Book(profile)
+    [finding] = book.lens.review(book.material({"dti": 10}, "deny"))
+    assert finding.action == ACTION_BLOCK
+    bad = dict(copy.deepcopy(PROFILE), on_not_comparable="ignore")
+    assert any("on_not_comparable must be" in v for v in bp.profile_violations(bad))
+
+
+def test_comparability_reports_the_share_that_was_walked_past():
+    book = Book()
+    assert bp.comparability(book.rows, book.lens.identity) == {
+        "screened": 0, "compared": 0, "not_comparable": 0,
+        "not_comparable_share": 0.0, "by_cause": {}}
+    book.decide(MIDDLE, "approve")
+    book.decide(STRONG, "approve")
+    book.decide({"credit_score": 700, "dti": 30}, "deny")
+    book.decide({"credit_score": 700}, "deny")
+    book.decide(STRONG, "refer")
+    book.rows.append({"current_hash": "other", "output": {"approved": True}})   # not screened
+    assert bp.comparability(book.rows, book.lens.identity) == {
+        "screened": 5, "compared": 2, "not_comparable": 3, "not_comparable_share": 0.6,
+        "by_cause": {"missing_factor:dti": 1, "missing_factor:ltv": 1,
+                     "outcome_unrecognised": 1}}
 
 
 def test_unexplained_break_is_reported_with_the_declared_action():
