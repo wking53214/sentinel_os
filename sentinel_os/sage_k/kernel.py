@@ -112,7 +112,8 @@ def _key_id(key: bytes) -> str:
 
 
 def audit_append(event_type: str, data_payload: Dict[str, Any]) -> None:
-    """Appends an HMAC-signed JSON line to the audit log. Fails silently on IOError."""
+    """Appends an HMAC-signed JSON line to the audit log. A record that cannot be
+    written raises RuntimeError: a lost audit record is never silent."""
     record_structure = {
         "ts": int(time.time()),
         "run_id": os.getenv("FORTRESS_RUN_ID", "none"),
@@ -127,8 +128,13 @@ def audit_append(event_type: str, data_payload: Dict[str, Any]) -> None:
     try:
         with open(_AUDIT_LOG_PATH, "a") as append_file:
             append_file.write(json.dumps(record_structure) + "\n")
-    except IOError:
-        pass
+    except OSError as write_error:
+        # Fail closed, as the key checks above and the numeric checks below do:
+        # the caller stops rather than acting on a step it could not record.
+        raise RuntimeError(
+            f"Audit Exception: could not write audit record {event_type!r} to "
+            f"{_AUDIT_LOG_PATH}: {write_error}"
+        ) from write_error
 
 
 # ---------------------------------------------------------------------------
