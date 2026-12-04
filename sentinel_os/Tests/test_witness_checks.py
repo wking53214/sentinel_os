@@ -287,3 +287,42 @@ def test_an_opened_row_that_names_no_id_diverges():
     sealed[1]["id"] = None
     report = _detect_split(record.rows, sealed)
     assert [d["primary_id"] for d in report["diverge"]] == [2]
+
+
+# --- step 44: nothing unhashed, unnumbered or unreadable passes ----------------
+
+def test_a_row_with_no_kind_fails_whatever_column_it_carries():
+    record = _record()
+    rows = copy.deepcopy(record.rows)
+    rows[-1]["output"] = rows[-1].pop("decision_output")
+    del rows[-1]["record_kind"]
+    result = check_rows(_seal(rows), [record.spec])
+    assert result["ok"] is False and "names no record_kind" in result["reasons"][0]
+
+
+def test_a_marker_that_names_no_id_fails_rather_than_releasing_its_floor():
+    rows = [dict(marker(1, fp.LEVEL_ENFORCED, floor=fp.STRICTNESS_FLOOR), id=None),
+            _decision(2, mode="strict"), _decision(3, mode="terminal")]
+    result = check_rows(rows)
+    assert result["ok"] is False and "no integer id" in result["reasons"][0]
+
+
+def test_entries_under_a_lens_whose_insertion_was_left_out_fail():
+    record = _record()
+    rows = copy.deepcopy(record.rows[1:])
+    for number, row in enumerate(rows, 1):
+        row["id"] = number
+    result = check_rows(_seal(rows), [record.spec])
+    assert result["ok"] is False
+    assert "carry entries under this identity but never insert it" in result["reasons"][0]
+
+
+def test_a_row_the_floors_cannot_read_is_a_failure_not_a_crash():
+    import verify_precedent as vp
+    record = _record()
+    rows = copy.deepcopy(record.rows)
+    rows[-1]["node"] = ["mortgage"]
+    rows = _seal(rows)
+    result = check_rows(rows, [record.spec])
+    assert result["ok"] is False and result["reasons"][0].startswith("floors: could not be read")
+    assert vp.check(rows, record.spec)["verdict"] == vp.INCONSISTENT

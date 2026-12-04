@@ -13,9 +13,12 @@ both run over them, so the two cannot drift apart:
                 from), whether the chain inserted it with that content hash,
                 and the Binding Precedent replay under it
 
-A row that names no record_kind yet carries a decision_output fails the
-check: read with no kind, its hash covers no decision columns, so an entry
-read from it would be covered by no hash.
+A row that names no record_kind fails the check: read with no kind, its hash
+covers no decision columns, so an entry read from it would be covered by no
+hash. So does a row whose id is not an integer, since each floor names the
+marker enforcing it by id. A lens whose entries the rows carry but whose
+insertion they leave out fails, and a check that cannot run over the rows
+is a failure, never a crash.
 
 Every check is the library's own function (governance.lens_floor,
 governance.evidence_floor, governance.strictness_floor,
@@ -87,6 +90,13 @@ def floor_findings(rows: Iterable[Mapping[str, Any]]) -> Dict[str, Dict[str, lis
     return out
 
 
+def _entry(row: Mapping[str, Any], identity: str) -> Any:
+    try:
+        return bp.entry_of_row(row, identity)
+    except Exception:            # a row too malformed to read carries no entry
+        return None
+
+
 def check_rows(rows: List[Dict[str, Any]],
                lens_specs: Iterable[Mapping[str, Any]] = ()) -> Dict[str, Any]:
     """Every answer as data: {"ok", "reasons", "floors", "lenses"}. A lens
@@ -94,13 +104,21 @@ def check_rows(rows: List[Dict[str, Any]],
     a witness may hold a lens before its first insertion."""
     reasons: List[str] = []
     unnamed = next((row.get("id") for row in rows
-                    if not isinstance(row.get("record_kind"), str)
-                    and row.get("decision_output") is not None), None)
+                    if not isinstance(row.get("record_kind"), str)), None)
     if unnamed is not None:
-        reasons.append(f"rows: entry {unnamed} names no record_kind and carries a "
-                       f"decision_output no hash covers")
+        reasons.append(f"rows: entry {unnamed} names no record_kind, so an entry read "
+                       f"from it would be covered by no hash")
+    unnumbered = next((index for index, row in enumerate(rows)
+                       if not isinstance(row.get("id"), int)
+                       or isinstance(row.get("id"), bool)), None)
+    if unnumbered is not None:
+        reasons.append(f"rows: row {unnumbered} of the chain has no integer id")
 
-    floors = floor_findings(rows)
+    try:
+        floors = floor_findings(rows)
+    except Exception as exc:     # a row the floors cannot read is a failure, not a crash
+        floors = {}
+        reasons.append(f"floors: could not be read over these rows ({type(exc).__name__})")
     for name, found in floors.items():
         if found["enforced"]:
             row_id, detail, since = found["enforced"][0]
@@ -118,10 +136,13 @@ def check_rows(rows: List[Dict[str, Any]],
         if not sealed["ok"]:
             if sealed["content_hash"] is None or sealed["inserted"]:
                 reasons.append(f"lens {sealed['identity']}: {sealed['detail']}")
+            elif any(_entry(row, sealed["identity"]) is not None for row in rows):
+                reasons.append(f"lens {sealed['identity']}: the rows carry entries under "
+                               f"this identity but never insert it")
             continue
         try:
             held["replay"] = bp.recheck_rows(rows, sealed["identity"], spec["profile"])
-        except ValueError as exc:
+        except Exception as exc:
             reasons.append(f"lens {sealed['identity']}: cannot be replayed: {exc}")
             continue
         if not held["replay"]["ok"]:

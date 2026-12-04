@@ -115,7 +115,12 @@ def check(rows: List[Dict[str, Any]], spec: Dict[str, Any],
                 f"replay: the decision with hash {first['hash']} records "
                 f"{first['recorded']} and the rule gives {first['recomputed']}")
 
-    floors = floor_findings(rows)
+    try:
+        floors = floor_findings(rows)
+    except Exception as exc:     # a row the floors cannot read is a failure, not a crash
+        floors = {name: {"reported": [], "enforced": []}
+                  for name in ("lens", "evidence", "strictness")}
+        reasons.append(f"floors: could not be read over these rows ({type(exc).__name__})")
     floor = floors["lens"]
     for name, found in floors.items():
         if found["enforced"]:
