@@ -91,3 +91,8 @@ is known limit 10). It held, by test: every finding a flag, the casebook growing
 replay and witness agreeing with the live lens, tampering caught, and the worker refusing half a configuration.
 Steps 52 to 55 have no other independent check. The retester's file is not committed; its attacks are carried by the
 new regression tests.
+
+## Gates
+
+Run on step 55 (`957048a`), with nothing else running: full suite 1710 passed, 22 skipped (the baseline: research mode
+off and no Census key), 0 failed; ruff exit 0; bandit exit 0; doc freshness gate exit 0 (FRESH).
