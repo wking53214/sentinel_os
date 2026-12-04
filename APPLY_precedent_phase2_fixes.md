@@ -220,6 +220,8 @@ Neither floor stops anything from being written, and neither changes `ok` until 
 
 Run after step 20, before this record's last commit: full suite 1493 passed, 22 skipped, 0 failed (the 22 skips are the baseline: research mode off and no Census key); ruff exit 0; bandit exit 0. The doc freshness gate is run after this record is committed and reported in the session's phase status.
 
+Run again after steps 34 to 37 (the code of step 38 is docstrings only): full suite 1591 passed, 22 skipped (the baseline), 0 failed; ruff exit 0; bandit exit 0; doc freshness gate exit 0 (FRESH) after step 38 was committed.
+
 Run again after step 32, before step 33's commit: full suite 1574 passed, 22 skipped (the baseline), 0 failed; ruff exit 0; bandit exit 0. The doc freshness gate is run after step 33 is committed.
 
 Run again after steps 24 to 30, before step 31's commit: full suite 1557 passed, 22 skipped (the baseline), 0 failed; ruff exit 0; bandit exit 0. The doc freshness gate is run after step 31 is committed.
