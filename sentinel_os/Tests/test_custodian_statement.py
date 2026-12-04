@@ -218,3 +218,64 @@ def test_a_decision_on_a_row_that_names_no_kind_is_not_signed(desk):
         desk, rows=rows, decision=rows[-1]["current_hash"]))
     assert made.status_code == 422
     assert [e["granted"] for e in _log(desk) if e["event"] == "sign_statement"] == [False]
+
+
+def _logged_refusal(desk, made, status):
+    """Step 35: a malformed request gets a refusal with a record, and the log
+    still serves and verifies afterwards."""
+    assert made.status_code == status, made.text
+    log = desk["client"].get("/audit-log")
+    assert log.status_code == 200
+    [event] = [e for e in log.json()["events"] if e["event"] == "sign_statement"]
+    assert event["granted"] is False
+    assert verify_audit_log(log.json()["events"], log.json()["log_sign_pub"])["ok"] is True
+
+
+@pytest.mark.parametrize("auth_sig", [123, None, "abc", "été", ["x"]])
+def test_a_malformed_signature_is_a_logged_refusal(desk, auth_sig):
+    body = dict(_request(desk), auth_sig=auth_sig)
+    _logged_refusal(desk, desk["client"].post("/sign-statement", json=body), 403)
+
+
+def test_a_replica_id_that_is_not_text_is_a_logged_refusal(desk):
+    made = desk["client"].post("/sign-statement", json={"replica_id": [REPLICA]})
+    _logged_refusal(desk, made, 403)
+
+
+def test_a_body_that_is_not_an_object_is_a_logged_refusal(desk):
+    made = desk["client"].post("/sign-statement", json=[{"replica_id": REPLICA}])
+    assert made.status_code == 422
+    events = desk["client"].get("/audit-log").json()["events"]
+    assert [e["granted"] for e in events if e["event"] == "sign_statement"] == [False]
+
+
+def test_a_refusal_carrying_nan_leaves_the_log_readable(desk):
+    raw = '{"replica_id": "%s", "requester": "x", "decision_hash": NaN}' % REPLICA
+    made = desk["client"].post("/sign-statement", content=raw,
+                               headers={"content-type": "application/json"})
+    _logged_refusal(desk, made, 403)
+
+
+@pytest.mark.parametrize("spoil", [
+    lambda entries: entries[0].update(envelope="not-an-envelope"),
+    lambda entries: entries.append("not-an-entry"),
+])
+def test_an_entry_that_cannot_be_read_is_a_logged_refusal_not_a_crash(desk, spoil):
+    body = _request(desk)
+    spoil(body["entries"])
+    body["auth_sig"] = tc.sign(statement_authorization(
+        REPLICA, REQUESTER, body["nonce"], body["decision_hash"], body["lens"],
+        body["entries"]), desk["customer"])
+    _logged_refusal(desk, desk["client"].post("/sign-statement", json=body), 422)
+
+
+def test_a_plaintext_that_is_not_a_row_is_a_logged_refusal(desk):
+    rows = desk["record"].rows
+    body = _request(desk)
+    last = rows[-1]
+    body["entries"][-1]["envelope"] = tc.seal(b"[1, 2]", desk["recipient"], {
+        "replica_id": REPLICA, "primary_id": last["id"], "current_hash": last["current_hash"]})
+    body["auth_sig"] = tc.sign(statement_authorization(
+        REPLICA, REQUESTER, body["nonce"], body["decision_hash"], body["lens"],
+        body["entries"]), desk["customer"])
+    _logged_refusal(desk, desk["client"].post("/sign-statement", json=body), 422)

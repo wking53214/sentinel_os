@@ -49,7 +49,7 @@ import time
 from typing import Any, Dict, Optional
 
 import uvicorn
-from fastapi import FastAPI, HTTPException
+from fastapi import Body, FastAPI, HTTPException
 
 from twin_custody import (
     CustodyError,
@@ -270,18 +270,30 @@ def build_app(state: CustodianState) -> FastAPI:
         return {"plaintext_b64": base64.b64encode(plaintext).decode("ascii")}
 
     @app.post("/sign-statement")
-    def sign_statement(body: Dict[str, Any]):
+    def sign_statement(body: Any = Body(...)):
+        # Every request is logged, so a malformed one is a logged refusal,
+        # never a framework 422 or a 500 with no record. The log holds only
+        # text here: a value the body parser accepts but JSON cannot render
+        # (NaN) would otherwise stop the log from being served.
+        def text(value):
+            return value if value is None or isinstance(value, str) else f"<{type(value).__name__}>"
+
+        if not isinstance(body, dict):
+            state.log({"event": "sign_statement", "replica_id": None, "requester": "unknown",
+                       "decision_hash": None, "granted": False,
+                       "reason": "request body must be an object"})
+            raise HTTPException(status_code=422, detail="request body must be an object")
         replica_id = body.get("replica_id")
         requester = str(body.get("requester", "unknown"))
         decision_hash = body.get("decision_hash")
-        logged = {"event": "sign_statement", "replica_id": replica_id,
-                  "requester": requester, "decision_hash": decision_hash}
+        logged = {"event": "sign_statement", "replica_id": text(replica_id),
+                  "requester": requester, "decision_hash": text(decision_hash)}
 
         def refuse(status: int, why: str):
             state.log({**logged, "granted": False, "reason": why})
             raise HTTPException(status_code=status, detail=why)
 
-        customer_pub = state.replicas.get(replica_id or "")
+        customer_pub = state.replicas.get(replica_id) if isinstance(replica_id, str) else None
         if not customer_pub:
             refuse(403, "replica not registered with custodian")
         missing = [k for k in STATEMENT_REQUEST_FIELDS if k not in body]
@@ -290,9 +302,15 @@ def build_app(state: CustodianState) -> FastAPI:
         lens, entries = body["lens"], body["entries"]
         if not isinstance(lens, dict) or not isinstance(entries, list) or not entries:
             refuse(422, "lens must be an object and entries a non-empty list")
-        if not verify_signature(statement_authorization(replica_id, requester, body["nonce"],
-                                                        decision_hash, lens, entries),
-                                body["auth_sig"], customer_pub):
+        if not isinstance(decision_hash, str):
+            refuse(422, "decision_hash must be a string")
+        try:
+            signed = verify_signature(statement_authorization(
+                replica_id, requester, body["nonce"], decision_hash, lens, entries),
+                body["auth_sig"], customer_pub)
+        except Exception:
+            signed = False      # a malformed signature is an invalid one
+        if not signed:
             refuse(403, "customer authorization signature invalid")
         if not state.consume_nonce(str(body["nonce"])):
             refuse(403, "nonce replay")
@@ -301,7 +319,7 @@ def build_app(state: CustodianState) -> FastAPI:
             statement = statement_from_replica(
                 replica_id, entries, decision_hash, lens, state.keys["recipient_priv"],
                 state.keys["statement_sign_priv"], state.keys["statement_sign_pub"])
-        except (CustodyError, ValueError, KeyError, TypeError) as exc:
+        except Exception as exc:   # the nonce is spent, so every failure is logged
             refuse(422, f"no statement: {exc}")
 
         state.log({**logged, "granted": True, "lens_identity": statement["lens_identity"],
