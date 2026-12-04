@@ -7,7 +7,10 @@ kernel side: no kernel cassette enables `rl`, and version labels moved to
 strings neither repo has used for other code.
 """
 
-from cassette_schema import validate_cassette
+import pytest
+
+import cassette_capabilities as caps
+from cassette_schema import CassetteValidationError, validate_cassette
 from cassettes.banking_cassette import BankingCassette
 from cassettes.ivr_cassette import IvrCassette
 
@@ -43,3 +46,36 @@ def test_banking_version_label_is_new():
     assert config.name == "banking-v1"
     assert config.version == "2.0.5"
     assert config.version not in _USED_BANKING_LABELS
+
+
+def test_the_kernel_registry_has_no_rl_capability():
+    assert "rl" not in caps.CAPABILITIES
+    assert not hasattr(caps, "CAPABILITY_RL")
+    assert not hasattr(caps, "ReinforcementLearning")
+    assert not any("compute_reward" in cap.REQUIRED_METHODS for cap in caps.CAPABILITIES.values())
+
+
+def _ivr_with_rl():
+    class IvrWithRl(IvrCassette):
+        CAPABILITIES = IvrCassette.CAPABILITIES + ("rl",)
+
+        def compute_reward(self, outcome):
+            return 0.0
+    return IvrWithRl()
+
+
+def test_a_cassette_declaring_rl_needs_an_application_to_register_it(monkeypatch):
+    """On the kernel alone, "rl" is an unknown capability and validation
+    refuses it. An application that owns the contract registers it with
+    the validator (GSA-815's rl_capability.py does exactly this), and the
+    same cassette then validates."""
+    with pytest.raises(CassetteValidationError, match="unknown capability 'rl'"):
+        validate_cassette(_ivr_with_rl())
+
+    class ReinforcementLearning:
+        NAME = "rl"
+        REQUIRED_PARAMETERS = {}
+        REQUIRED_METHODS = ("compute_reward",)
+
+    monkeypatch.setitem(caps.CAPABILITIES, "rl", ReinforcementLearning)
+    assert "rl" in validate_cassette(_ivr_with_rl()).snapshot()["capabilities"]
