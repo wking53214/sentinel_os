@@ -113,7 +113,11 @@ class BankingCassette(Cassette, RoutingTopology, SelfHealing):
             # DR-G4-020). The manifest no longer enables it and
             # compute_reward is gone; nothing in either repo called it.
             # Ledger snapshots for this cassette stop listing "rl".
-            version="2.0.5",
+            # 2.0.5 -> 2.0.6: removing the rl capability from
+            # cassette_capabilities.py (543c546), a shared code-hash surface
+            # file, landed after 2.0.5 was introduced, so the code hash moved
+            # under 2.0.5. This cassette's own behavior is UNCHANGED.
+            version="2.0.6",
             description="Financial services & banking",
             domain="banking"
         )

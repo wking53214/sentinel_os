@@ -159,7 +159,13 @@ class IvrCassette(Cassette, TelephonyIngest, RoutingTopology,
             # 2.0.4 and 2.0.5 are skipped on purpose: GSA-815's own IVR
             # cassette uses those labels under the same name, and a label
             # reused for different code makes a bound ledger refuse it.
-            version="2.0.6",
+            # 2.0.6 -> 2.0.9: removing the rl capability from
+            # cassette_capabilities.py (543c546), a shared code-hash surface
+            # file, landed after 2.0.6 was introduced, so the code hash moved
+            # under 2.0.6. This cassette's own behavior is UNCHANGED. 2.0.7
+            # and 2.0.8 are skipped on purpose: GSA-815's own IVR cassette
+            # uses them under the same name.
+            version="2.0.9",
             description="Traditional call center IVR",
             domain="ivr"
         )

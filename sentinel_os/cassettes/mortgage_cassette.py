@@ -267,7 +267,22 @@ class MortgageCassette(Cassette, OutcomeObligations, InterpretationTestable):
     def get_config(self) -> CassetteConfig:
         return CassetteConfig(
             name="mortgage-v1",
-            version="1.0.1",
+            # 1.0.0 -> 1.0.1: the four contract modules joined the shared
+            # governance code-hash surface
+            # (cassette_forensics._GOVERNANCE_CODE_MODULES). Behavior
+            # unchanged; moved code hash => new version under binding
+            # enforcement.
+            # 1.0.1 -> 1.0.2: the code hash moved under 1.0.1 eight times
+            # without a new label: this file (resolve_scenario, f37f8c6;
+            # DEFAULT_REGULATORY_LENS, f83b118) and shared code-hash
+            # surface files (e1b33d8, 4357bf3, 6dfe8c9, 3d82d93, 18a6072,
+            # and the rl capability leaving cassette_capabilities.py,
+            # 543c546). This cassette's behavior is that of 1.0.1 on main;
+            # the label moves so it names one code hash again. A moved
+            # code hash requires a new version string rather than a
+            # silent re-bind, and Tests/test_cassette_version_labels.py
+            # now fails when one moves without it.
+            version="1.0.2",
             description="Residential mortgage lending",
             domain="mortgage",
         )
