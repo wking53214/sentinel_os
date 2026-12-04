@@ -137,3 +137,36 @@ def test_the_chain_reports_then_enforces_a_decision_without_its_evidence(marked_
     final = harness.ledger.verify_chain(mode="audit")
     assert len(final["violations"]) == 1 and len(final["unevidenced"]) == 2
     harness.shutdown()
+
+
+def test_an_empty_ledger_reports_every_floor_key():
+    """verify_chain returns early when the table holds no rows. That report
+    carries the same floor keys as any other, so a caller reading
+    result["unevidenced"] or result["downgraded"] on a fresh ledger gets an
+    empty list, not a KeyError. No database: the pool hands back no rows."""
+    from governance.ledger_postgres import PostgreSQLLedger
+
+    class _Cursor:
+        def execute(self, *args, **kwargs):
+            pass
+
+        def fetchall(self):
+            return []
+
+    class _Conn:
+        def cursor(self):
+            return _Cursor()
+
+    class _Pool:
+        def getconn(self):
+            return _Conn()
+
+        def putconn(self, conn):
+            pass
+
+    ledger = PostgreSQLLedger.__new__(PostgreSQLLedger)
+    ledger.pool = _Pool()
+    report = ledger.verify_chain(mode="audit")
+    assert report["ok"] is True and report["entries"] == 0
+    assert {key: report[key] for key in ("unscreened", "unevidenced", "downgraded")} == {
+        "unscreened": [], "unevidenced": [], "downgraded": []}

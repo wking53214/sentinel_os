@@ -3218,7 +3218,8 @@ class PostgreSQLLedger:
             rows = cursor.fetchall()
             
             if not rows:
-                return {"ok": True, "entries": 0, "violations": [], "unscreened": []}
+                return {"ok": True, "entries": 0, "violations": [], "unscreened": [],
+                        "unevidenced": [], "downgraded": []}
             
             violations = []
             prev_hash = "genesis"
