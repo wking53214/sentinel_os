@@ -322,3 +322,37 @@ def test_a_refusal_does_not_put_row_content_in_the_public_log(desk):
     public = desk["client"].get("/audit-log").text
     assert cause not in public and cause not in made.text
     assert "StatementError" in made.json()["detail"]
+
+
+def _older_home(tmp_path):
+    home = tmp_path / "older"
+    first = CustodianState(str(home))
+    older = {k: v for k, v in first.keys.items() if not k.startswith("statement_")}
+    with open(first.keys_path, "w") as fh:
+        json.dump(older, fh)
+    return home, first.keys_path, older
+
+
+def test_a_loose_keys_file_is_owner_only_once_it_holds_the_statement_key(tmp_path):
+    """Step 37: a keys.json restored without its mode is replaced by an
+    owner-only file before the statement key is written into it."""
+    home, path, _ = _older_home(tmp_path)
+    os.chmod(path, 0o644)
+    assert CustodianState(str(home)).keys["statement_sign_priv"]
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+
+
+def test_a_failed_key_write_leaves_the_keys_already_there(tmp_path, monkeypatch):
+    """Step 37: the recipient key, the only key that opens the replica,
+    survives a write that fails partway, and no temporary file is left."""
+    home, path, older = _older_home(tmp_path)
+
+    def disk_full(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+    with monkeypatch.context() as m:
+        m.setattr(json, "dump", disk_full)
+        with pytest.raises(OSError):
+            CustodianState(str(home))
+    with open(path) as fh:
+        assert json.load(fh) == older
+    assert sorted(os.listdir(home)) == ["keys.json"]

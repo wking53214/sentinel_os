@@ -48,6 +48,7 @@ import base64
 import hashlib
 import json
 import os
+import tempfile
 import threading
 import time
 from typing import Any, Dict, Optional
@@ -105,9 +106,19 @@ class CustodianState:
                     self.seq = rec["seq"]
 
     def _save_keys(self) -> None:
-        fd = os.open(self.keys_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as fh:
-            json.dump(self.keys, fh)
+        # Written whole to a new owner-only file beside it, then swapped in:
+        # a failed write never touches the keys already there, and the file
+        # in place is always 0600 whatever mode the old one had.
+        fd, tmp = tempfile.mkstemp(prefix=".keys.", dir=self.home)
+        try:
+            with os.fdopen(fd, "w") as fh:
+                json.dump(self.keys, fh)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, self.keys_path)
+        except BaseException:
+            os.unlink(tmp)
+            raise
 
     def _save(self, path: str, obj: Any) -> None:
         with open(path, "w") as fh:
