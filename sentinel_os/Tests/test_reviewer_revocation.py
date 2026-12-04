@@ -175,3 +175,68 @@ def test_a_revocation_needs_a_lens_a_reviewer_and_a_name(marked_ledger, lens, re
     with pytest.raises(ValueError):
         marked_ledger.record_reviewer_revocation(lens, reviewer, who)
     assert marked_ledger.revoked_reviewers(LENS) == []
+
+
+# --- the command a person runs -------------------------------------------------
+
+def _command():
+    import importlib.util
+    import os
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        "scripts", "record_reviewer_revocation.py")
+    spec = importlib.util.spec_from_file_location("record_reviewer_revocation", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_command_revokes_once_shows_and_writes_nothing_on_show(marked_ledger, monkeypatch, capsys):  # noqa: F811
+    from Tests.conftest import PG_CONFIG as RAW
+    monkeypatch.setenv("POSTGRES_PASSWORD", RAW["password"])
+    command = _command()
+    assert command.main(["--lens", LENS, "--show"]) == 0
+    assert "no reviewer is revoked" in capsys.readouterr().out
+    before = len(_chain())
+
+    assert command.main(["--lens", LENS, "--reviewer", REVIEWER, "--by", OFFICER]) == 0
+    said = capsys.readouterr().out
+    assert f"{REVIEWER} is revoked from this row, recorded by {OFFICER}" in said
+    row_hash = [row for row in _chain()
+                if row["record_kind"] == REVIEWER_REVOCATION_RECORD_KIND][0]["current_hash"]
+    assert f"(row hash {row_hash})" in said
+    assert command.main(["--lens", LENS, "--reviewer", REVIEWER, "--by", OFFICER]) == 0
+    assert "already revoked; nothing written" in capsys.readouterr().out
+    written = [row for row in _chain() if row["record_kind"] == REVIEWER_REVOCATION_RECORD_KIND]
+    assert [(row["data"]["reviewer"], row["authorized_by"]) for row in written] == [
+        (REVIEWER, OFFICER)]
+
+    count = len(_chain())
+    assert count > before
+    assert command.main(["--lens", LENS, "--show"]) == 0
+    assert capsys.readouterr().out.strip() == f"{LENS}: {REVIEWER}"
+    assert len(_chain()) == count
+
+
+@pytest.mark.parametrize("argv", [
+    ["--lens", LENS],
+    ["--lens", LENS, "--reviewer", REVIEWER],
+    ["--lens", LENS, "--reviewer", REVIEWER, "--by", "  "],
+    ["--lens", LENS, "--reviewer", REVIEWER, "--by", OFFICER, "--show"],
+    ["--lens", " ", "--show"],
+    ["--reviewer", REVIEWER, "--by", OFFICER],
+])
+def test_the_command_refuses_before_it_touches_the_ledger(marked_ledger, monkeypatch, argv):  # noqa: F811
+    from Tests.conftest import PG_CONFIG as RAW
+    monkeypatch.setenv("POSTGRES_PASSWORD", RAW["password"])
+    before = len(_chain())
+    with pytest.raises(SystemExit) as stop:
+        _command().main(argv)
+    assert stop.value.code == 2
+    assert len(_chain()) == before
+
+
+def test_the_command_has_no_default_credentials(marked_ledger, monkeypatch):  # noqa: F811
+    monkeypatch.delenv("POSTGRES_PASSWORD", raising=False)
+    with pytest.raises(SystemExit) as stop:
+        _command().main(["--lens", LENS, "--show"])
+    assert stop.value.code == 2
