@@ -19,13 +19,16 @@ decisions it went on to screen. It is lowered only by the removal event
 RegulatoryDeck.remove writes, which refuses to run without an identity. A
 later decision that names L again raises the floor again.
 
-This is a report, not a gate and not yet a chain violation. It runs in the
-ledger's verifier (PostgreSQLLedger.verify_chain), which returns the rows
-under "unscreened" and leaves "ok", "violations" and strict mode exactly as
-they were: the chain itself is intact, and nothing on it has yet said the
-floor is to be enforced. Turning a report into a violation is a recorded
-act (the way an attestation_policy row turns on UNATTESTED), and that
-marker does not exist for lenses yet. It stops nothing from being written.
+This is a report, not a gate, until the chain says otherwise. It runs in
+the ledger's verifier (PostgreSQLLedger.verify_chain), which returns the
+rows under "unscreened" and leaves "ok", "violations" and strict mode as
+they were: the chain itself is intact. Turning the report into a violation
+is a recorded act, a floor_policy row for the "lens" floor at level
+"enforced" (governance/floor_policy.py), the way an attestation_policy row
+turns on UNATTESTED. An unscreened decision after that row is a violation;
+one before it stays a report. A later floor_policy row at level "report",
+naming who released it, turns it back. Neither stops anything from being
+written.
 
 A new lens version is a new identity: replacing L v1 with L v2 is a removal
 of v1 and is owed the same event.
@@ -36,7 +39,9 @@ already read.
 
 from __future__ import annotations
 
-from typing import Any, Dict, Iterable, List, Mapping, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
+
+from .floor_policy import LENS_FLOOR, LEVEL_ENFORCED, policy_of_row
 
 OUTPUT_KEY = "live_lenses"
 UNSCREENED = "UNSCREENED"
@@ -53,10 +58,31 @@ def lens_floor_violations(rows: Iterable[Mapping[str, Any]]) -> List[Tuple[Any, 
     output mapping; anything that is not a mapping names no lens).
     Returns (row id, detail) pairs in row order.
     """
+    return [(row_id, detail) for row_id, detail, _ in lens_floor_findings(rows)]
+
+
+def lens_floor_findings(rows: Iterable[Mapping[str, Any]]
+                        ) -> List[Tuple[Any, str, Optional[Any]]]:
+    """lens_floor_violations, with what the chain says to do about each one.
+
+    Returns (row id, detail, enforced since) in row order. The third value
+    is the id of the floor_policy row that has enforced the lens floor
+    since before this decision, or None when the floor was only reported at
+    that point. A floor_policy row needs "data" as well as the keys above.
+    """
     floor: Dict[Any, Dict[str, Any]] = {}     # node -> {lens identity: raising row id}
-    found: List[Tuple[Any, str]] = []
+    found: List[Tuple[Any, str, Optional[Any]]] = []
+    enforced_since: Optional[Any] = None
     for row in rows:
         kind = row.get("record_kind")
+        policy = policy_of_row(row)
+        if policy is not None:
+            if policy[0] == LENS_FLOOR:
+                if policy[1] != LEVEL_ENFORCED:
+                    enforced_since = None
+                elif enforced_since is None:
+                    enforced_since = row.get("id")
+            continue
         if kind == REMOVAL_KIND:
             removed = row.get("cassette_version")
             who = row.get("authorized_by")
@@ -77,7 +103,7 @@ def lens_floor_violations(rows: Iterable[Mapping[str, Any]]) -> List[Tuple[Any, 
                     f"decision for node {row.get('node')!r} was not screened by "
                     f"live lens {identity!r}, which has screened this node's "
                     f"decisions since entry {held[identity]} and has no recorded "
-                    f"removal since")))
+                    f"removal since"), enforced_since))
         for identity in named:
             held.setdefault(identity, row.get("id"))
     return found
