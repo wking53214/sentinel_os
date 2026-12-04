@@ -193,6 +193,34 @@ def test_a_revocation_reaches_only_the_counterparty_whose_lens_it_names(desk):
     assert bp.recheck_rows(record.rows, record.identity, record.profile)["ok"] is True
 
 
+def test_a_revocation_counts_on_a_lens_that_declares_no_roster():
+    """With no roster a listed reason and a name are all a sign-off has, and
+    the command says a revocation stops the name counting. It does, live and
+    in the replay; a sign-off before the revocation row stands."""
+    record = Record()                   # PROFILE declares no roster, and flags breaks
+    assert not record.profile.get(bp.REVIEWERS_KEY)
+    record.lens._revocations = lambda: [
+        gone for gone in (bp.revocation_of_row(row, record.identity) for row in record.rows)
+        if gone is not None]
+    record.decide(MIDDLE, "approve")
+    named = {"reason": "fraud_indicator", "reviewer": REVIEWER}
+    before = record.decide(STRONG, "deny", subject="one", review=dict(named))
+    assert before["status"] == bp.STATUS_BREAK_ACKNOWLEDGED
+    record.rows = _seal(record.rows + [_revocation(record)])
+    after = record.decide(STRONG, "deny", subject="two", review=dict(named))
+    assert after["status"] == bp.STATUS_BREAK_UNEXPLAINED
+    assert after["review_refused"] == bp.REJECTED_REVOKED
+    assert bp.recheck_rows(record.rows, record.identity, record.profile)["ok"] is True
+
+    forged = copy.deepcopy(record.rows)
+    record.entry(forged, -1).update(status=bp.STATUS_BREAK_ACKNOWLEDGED, reason="fraud_indicator",
+                                    reviewer=REVIEWER)
+    record.entry(forged, -1).pop("review_refused", None)
+    replay = bp.recheck_rows(_seal(forged), record.identity, record.profile)
+    assert replay["ok"] is False
+    assert replay["mismatches"][0]["recomputed"]["status"] == bp.STATUS_BREAK_UNEXPLAINED
+
+
 def test_revoking_everyone_does_not_fall_back_to_names_alone(desk):
     record, private = desk
     record.rows = _seal(record.rows + [_revocation(record), _revocation(record, SECOND)])

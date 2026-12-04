@@ -352,11 +352,14 @@ def _acknowledgment(review: Any, reasons: List[str], profile: Mapping[str, Any],
                     ) -> Tuple[bool, Optional[str], Optional[str]]:
     """(acknowledged, signature that proved it, why a declared-roster review
     was refused). With no roster declared, a listed reason and a name are
-    all there is to check, as before."""
+    all there is to check, as before, except that a name a recorded
+    revocation names acknowledges nothing from that row forward."""
     named = (isinstance(review, dict) and isinstance(review.get("reviewer"), str)
              and bool(review["reviewer"].strip()))
     roster = profile.get(REVIEWERS_KEY) or {}
     if not roster:
+        if named and review["reviewer"].strip() in revoked:
+            return False, None, REJECTED_REVOKED
         return bool(named and review.get("reason") in reasons), None, None
     if not isinstance(review, dict):
         return False, None, None
