@@ -63,6 +63,11 @@ the witness replay and the documents.
     prints `CONSISTENT` or `INCONSISTENT`. The playbook gains checks 7.9 and 7.10.
 14. This note, extended.
 
+One commit on this branch is not a numbered step of this run: `88b1828`, titled "Step 7: re-verify COMPLIANCE.md", pushed by
+another session on 2026-12-04 to fix the document freshness gate after step 6. It changes one line of `COMPLIANCE.md`. It was
+merged, not overwritten; step 13 had rewritten the same line, and the merge keeps step 13's note with that commit's list of
+re-read claims.
+
 ## First light result
 All eight steps pass on the real write path (PostgreSQL 16, immutability script applied, real deck and harness, mortgage
 cassette, attestation enforced with the suite's test key).
