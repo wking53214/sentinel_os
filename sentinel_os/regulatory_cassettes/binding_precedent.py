@@ -565,6 +565,21 @@ def ledger_rows_source(ledger) -> Callable[[int], List[Mapping[str, Any]]]:
     return read
 
 
+def _row_subject(row: Mapping[str, Any], recorded: Any) -> Any:
+    """Whose decision this row is: the episode its own hashed input names.
+
+    A reviewer signs for one person's case. The entry repeats that person as
+    "subject", but the entry is written by the party being checked, so the
+    row's own input_data.episode_id is what a signature is held to. Only a
+    row that carries no input at all (not a row the harness wrote) falls
+    back to what its entry says.
+    """
+    input_data = row.get("input_data")
+    if isinstance(input_data, dict) and input_data.get("episode_id") is not None:
+        return input_data["episode_id"]
+    return recorded
+
+
 def recheck_rows(rows: Iterable[Mapping[str, Any]], identity: str,
                  profile: Mapping[str, Any]) -> Dict[str, Any]:
     """Replay the rule over recorded rows, oldest first, and report every
@@ -574,7 +589,9 @@ def recheck_rows(rows: Iterable[Mapping[str, Any]], identity: str,
     the row's hash sealed) and recomputes everything that follows from them
     and from the rows before. A precedent that was removed or altered shows
     up here as a later row whose status, binding or cited precedents no
-    longer match.
+    longer match. A reviewer's signature is checked against the person the
+    row itself is about, so a signature given for one person's case does
+    not acknowledge another's.
     """
     pool: List[Dict[str, Any]] = []
     mismatches: List[Dict[str, Any]] = []
@@ -587,9 +604,10 @@ def recheck_rows(rows: Iterable[Mapping[str, Any]], identity: str,
         review = {"reason": recorded.get("reason"), "reviewer": recorded.get("reviewer"),
                   "signature": recorded.get("review_signature")}
         expected = evaluate(recorded["bands"], recorded["outcome"], review, pool, profile,
-                            identity=identity, subject_id=recorded.get("subject"))
+                            identity=identity,
+                            subject_id=_row_subject(row, recorded.get("subject")))
         differing = sorted(key for key in ("status", "binding", "against", "against_count",
-                                           "pool_size")
+                                           "pool_size", "subject")
                            if recorded.get(key) != expected.get(key))
         if differing:
             mismatches.append({"hash": row.get("current_hash"), "fields": differing,

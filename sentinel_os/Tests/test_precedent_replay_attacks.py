@@ -162,3 +162,71 @@ def test_a_row_from_the_ledgers_own_read_path_is_still_read():
             for row in record.rows[1:]]
     replay = bp.recheck_rows(live, record.identity, record.profile)
     assert replay == {"ok": True, "checked": 3, "mismatches": []}
+
+
+# --- a signature is for one person's case ------------------------------------
+
+def _reviewed():
+    """Two people with the same banded facts are both refused against the
+    record. A declared reviewer signs for the first one only."""
+    private, public = tc.generate_signing_keypair()
+    record = Record(dict(PROFILE, reviewers={REVIEWER: public}))
+    record.decide(MIDDLE, "approve")
+    bands, _ = bp.bands_for(STRONG, record.profile)
+    signature = bp.sign_review(record.identity, "first", bands, bp.OUTCOME_ADVERSE,
+                               "fraud_indicator", REVIEWER, private)
+    signed = record.decide(STRONG, "deny", subject="first", review={
+        "reason": "fraud_indicator", "reviewer": REVIEWER, "signature": signature})
+    unsigned = record.decide(STRONG, "deny", subject="second")
+    assert signed["status"] == bp.STATUS_BREAK_ACKNOWLEDGED
+    assert unsigned["status"] == bp.STATUS_BREAK_UNEXPLAINED
+    return record, private
+
+
+def test_one_persons_signed_review_cannot_be_copied_onto_anothers_row():
+    record, _ = _reviewed()
+    assert record.verdict()["verdict"] == vp.CONSISTENT
+
+    forged = copy.deepcopy(record.rows)
+    copied = dict(record.entry(forged, 2), pool_size=record.entry(forged, 3)["pool_size"])
+    forged[3]["decision_output"][bp.OUTPUT_KEY][record.identity] = copied
+    forged = _seal(forged)
+    assert tc.verify_rows(forged) is None
+    assert forged[3]["input_data"]["episode_id"] == "second"
+    assert record.entry(forged, 3)["subject"] == "first"
+
+    replay = bp.recheck_rows(forged, record.identity, record.profile)
+    assert replay["ok"] is False
+    [mismatch] = replay["mismatches"]
+    assert mismatch["hash"] == forged[3]["current_hash"]
+    assert mismatch["recorded"]["status"] == bp.STATUS_BREAK_ACKNOWLEDGED
+    assert mismatch["recomputed"]["status"] == bp.STATUS_BREAK_UNEXPLAINED
+    assert record.verdict(forged)["verdict"] == vp.INCONSISTENT
+
+
+def test_relabelling_the_copied_entry_with_the_rows_own_person_does_not_help():
+    record, _ = _reviewed()
+    forged = copy.deepcopy(record.rows)
+    copied = dict(record.entry(forged, 2), subject="second",
+                  pool_size=record.entry(forged, 3)["pool_size"])
+    forged[3]["decision_output"][bp.OUTPUT_KEY][record.identity] = copied
+    replay = bp.recheck_rows(_seal(forged), record.identity, record.profile)
+    assert replay["ok"] is False
+    assert replay["mismatches"][0]["recomputed"]["status"] == bp.STATUS_BREAK_UNEXPLAINED
+
+
+def test_a_statement_cannot_be_made_from_a_copied_review():
+    import equal_footing as ef
+    record, _ = _reviewed()
+    signer_private, signer_public = tc.generate_signing_keypair()
+    forged = copy.deepcopy(record.rows)
+    copied = dict(record.entry(forged, 2), pool_size=record.entry(forged, 3)["pool_size"])
+    forged[3]["decision_output"][bp.OUTPUT_KEY][record.identity] = copied
+    forged = _seal(forged)
+    try:
+        ef.build_statement(forged, forged[3]["current_hash"], record.identity,
+                           record.profile, record.content_hash, signer_private, signer_public)
+    except ef.StatementError as exc:
+        assert "does not recheck" in str(exc)
+    else:
+        raise AssertionError("a statement was made from a review signed for someone else")
