@@ -1,0 +1,175 @@
+"""precedent_rulebook -- load a Binding Precedent rulebook and its reviewer roster.
+
+A rulebook is a JSON file holding the lens's five values (name, version,
+profile, regulation, authority) less the reviewers, plus:
+
+    mode             "watch_only", the only mode a rulebook may ask for today:
+                     the lens is inserted live, so its entry is sealed with
+                     each recorded decision and the casebook grows, but every
+                     finding it raises is a flag (on_break and
+                     on_not_comparable must be "flag"), so it never blocks
+    excluded_fields  fields that must never be a factor (refused if one is)
+    placeholder      optional text; when present the values are stand-ins
+
+The reviewer roster (reviewer name -> base64 Ed25519 public key) is a
+separate file the operator holds, so no key is written into the repository,
+and the loader refuses to start without at least MIN_REVIEWERS of them. The
+roster becomes the profile's reviewers and so part of the lens's sealed
+content: a roster change under the same version is refused at insertion, and
+a new roster is a new version (removing a reviewer without one is a
+reviewer_revocation row).
+
+    python precedent_rulebook.py keygen NAME --roster R --private-key-out P
+        make a reviewer's key pair: the public key is added to the roster R,
+        the private key is written to P (mode 0600, never overwritten)
+    python precedent_rulebook.py spec --rulebook B --roster R
+        print the complete lens (the five values) for twin_detector --lens
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from typing import Any, Dict, Mapping
+
+from regulatory_cassettes import binding_precedent as bp
+from witness_checks import LENS_KEYS
+
+WATCH_ONLY = "watch_only"
+MIN_REVIEWERS = 2
+
+
+class RulebookError(ValueError):
+    """The rulebook or roster cannot be used. The message says why."""
+
+
+def _read_json(path: str, what: str) -> Any:
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError) as exc:
+        raise RulebookError(f"{what} {path!r} cannot be read: {exc}") from exc
+
+
+def roster_violations(roster: Any) -> list:
+    if not isinstance(roster, dict):
+        return ["the roster must be a mapping of reviewer name to public key"]
+    found = [f"reviewer {name!r} needs a base64 Ed25519 public key"
+             for name, key in roster.items() if not bp._is_public_key(key)]
+    if len(roster) < MIN_REVIEWERS:
+        found.append(f"the roster names {len(roster)} reviewer(s); at least "
+                     f"{MIN_REVIEWERS} are required")
+    return found
+
+
+def spec_from(rulebook: Mapping[str, Any], roster: Mapping[str, Any]) -> Dict[str, Any]:
+    """The complete lens (the five values), or RulebookError naming every
+    reason the rulebook and roster cannot be used."""
+    if not isinstance(rulebook, dict):
+        raise RulebookError("the rulebook must be a JSON object")
+    found = [f"the rulebook is missing '{key}'" for key in LENS_KEYS + ("mode",)
+             if key not in rulebook]
+    if found:
+        raise RulebookError("; ".join(found))
+    profile = rulebook["profile"]
+    if not isinstance(profile, dict):
+        raise RulebookError("the rulebook's profile must be a JSON object")
+    if rulebook["mode"] != WATCH_ONLY:
+        found.append(f"mode must be '{WATCH_ONLY}'; no other mode is approved")
+    if bp.REVIEWERS_KEY in profile:
+        found.append("the profile must not carry reviewers: they come from the roster file")
+    for key in ("on_break", bp.ON_NOT_COMPARABLE_KEY):
+        if profile.get(key, bp.ACTION_FLAG) != bp.ACTION_FLAG:
+            found.append(f"{key} must be '{bp.ACTION_FLAG}' while the mode is '{WATCH_ONLY}'")
+    excluded = rulebook.get("excluded_fields", [])
+    if not isinstance(excluded, list):
+        found.append("excluded_fields must be a list")
+    elif isinstance(profile.get("factors"), dict):
+        found += [f"factor '{name}' is an excluded field"
+                  for name in profile["factors"] if name in excluded]
+    found += roster_violations(roster)
+    if found:
+        raise RulebookError("; ".join(found))
+    full = dict(profile, **{bp.REVIEWERS_KEY: dict(roster)})
+    violations = bp.profile_violations(full)
+    if violations:
+        raise RulebookError("; ".join(violations))
+    return {"name": rulebook["name"], "version": rulebook["version"], "profile": full,
+            "regulation": rulebook["regulation"], "authority": rulebook["authority"]}
+
+
+def load_spec(rulebook_path: str, roster_path: str) -> Dict[str, Any]:
+    return spec_from(_read_json(rulebook_path, "rulebook"),
+                     _read_json(roster_path, "reviewer roster"))
+
+
+def placeholder_note(rulebook_path: str) -> Any:
+    rulebook = _read_json(rulebook_path, "rulebook")
+    return rulebook.get("placeholder") if isinstance(rulebook, dict) else None
+
+
+def build_lens(spec: Mapping[str, Any], ledger) -> bp.BindingPrecedentLens:
+    """The lens over a ledger's own decision and revocation read paths."""
+    lens = bp.BindingPrecedentLens(
+        name=spec["name"], version=spec["version"], profile=dict(spec["profile"]),
+        precedent_source=bp.ledger_rows_source(ledger),
+        regulation=spec["regulation"], authority=spec["authority"],
+        revocation_source=lambda: ledger.revoked_reviewers(lens.identity))
+    return lens
+
+
+def keygen(name: str, roster_path: str, private_key_out: str) -> str:
+    """Make a reviewer's key pair. Returns the public key."""
+    from twin_custody import generate_signing_keypair
+
+    if not isinstance(name, str) or not name.strip() or name != name.strip():
+        raise RulebookError("a reviewer name must be a non-empty, trimmed string")
+    roster: Dict[str, Any] = {}
+    if os.path.exists(roster_path):
+        roster = _read_json(roster_path, "reviewer roster")
+        if not isinstance(roster, dict):
+            raise RulebookError(f"reviewer roster {roster_path!r} is not a JSON object")
+    if name in roster:
+        raise RulebookError(f"reviewer {name!r} is already in the roster")
+    private, public = generate_signing_keypair()
+    try:
+        fd = os.open(private_key_out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError as exc:
+        raise RulebookError(f"{private_key_out!r} exists; a key is never overwritten") from exc
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(private + "\n")
+    roster[name] = public
+    with open(roster_path, "w", encoding="utf-8") as fh:
+        json.dump(roster, fh, indent=2, sort_keys=True)
+        fh.write("\n")
+    return public
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = ap.add_subparsers(dest="command", required=True)
+    k = sub.add_parser("keygen", help="make a reviewer's key pair")
+    k.add_argument("name")
+    k.add_argument("--roster", required=True)
+    k.add_argument("--private-key-out", required=True)
+    s = sub.add_parser("spec", help="print the complete lens for twin_detector --lens")
+    s.add_argument("--rulebook", required=True)
+    s.add_argument("--roster", required=True)
+    args = ap.parse_args(argv)
+    try:
+        if args.command == "keygen":
+            public = keygen(args.name, args.roster, args.private_key_out)
+            print(f"{args.name}: {public} (added to {args.roster}; private key in "
+                  f"{args.private_key_out})")
+        else:
+            print(json.dumps(load_spec(args.rulebook, args.roster), indent=2, sort_keys=True))
+    except RulebookError as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
