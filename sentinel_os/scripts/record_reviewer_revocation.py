@@ -10,7 +10,8 @@ There is no un-revoke. A reviewer who should count again is declared in a
 new lens version. Asking to revoke someone the chain already revokes
 writes nothing.
 
-    --lens      the lens identity, e.g. regulatory:mortgage_precedent:1.0
+    --lens      the lens identity, which names its counterparty, e.g.
+                regulatory:acme_lending/mortgage_precedent:1.0
     --reviewer  the reviewer's name as the sealed roster declares it
     --by        who decided (required to revoke)
     --show      list who is revoked for --lens and write nothing
@@ -40,10 +41,18 @@ def main(argv=None) -> int:
 
     if not args.lens.strip():
         ap.error("--lens is empty")
+    from regulatory_cassettes.binding_precedent import counterparty_of
+    if counterparty_of(args.lens) is None:
+        ap.error(f"--lens {args.lens!r} names no counterparty: a Binding Precedent lens "
+                 f"identity is regulatory:<counterparty_id>/<name>:<version>, and a "
+                 f"revocation under any other identity revokes no one")
     if args.show == bool(args.reviewer):
         ap.error("give exactly one of --reviewer (to revoke) or --show")
     if args.reviewer and not args.reviewer.strip():
         ap.error("--reviewer is empty")
+    if args.reviewer and args.reviewer != args.reviewer.strip():
+        ap.error(f"--reviewer {args.reviewer!r} has leading or trailing spaces: give the "
+                 f"name exactly as the sealed roster declares it")
     if args.reviewer and not (args.by or "").strip():
         ap.error("--by is required: a revocation made by no one revokes nothing")
 

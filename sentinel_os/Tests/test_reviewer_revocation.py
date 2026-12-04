@@ -302,6 +302,37 @@ def test_the_command_refuses_before_it_touches_the_ledger(marked_ledger, monkeyp
     assert len(_chain()) == before
 
 
+@pytest.mark.parametrize("argv", [
+    ["--lens", "regulatory:mortgage_precedent:1.0", "--reviewer", REVIEWER, "--by", OFFICER],
+    ["--lens", "regulatory:mortgage_precedent:1.0", "--show"],
+    ["--lens", LENS, "--reviewer", REVIEWER + " ", "--by", OFFICER],
+    ["--lens", LENS, "--reviewer", " " + REVIEWER, "--by", OFFICER],
+])
+def test_the_command_refuses_an_identity_or_name_that_would_revoke_no_one(  # noqa: F811
+        marked_ledger, monkeypatch, capsys, argv):  # noqa: F811
+    """An identity naming no counterparty (the form before counterparty
+    scoping) is no Binding Precedent lens's, and a name with a stray space
+    is no roster's: either would be recorded and revoke no one."""
+    from Tests.conftest import PG_CONFIG as RAW
+    monkeypatch.setenv("POSTGRES_PASSWORD", RAW["password"])
+    before = len(_chain())
+    with pytest.raises(SystemExit) as stop:
+        _command().main(argv)
+    assert stop.value.code == 2
+    assert len(_chain()) == before
+    said = capsys.readouterr().err
+    assert "names no counterparty" in said or "leading or trailing spaces" in said
+
+
+@pytest.mark.parametrize("lens, reviewer", [
+    (LENS, REVIEWER + " "), (LENS, " " + REVIEWER), (LENS + " ", REVIEWER)])
+def test_the_ledger_refuses_a_name_or_identity_with_stray_spaces(marked_ledger, lens, reviewer):  # noqa: F811
+    with pytest.raises(ValueError, match="leading or trailing spaces"):
+        marked_ledger.record_reviewer_revocation(lens, reviewer, OFFICER)
+    assert [row for row in _chain()
+            if row["record_kind"] == REVIEWER_REVOCATION_RECORD_KIND] == []
+
+
 def test_the_command_has_no_default_credentials(marked_ledger, monkeypatch):  # noqa: F811
     monkeypatch.delenv("POSTGRES_PASSWORD", raising=False)
     with pytest.raises(SystemExit) as stop:

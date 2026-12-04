@@ -975,6 +975,12 @@ class PostgreSQLLedger:
                             ("revoked_by", revoked_by)):
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"record_reviewer_revocation requires {name}")
+        for name, value in (("lens_identity", lens_identity), ("reviewer", reviewer)):
+            if value != value.strip():
+                # matched exactly against the roster and the lens identity:
+                # a stray space would record a revocation of no one
+                raise ValueError(f"record_reviewer_revocation: {name} {value!r} has "
+                                 f"leading or trailing spaces")
         if reviewer in self.revoked_reviewers(lens_identity):
             return {"status": "unchanged", "lens_identity": lens_identity,
                     "reviewer": reviewer}
