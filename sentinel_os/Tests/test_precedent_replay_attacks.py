@@ -230,3 +230,84 @@ def test_a_statement_cannot_be_made_from_a_copied_review():
         assert "does not recheck" in str(exc)
     else:
         raise AssertionError("a statement was made from a review signed for someone else")
+
+
+# --- "not comparable" is held to what the rows can settle --------------------
+
+def _hidden_break(cause, pool_size=None):
+    """A writer the operator controls seals a break as not comparable, then
+    records the decisions after it honestly."""
+    record = Record()
+    record.decide(MIDDLE, "approve")
+    record.decide(STRONG, "deny", forge=lambda entry: bp.not_comparable(
+        cause, entry["pool_size"] if pool_size is None else pool_size))
+    record.decide(WEAK, "deny")
+    assert tc.verify_rows(record.rows) is None
+    return record
+
+
+def test_a_break_recorded_as_pool_limit_reached_under_the_limit_is_reported():
+    record = _hidden_break(bp.CAUSE_POOL_LIMIT)
+    replay = bp.recheck_rows(record.rows, record.identity, record.profile)
+    assert replay["ok"] is False
+    [mismatch] = replay["mismatches"]
+    assert mismatch["hash"] == record.rows[2]["current_hash"]
+    assert mismatch["fields"] == ["not_comparable_because"]
+    assert mismatch["recorded"] == {"not_comparable_because": bp.CAUSE_POOL_LIMIT}
+    assert mismatch["recomputed"] == {
+        "not_comparable_because": bp.CAUSE_NOT_ONE_THE_RULE_GIVES}
+    result = record.verdict()
+    assert result["verdict"] == vp.INCONSISTENT and result["reason"].startswith("replay:")
+
+
+def test_a_cause_the_rule_cannot_give_is_reported():
+    for cause in ("reviewed_offline", "missing_factor:income", None, 7):
+        record = _hidden_break(cause)
+        replay = bp.recheck_rows(record.rows, record.identity, record.profile)
+        assert replay["ok"] is False, cause
+        assert replay["mismatches"][0]["fields"] == ["not_comparable_because"]
+
+
+def test_a_not_comparable_entry_with_the_wrong_pool_size_or_binding_is_reported():
+    record = _hidden_break("missing_factor:score", pool_size=40)
+    replay = bp.recheck_rows(record.rows, record.identity, record.profile)
+    assert replay["mismatches"][0]["fields"] == ["pool_size"]
+    assert replay["mismatches"][0]["recomputed"] == {"pool_size": 1}
+
+    forged = copy.deepcopy(_hidden_break("missing_factor:score").rows)
+    forged[2]["decision_output"][bp.OUTPUT_KEY]["regulatory:mortgage_precedent:1.0"][
+        "binding"] = True
+    replay = bp.recheck_rows(_seal(forged), "regulatory:mortgage_precedent:1.0", PROFILE)
+    assert replay["mismatches"][0]["fields"] == ["binding"]
+
+
+def test_the_pool_limit_is_replayed_both_ways():
+    """At the limit the rule gives no verdict: an honest record says so and
+    replays; a verdict recorded there is reported."""
+    record = Record(dict(PROFILE, pool_limit=2))
+    record.decide(MIDDLE, "approve")
+    record.decide(WEAK, "deny")
+    stopped = record.decide(STRONG, "deny")
+    assert stopped == bp.not_comparable(bp.CAUSE_POOL_LIMIT, 2)
+    assert bp.recheck_rows(record.rows, record.identity, record.profile) == {
+        "ok": True, "checked": 2, "mismatches": []}
+
+    forged = copy.deepcopy(record.rows)
+    forged[3]["decision_output"][bp.OUTPUT_KEY][record.identity] = {
+        "bands": {"debt": 0, "score": 2}, "outcome": bp.OUTCOME_ADVERSE, "pool_size": 2,
+        "against": [], "against_count": 0, "status": bp.STATUS_CONSISTENT, "binding": True}
+    replay = bp.recheck_rows(_seal(forged), record.identity, record.profile)
+    assert replay["ok"] is False
+    assert replay["mismatches"][0]["recomputed"] == {"status": bp.STATUS_NOT_COMPARABLE}
+
+
+def test_a_cause_the_rows_cannot_settle_is_shown_not_judged():
+    """Whether a factor was missing is a fact about the case, not in the
+    row. The replay takes it as recorded; the tool shows every such cause so
+    a reader can see how much of the record was never compared."""
+    record = _hidden_break("missing_factor:score")
+    assert bp.recheck_rows(record.rows, record.identity, record.profile)["ok"] is True
+    result = record.verdict()
+    assert result["verdict"] == vp.CONSISTENT
+    assert result["comparability"]["by_cause"] == {"missing_factor:score": 1}
+    assert "  ? 1 not compared: missing_factor:score" in vp.report(result)

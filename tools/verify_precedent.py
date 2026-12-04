@@ -177,6 +177,10 @@ def report(result: Dict[str, Any]) -> List[str]:
         lines.append(f"comparability .. {compared['screened']} screened, "
                      f"{compared['compared']} compared, "
                      f"{compared['not_comparable']} not comparable")
+        # a cause is the writer's word for why a decision was not held to the
+        # record; the rows cannot confirm it, so each one is shown
+        lines.extend(f"  ? {count} not compared: {cause}"
+                     for cause, count in compared["by_cause"].items())
     lines.append(f"lens floor ..... {len(floor['enforced'])} unscreened under enforcement, "
                  f"{len(floor['reported'])} reported")
     lines.extend(f"  ! entry {row_id}: {detail}" for row_id, detail, _ in floor["enforced"])

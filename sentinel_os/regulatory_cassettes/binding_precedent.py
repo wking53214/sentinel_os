@@ -105,6 +105,12 @@ STATUS_EXCEPTION_UNEXPLAINED = "exception_unexplained"
 STATUS_EXCEPTION_ACKNOWLEDGED = "exception_acknowledged"
 STATUS_NOT_COMPARABLE = "not_comparable"
 
+# why a decision was not compared (not_comparable_because)
+CAUSE_OUTCOME = "outcome_unrecognised"
+CAUSE_MISSING_FACTOR = "missing_factor:"
+CAUSE_POOL_LIMIT = "pool_limit_reached"
+CAUSE_NOT_ONE_THE_RULE_GIVES = "not a cause the rule gives for this record"
+
 # Optional profile key: what a not-comparable decision's finding does.
 ON_NOT_COMPARABLE_KEY = "on_not_comparable"
 
@@ -232,7 +238,7 @@ def bands_for(fields: Mapping[str, Any], profile: Mapping[str, Any]
     for name in sorted(profile["factors"]):
         value = fields.get(name)
         if isinstance(value, bool) or not isinstance(value, (int, float)):
-            return None, f"missing_factor:{name}"
+            return None, f"{CAUSE_MISSING_FACTOR}{name}"
         bands[name] = bisect.bisect_right(profile["factors"][name]["bands"], value)
     return bands, None
 
@@ -580,6 +586,27 @@ def _row_subject(row: Mapping[str, Any], recorded: Any) -> Any:
     return recorded
 
 
+def _not_comparable_given(recorded: Mapping[str, Any], pool_size: int, at_limit: bool,
+                          profile: Mapping[str, Any]) -> Dict[str, Any]:
+    """What the rule gives for an entry recorded as not comparable, as far
+    as the rows can say.
+
+    Whether a factor was missing, or the outcome unrecognised, is a fact
+    about the case and is not in the row: those two causes are taken as
+    recorded (and counted by comparability()). What the rows do settle is
+    checked: the pool size, that a not-comparable entry never binds, that
+    the cause is one the rule can give for this factor list, and that the
+    pool limit is only given as the cause when the pool had reached it.
+    """
+    cause = recorded.get("not_comparable_because")
+    possible = (cause == CAUSE_OUTCOME
+                or (cause == CAUSE_POOL_LIMIT and at_limit)
+                or (isinstance(cause, str) and cause.startswith(CAUSE_MISSING_FACTOR)
+                    and cause[len(CAUSE_MISSING_FACTOR):] in profile["factors"]))
+    return {"binding": False, "pool_size": pool_size,
+            "not_comparable_because": cause if possible else CAUSE_NOT_ONE_THE_RULE_GIVES}
+
+
 def recheck_rows(rows: Iterable[Mapping[str, Any]], identity: str,
                  profile: Mapping[str, Any]) -> Dict[str, Any]:
     """Replay the rule over recorded rows, oldest first, and report every
@@ -591,16 +618,34 @@ def recheck_rows(rows: Iterable[Mapping[str, Any]], identity: str,
     up here as a later row whose status, binding or cited precedents no
     longer match. A reviewer's signature is checked against the person the
     row itself is about, so a signature given for one person's case does
-    not acknowledge another's.
+    not acknowledge another's. An entry recorded as not comparable is held
+    to what the rows can settle about it (_not_comparable_given), and a
+    verdict recorded after the pool reached its limit is reported, because
+    the rule gives none there.
     """
     pool: List[Dict[str, Any]] = []
     mismatches: List[Dict[str, Any]] = []
     checked = 0
     for row in rows:
         recorded = entry_of_row(row, identity)
-        if recorded is None or recorded.get("status") == STATUS_NOT_COMPARABLE:
+        if recorded is None:
+            continue
+        at_limit = len(pool) >= profile["pool_limit"]
+        if recorded.get("status") == STATUS_NOT_COMPARABLE:
+            given = _not_comparable_given(recorded, len(pool), at_limit, profile)
+            differing = sorted(key for key in given if recorded.get(key) != given[key])
+            if differing:
+                mismatches.append({"hash": row.get("current_hash"), "fields": differing,
+                                   "recorded": {k: recorded.get(k) for k in differing},
+                                   "recomputed": {k: given[k] for k in differing}})
             continue
         checked += 1
+        if at_limit:
+            # the rule stops comparing at the limit; it never gives a verdict there
+            mismatches.append({"hash": row.get("current_hash"), "fields": ["status"],
+                               "recorded": {"status": recorded.get("status")},
+                               "recomputed": {"status": STATUS_NOT_COMPARABLE}})
+            continue
         review = {"reason": recorded.get("reason"), "reviewer": recorded.get("reviewer"),
                   "signature": recorded.get("review_signature")}
         expected = evaluate(recorded["bands"], recorded["outcome"], review, pool, profile,
@@ -681,13 +726,13 @@ class BindingPrecedentLens(RegulatoryCassette):
         pool_size = len(index.entries)
         outcome = outcome_of(material.outcome, profile)
         if outcome is None:
-            return not_comparable("outcome_unrecognised", pool_size), index
+            return not_comparable(CAUSE_OUTCOME, pool_size), index
         bands, why_not = bands_for(material.input_fields, profile)
         if bands is None:
             return not_comparable(why_not, pool_size), index
         if pool_size >= profile["pool_limit"]:
             # Never drop old precedent to make room: stop comparing, loudly.
-            return not_comparable("pool_limit_reached", pool_size), index
+            return not_comparable(CAUSE_POOL_LIMIT, pool_size), index
         review = material.input_fields.get(profile["review_field"])
         return index.assess(bands, outcome, review, material.subject_id), index
 
