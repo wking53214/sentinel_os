@@ -311,7 +311,9 @@ def run_detection(replica_entries: List[Dict[str, Any]],
                 chain_breaks.append({"at_primary_id": cur["primary_id"],
                                      "sub": "replica_linkage_break"})
 
-    witness = None if decryptor is None else witness_findings(ordered, opened, lens_specs or ())
+    awaited = [m["primary_id"] for m in pending if "primary_id" in m]
+    witness = (None if decryptor is None
+               else witness_findings(ordered, opened, lens_specs or (), awaited))
     witness_failed = witness is not None and witness["ran"] and not witness["ok"]
     verdict = ("CLEAN" if not (diverge or missing or extra or not chain_ok or witness_failed)
                else "FINDINGS")
@@ -337,25 +339,35 @@ def run_detection(replica_entries: List[Dict[str, Any]],
 
 
 def witness_findings(ordered_entries: List[Dict[str, Any]], opened: Dict[int, Dict[str, Any]],
-                     lens_specs: Any = ()) -> Dict[str, Any]:
+                     lens_specs: Any = (), awaited: Any = ()) -> Dict[str, Any]:
     """The replay and the floors over the rows deep verification opened, run
-    only when they are the whole chain from its first row."""
+    only when every entry was opened, none is still awaited inside the SLA,
+    and the first links to the chain's start. The rows are then walked as a
+    chain (twin_custody.verify_rows, with no keys: links, hashes, and an
+    unsigned accountable claim after an attestation_policy marker), so a
+    hole hidden from the feed as well, or an unsigned floor release, fails."""
     if not ordered_entries:
         return {"ran": False, "why": "the replica holds no entries"}
     unopened = [e["primary_id"] for e in ordered_entries if e["primary_id"] not in opened]
     if unopened:
         return {"ran": False, "why": (f"{len(unopened)} replica entries were not opened and "
                                       f"verified, first {unopened[0]}")}
+    if awaited:
+        return {"ran": False, "why": (f"{len(awaited)} entries are still awaited inside the "
+                                      f"SLA, first {awaited[0]}")}
     rows = [opened[e["primary_id"]] for e in ordered_entries]
-    previous = "genesis"
-    for row in rows:
-        if row.get("previous_hash") != previous:
-            return {"ran": False, "why": (f"entry {row.get('id')} does not link to the entry "
-                                          f"before it; the checks need the chain from its "
-                                          f"first row")}
-        previous = row.get("current_hash")
+    if rows[0].get("previous_hash") != "genesis":
+        return {"ran": False, "why": (f"entry {rows[0].get('id')} is the replica's first and "
+                                      f"does not link to the chain's start; the checks need "
+                                      f"the chain from its first row")}
+    from twin_custody import verify_rows
     from witness_checks import check_rows       # lazy: only deep verification needs it
-    return {"ran": True, **check_rows(rows, lens_specs)}
+    result = check_rows(rows, lens_specs)
+    failing = verify_rows(rows)
+    if failing is not None:
+        result["reasons"].insert(0, f"rows: entry {failing[0]} {failing[1]} ({failing[2]})")
+        result["ok"] = False
+    return {"ran": True, **result}
 
 
 def detect(receiver_url: str, replica_id: str, feed_dsn: str,

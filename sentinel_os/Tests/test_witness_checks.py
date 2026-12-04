@@ -326,3 +326,57 @@ def test_a_row_the_floors_cannot_read_is_a_failure_not_a_crash():
     result = check_rows(rows, [record.spec])
     assert result["ok"] is False and result["reasons"][0].startswith("floors: could not be read")
     assert vp.check(rows, record.spec)["verdict"] == vp.INCONSISTENT
+
+
+# --- step 45: the opened rows are walked as a chain ----------------------------
+
+def test_a_row_hidden_from_the_replica_and_the_feed_alike_is_a_finding():
+    record = _record()
+    rows = [record.rows[0], record.rows[2]]
+    report = _detect(record.rows, [record.spec], replica_rows=rows)
+    assert report["counts"]["missing"] == 1          # the feed still shows it: MISSING
+    hidden = _detect_split(rows, rows)               # the feed hides it too
+    assert hidden["verdict"] == "FINDINGS"
+    assert hidden["witness_checks"]["reasons"][0].startswith("rows: entry 3 TAMPERED")
+
+
+def test_a_row_still_awaited_inside_the_sla_does_not_fail_the_checks():
+    import time
+
+    import twin_custody as tc
+    from twin_detector import OptionADecryptor, run_detection
+    record = _record()
+    priv, pub = tc.generate_recipient_keypair()
+    feed = [{"id": r["id"], "previous_hash": r["previous_hash"],
+             "current_hash": r["current_hash"], "call_sid": None, "t": time.time(),
+             "cassette_snapshot": None} for r in record.rows]
+    shipped = [record.rows[0], record.rows[2]]
+    report = run_detection(_replica(shipped, pub), feed, [], sla_seconds=600,
+                           replica_id="r1", decryptor=OptionADecryptor(priv),
+                           lens_specs=[record.spec])
+    assert report["verdict"] == "CLEAN" and report["counts"]["pending"] == 1
+    assert report["witness_checks"]["ran"] is False
+    assert "awaited" in report["witness_checks"]["why"]
+
+
+def test_an_unsigned_floor_release_after_attestation_is_enforced_is_a_finding():
+    def full(row):
+        return dict({"action_type": row["record_kind"], "cassette_version": None,
+                     "policy_parameters": None, "input_data": None, "reason": "",
+                     "previous_value": None, "applied_value": None, "data": {},
+                     "decision_output": None}, **{k: v for k, v in row.items() if k != "output"})
+    rows = _seal([
+        full(marker(1, fp.LEVEL_ENFORCED, floor=fp.STRICTNESS_FLOOR)),
+        full(dict(_decision(2, mode="strict"), cassette_version="mortgage-1",
+                  policy_parameters={})),
+        full({"id": 3, "record_kind": "attestation_policy", "node": "ledger",
+              "authorized_by": None,
+              "data": {"key_fingerprint": "ab" * 8, "enforced_at": "2026-12-04T00:00:00+00:00"}}),
+        full(marker(4, fp.LEVEL_REPORT, floor=fp.STRICTNESS_FLOOR, who="nobody")),
+        full(dict(_decision(5, mode="record"), cassette_version="mortgage-1",
+                  policy_parameters={})),
+    ])
+    report = _detect(rows)
+    assert report["counts"]["deep_verified"] == 5
+    assert report["verdict"] == "FINDINGS"
+    assert report["witness_checks"]["reasons"][0].startswith("rows: entry 4 UNATTESTED")
