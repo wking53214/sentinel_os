@@ -133,6 +133,8 @@ WHERE record_kind = 'governance_decision'
 GROUP BY 1 ORDER BY 1;
 ```
 
+With the watch-only precedent lens switched on, every decision it screens is recorded, including those below the governance trigger; those carry `decision_output->>'governed' = 'false'`, no governor reasoning and no outcome obligation. Add `AND decision_output->>'governed' IS DISTINCT FROM 'false'` to count governed decisions only, and expect the daily count to rise on the day the lens is switched on.
+
 Watch for days that drop to near-zero against an otherwise steady baseline — a partial-wipe indicator, though also consistent with an outage; corroborate against call volume from the Twilio side before concluding either way.
 
 **Field completeness, 20-row sample.**

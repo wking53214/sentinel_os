@@ -30,8 +30,11 @@ stops the decision, as it stops every write.
 | 53 | Retest 5, D2: attributes override requested values in the decision's input fields, so an attribute `amount` could hide a cut. `DecisionMaterial.requested` keeps the request apart and `shortfall_field` reads the amount asked from it. |
 | 54 | Retest 5, D3 to D6: the loader counts distinct reviewer keys and refuses a shared one; `excluded_fields` is required and compared ignoring case and spaces, against factors and the shortfall field; keygen refuses one file for roster and key; the loader validates the name and version the way the deck will. |
 | 55 | This record, the runbook and `COMPLIANCE.md` corrected to what the retest showed. |
+| 56 | The strictness floor neither reports nor is lowered by a decision recorded below its governance trigger with no governor (output `governed` false, and its hashed input showing an issue count under the trigger); `verify_chain` hands the floor each row's input. The helper step 57 depends on, committed first. |
+| 57 | Owner decision: a full approval joins the casebook. A live lens may declare `RECORDS_EVERY_DECISION` and `WatchOnlyPrecedentLens` does; the harness then records a decision below the trigger too, marked `governed` false, approved true (gate outcome pass), with reasoning saying no governor was consulted, and no outcome obligation. |
+| 58 | This record, `COMPLIANCE.md`, the runbook and `AUDIT_PLAYBOOK.md` (how to count governed decisions only). |
 
-No step depends on a helper a later step introduces.
+Step 57 depends on step 56, which was committed first. No step depends on a helper a later step introduces.
 
 ## Changes to the owner's rulebook as pasted
 
@@ -52,11 +55,12 @@ undone.
 
 ## Known limits
 
-1. Only recorded decisions become precedent, and the harness records only governed ones (issue count at or above the
-   cassette's trigger). A full approval of what was asked has no mismatch, is screened and flagged if it departs, but is
-   never written, so it never joins the casebook. With the mortgage cassette the casebook holds denials and cut
-   approvals; favourable precedent comes only from the baseline, so a denial is held to the baseline and not to
-   earlier approvals. This is an owner decision, raised separately.
+1. Resolved by owner decision in steps 56 and 57: while this lens is inserted every decision it screens is recorded,
+   so a full approval joins the casebook. Such a row is marked `governed` false: no governor was consulted, its gate
+   outcome reads pass, and it opens no outcome obligation, so the 36-month loan-performance tracking and the cohort
+   sweep still see only governed decisions. A governance decision row no longer always means a governor was
+   consulted; counts of governed decisions must filter these out (`AUDIT_PLAYBOOK.md`). The ledger grows by one row
+   per screened decision (5,000 to 25,000 a year at the stated volume).
 2. Factors must arrive as numbers in the payload's `attributes` or `requested` (`credit_score`, `dti_ratio`,
    `ltv_ratio`). A value
    sent as text, or a missing one, is not comparable and is flagged as `missing_factor:<name>`. The sample population
@@ -94,5 +98,5 @@ new regression tests.
 
 ## Gates
 
-Run on step 55 (`957048a`), with nothing else running: full suite 1710 passed, 22 skipped (the baseline: research mode
+Steps 56 to 58 are covered by the gates in the follow-up below. Run on step 55 (`957048a`), with nothing else running: full suite 1710 passed, 22 skipped (the baseline: research mode
 off and no Census key), 0 failed; ruff exit 0; bandit exit 0; doc freshness gate exit 0 (FRESH).
