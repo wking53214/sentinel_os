@@ -3694,7 +3694,7 @@ class PostgreSQLLedger:
             for downgraded_id, detail, enforced_from in strictness_floor_findings(
                     {"id": r[0], "record_kind": r[1], "node": r[5],
                      "authorized_by": r[17], "output": _decision_output(r),
-                     "data": _floor_policy_body(r)}
+                     "input_data": _hashed_input(r), "data": _floor_policy_body(r)}
                     for r in rows):
                 if enforced_from is None:
                     downgraded.append(
