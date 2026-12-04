@@ -3558,7 +3558,7 @@ class PostgreSQLLedger:
                     return None
                 try:
                     return self._as_json(r[13])
-                except ValueError:
+                except (ValueError, TypeError):  # TypeError: a JSON scalar in the cell
                     return None  # unreadable output: already reported above
 
             def _floor_policy_body(r):
@@ -3566,7 +3566,7 @@ class PostgreSQLLedger:
                     return None
                 try:
                     return self._as_json(r[9])
-                except ValueError:
+                except (ValueError, TypeError):
                     return None  # unreadable marker: sets nothing
 
             for unscreened_id, detail, enforced_from in lens_floor_findings(

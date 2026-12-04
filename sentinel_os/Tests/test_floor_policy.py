@@ -344,3 +344,50 @@ def test_the_command_has_no_default_credentials(monkeypatch):
     monkeypatch.delenv("POSTGRES_PASSWORD", raising=False)
     with pytest.raises(SystemExit):
         _command().main(["--floor", "lens", "--show"])
+
+
+# --- one unreadable cell does not stop the audit ------------------------------
+
+def _overwrite(column, value, where):
+    """What someone holding the database could do: switch the immutability
+    trigger off and put a bare JSON scalar where a mapping belongs."""
+    conn = psycopg2.connect(connect_timeout=2, **RAW_PG_CONFIG)
+    conn.autocommit = True
+    cur = conn.cursor()
+    cur.execute("ALTER TABLE ledger_entries DISABLE TRIGGER USER;")
+    cur.execute(f"UPDATE ledger_entries SET {column} = %s::jsonb WHERE {where}", (value,))  # nosec B608 -- fixed test strings
+    changed = cur.rowcount
+    cur.execute("ALTER TABLE ledger_entries ENABLE TRIGGER USER;")
+    conn.close()
+    return changed
+
+
+@pytest.mark.parametrize("scalar", ["5", "true", "1.5", '"text"'])
+def test_a_scalar_in_a_decision_output_is_a_violation_not_a_crash(marked_ledger, scalar):
+    """Found by the independent check: a bare number in one decision's
+    output made verify_chain raise instead of report, so one altered cell
+    hid every other finding. The row is reported and the rest still are."""
+    worker, _ = _worker(with_lens=True)
+    worker.process(_episode("E-1"), issue_count=1)
+    worker.process(_episode("E-2"), issue_count=1)
+    first = worker.ledger.get_decisions(limit=2)[-1]["id"]
+    assert _overwrite("decision_output", scalar, f"id = {int(first)}") == 1
+
+    report = worker.ledger.verify_chain(mode="audit")
+    assert report["ok"] is False
+    assert any(v.startswith(f"Entry {first}:") for v in report["violations"])
+    worker.shutdown()
+
+
+@pytest.mark.parametrize("scalar", ["5", "true", '"text"'])
+def test_a_scalar_in_a_floor_marker_is_a_violation_not_a_crash(marked_ledger, scalar):
+    worker, _ = _worker(with_lens=True)
+    worker.process(_episode("E-1"), issue_count=1)
+    worker.ledger.record_floor_policy(fp.LENS_FLOOR, fp.LEVEL_ENFORCED, OFFICER)
+    assert _overwrite("data", scalar, f"record_kind = '{FLOOR_POLICY_RECORD_KIND}'") == 1
+
+    report = worker.ledger.verify_chain(mode="audit")
+    marker_id = [r["id"] for r in _chain() if r["record_kind"] == FLOOR_POLICY_RECORD_KIND][0]
+    assert report["ok"] is False
+    assert any(v.startswith(f"Entry {marker_id}:") for v in report["violations"])
+    worker.shutdown()
