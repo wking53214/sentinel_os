@@ -168,3 +168,74 @@ def test_the_tool_fails_on_an_enforced_evidence_floor():
     # re-sealing moved the hashes the entries cite, so the replay differs too
     assert any(r.startswith("evidence floor: entry 5 ") for r in result["reasons"]), result["reasons"]
     assert any(line.startswith("evidence floor . 1 unevidenced") for line in vp.report(result))
+
+
+# --- step 41: the customer's detector runs them ------------------------------
+
+def _replica(rows, recipient_pub):
+    import twin_custody as tc
+    return [{"primary_id": row["id"], "previous_hash": row["previous_hash"],
+             "current_hash": row["current_hash"], "call_sid": row.get("call_sid"),
+             "envelope": tc.seal(tc.canonical_json(row), recipient_pub,
+                                 {"replica_id": "r1", "primary_id": row["id"],
+                                  "current_hash": row["current_hash"]})}
+            for row in rows]
+
+
+def _detect(rows, lens_specs=(), deep=True, replica_rows=None):
+    """The customer's detector over a replica shipped from rows, with the
+    primary's feed showing the same rows."""
+    import twin_custody as tc
+    from twin_detector import OptionADecryptor, run_detection
+    priv, pub = tc.generate_recipient_keypair()
+    feed = [{"id": row["id"], "previous_hash": row["previous_hash"],
+             "current_hash": row["current_hash"], "call_sid": row.get("call_sid"),
+             "t": None, "cassette_snapshot": row.get("cassette_snapshot")} for row in rows]
+    return run_detection(_replica(rows if replica_rows is None else replica_rows, pub), feed, [],
+                         sla_seconds=0, replica_id="r1",
+                         decryptor=OptionADecryptor(priv) if deep else None,
+                         lens_specs=list(lens_specs))
+
+
+def test_the_detector_runs_the_replay_on_an_honest_replica():
+    record = _record()
+    report = _detect(record.rows, [record.spec])
+    assert report["verdict"] == "CLEAN", report
+    witness = report["witness_checks"]
+    assert witness["ran"] is True and witness["ok"] is True
+    assert witness["lenses"][0]["replay"]["checked"] == 2
+
+
+def test_the_detector_catches_a_rewrite_made_before_the_rows_shipped():
+    """Every hash matches on both sides, so only the replay can see it."""
+    record = _record()
+    rows = copy.deepcopy(record.rows)
+    record.entry(rows, -1)["status"] = bp.STATUS_CONSISTENT
+    rows = _seal(rows)
+    report = _detect(rows, [record.spec])
+    assert report["counts"]["diverge"] == 0 and report["chain_ok"] is True
+    assert report["verdict"] == "FINDINGS"
+    assert report["witness_checks"]["reasons"][0].startswith("replay ")
+
+
+def test_the_detector_fails_an_enforced_floor_with_no_lens_in_hand():
+    _, rows = _tool_rows(fp.STRICTNESS_FLOOR, {"reasoning_integrity": {
+        "status": "pass", "terminal_gate": None, "gates": [], "mode": "terminal"}})
+    report = _detect(rows)
+    assert report["verdict"] == "FINDINGS"
+    assert report["witness_checks"]["reasons"] == [
+        r for r in report["witness_checks"]["reasons"] if r.startswith("strictness floor: ")]
+
+
+def test_the_detector_says_why_when_the_rows_are_not_the_whole_chain():
+    record = _record()
+    report = _detect(record.rows, [record.spec], replica_rows=record.rows[1:])
+    witness = report["witness_checks"]
+    assert witness["ran"] is False and "first row" in witness["why"]
+    assert report["verdict"] == "CLEAN"
+
+
+def test_without_deep_verification_there_is_nothing_to_check():
+    record = _record()
+    report = _detect(record.rows, [record.spec], deep=False)
+    assert report["witness_checks"] is None and report["verdict"] == "CLEAN"
