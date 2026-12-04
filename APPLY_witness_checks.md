@@ -81,4 +81,6 @@ commit (Gates).
 
 ## Gates
 
-To be recorded after the full suite, ruff, bandit and the doc freshness gate are run on the final commit.
+Run on step 46 (`0ad6808`), with nothing else running: full suite 1618 passed, 22 skipped (the baseline: research
+mode off and no Census key), 0 failed, including all of `test_twin_live.py`; ruff exit 0; bandit exit 0; doc freshness
+gate exit 0 (FRESH).
