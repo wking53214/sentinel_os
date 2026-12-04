@@ -561,6 +561,33 @@ def test_the_replay_refuses_an_identity_that_names_no_counterparty(change):
         bp.recheck_rows(record.rows, "regulatory:mortgage_precedent:1.0", profile)
 
 
+def test_a_statement_checked_under_another_counterparty_that_also_screened_it_is_refused():
+    """A deck holding both counterparties' lenses seals an entry under each
+    identity in the same row. Checked under the other counterparty's pinned
+    identity (with this counterparty's profile), the statement is refused
+    with problems; the check does not raise."""
+    import equal_footing as ef
+    record = Record()
+    record.decide(MIDDLE, "approve")
+    record.decide(STRONG, "deny")
+    elsewhere = Record(dict(PROFILE, counterparty_id="borealis_bank")).identity
+    rows = copy.deepcopy(record.rows)
+    for row in rows:
+        entries = (row.get("decision_output") or {}).get(bp.OUTPUT_KEY)
+        if entries:
+            entries[elsewhere] = copy.deepcopy(entries[record.identity])
+    # not re-sealed: re-sealing would move the hashes the entries cite, and
+    # the links this check reads are unchanged
+    private, public = tc.generate_signing_keypair()
+    statement = ef.build_statement(rows, rows[-1]["current_hash"], record.identity, PROFILE,
+                                   record.content_hash, private, public)
+    result = ef.verify_statement(statement, rows, PROFILE, record.content_hash, public,
+                                 lens_identity=elsewhere)
+    assert result["ok"] is False
+    assert "lens identity is not the pinned one" in result["problems"]
+    assert any(p.startswith("cannot be recomputed from the rows") for p in result["problems"])
+
+
 def test_a_statement_that_cannot_be_checked_is_a_verdict_not_a_traceback():
     """A doctored export with a number where a cited row's hash belongs."""
     import equal_footing as ef

@@ -197,7 +197,7 @@ def verify_statement(statement: Any, rows: Iterable[Mapping[str, Any]],
         recomputed = statement_payload(
             rows, claimed.get("decision_hash"), lens_identity,
             profile, lens_content_hash, signer_pub_b64)
-    except StatementError as exc:
+    except ValueError as exc:   # StatementError, or the replay refusing the pinned identity
         problems.append(f"cannot be recomputed from the rows: {exc}")
     else:
         for key in sorted(set(recomputed) | set(claimed)):
