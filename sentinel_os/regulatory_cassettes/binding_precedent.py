@@ -134,6 +134,13 @@ CAUSE_NOT_ONE_THE_RULE_GIVES = "not a cause the rule gives for this record"
 # Optional profile key: what a not-comparable decision's finding does.
 ON_NOT_COMPARABLE_KEY = "on_not_comparable"
 
+# Optional: the name of an amount field. A favourable outcome whose recorded
+# amount is below the amount asked for (the input field of the same name)
+# counts as adverse: a lender that approves less than was asked has cut the
+# request. A favourable outcome where either amount is not a number is not
+# comparable (outcome_unrecognised), never quietly favourable.
+SHORTFALL_KEY = "shortfall_field"
+
 # Optional profile key: who may acknowledge a departure, name -> Ed25519
 # public key (base64, as twin_custody.generate_signing_keypair returns it).
 REVIEWERS_KEY = "reviewers"
@@ -255,6 +262,11 @@ def profile_violations(profile: Any) -> List[str]:
             found.append(f"on_break '{ACTION_BLOCK}' requires declared {REVIEWERS_KEY}: a block "
                          f"that any submitter can lift with a name is not a block")
 
+    if SHORTFALL_KEY in profile and (not isinstance(profile[SHORTFALL_KEY], str)
+                                     or not profile[SHORTFALL_KEY].strip()
+                                     or profile[SHORTFALL_KEY] != profile[SHORTFALL_KEY].strip()):
+        found.append(f"{SHORTFALL_KEY} must be a non-empty, trimmed field name")
+
     if profile.get(ON_NOT_COMPARABLE_KEY, ACTION_FLAG) not in (ACTION_FLAG, ACTION_BLOCK):
         found.append(f"{ON_NOT_COMPARABLE_KEY} must be '{ACTION_FLAG}' or '{ACTION_BLOCK}'")
 
@@ -321,6 +333,21 @@ def outcome_of(outcome: Mapping[str, Any], profile: Mapping[str, Any]) -> Option
            for v in profile["adverse_values"]):
         return OUTCOME_ADVERSE
     return None
+
+
+def outcome_with_shortfall(outcome: Mapping[str, Any], inputs: Mapping[str, Any],
+                           profile: Mapping[str, Any]) -> Optional[str]:
+    """outcome_of, then the profile's shortfall_field: a favourable outcome
+    that granted less than was asked is adverse, and one whose amounts
+    cannot be compared is not recognised (None)."""
+    result = outcome_of(outcome, profile)
+    field = profile.get(SHORTFALL_KEY)
+    if result != OUTCOME_FAVOURABLE or field is None:
+        return result
+    granted, asked = outcome.get(field), inputs.get(field)
+    if not _is_number(granted) or not _is_number(asked):
+        return None
+    return OUTCOME_ADVERSE if granted < asked else OUTCOME_FAVOURABLE
 
 
 def _strength(bands: Mapping[str, int], profile: Mapping[str, Any]) -> Tuple[int, ...]:
@@ -921,7 +948,7 @@ class BindingPrecedentLens(RegulatoryCassette):
         index = self._index
         index.refresh(self._source)
         pool_size = len(index.entries)
-        outcome = outcome_of(material.outcome, profile)
+        outcome = outcome_with_shortfall(material.outcome, material.input_fields, profile)
         if outcome is None:
             return not_comparable(CAUSE_OUTCOME, pool_size), index
         bands, why_not = bands_for(material.input_fields, profile)
