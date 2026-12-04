@@ -24,6 +24,7 @@ from .floor_policy import (KNOWN_FLOORS, LEVEL_REPORT, LEVELS as FLOOR_LEVELS,
                            enforced_since as floor_enforced_since)
 from .lens_floor import UNSCREENED as LENS_FLOOR_UNSCREENED, lens_floor_findings
 from .evidence_floor import UNEVIDENCED as EVIDENCE_FLOOR_UNEVIDENCED, evidence_floor_findings
+from .strictness_floor import DOWNGRADED as STRICTNESS_FLOOR_DOWNGRADED, strictness_floor_findings
 from .authorized_by_attestation import (
     SIGNATURE_FIELD as _AUTHORIZED_BY_SIG_FIELD,
     STATUS_INVALID as _ATT_STATUS_INVALID,
@@ -3611,6 +3612,25 @@ class PostgreSQLLedger:
                         f"Entry {unevidenced_id}: {EVIDENCE_FLOOR_UNEVIDENCED} ({detail}; "
                         f"the evidence floor has been enforced since entry {enforced_from})")
 
+            # DOWNGRADED: a decision sealed under a weaker epistemic mode
+            # than its node's decisions had been, with no named release
+            # between them (governance/strictness_floor). Read from the
+            # hashed output. A report under its own key until a
+            # floor_policy row says the strictness floor is enforced.
+            downgraded = []
+            for downgraded_id, detail, enforced_from in strictness_floor_findings(
+                    {"id": r[0], "record_kind": r[1], "node": r[5],
+                     "authorized_by": r[17], "output": _decision_output(r),
+                     "data": _floor_policy_body(r)}
+                    for r in rows):
+                if enforced_from is None:
+                    downgraded.append(
+                        f"Entry {downgraded_id}: {STRICTNESS_FLOOR_DOWNGRADED} ({detail})")
+                else:
+                    violations.append(
+                        f"Entry {downgraded_id}: {STRICTNESS_FLOOR_DOWNGRADED} ({detail}; "
+                        f"the strictness floor has been enforced since entry {enforced_from})")
+
             ok = len(violations) == 0
             
             if mode == "strict" and violations:
@@ -3622,6 +3642,7 @@ class PostgreSQLLedger:
                 "violations": violations,
                 "unscreened": unscreened,
                 "unevidenced": unevidenced,
+                "downgraded": downgraded,
             }
         finally:
             self.pool.putconn(conn)

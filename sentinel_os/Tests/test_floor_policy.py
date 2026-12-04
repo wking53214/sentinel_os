@@ -117,7 +117,7 @@ def test_the_marker_does_not_change_which_rows_are_unscreened():
 
 def test_the_marker_is_hashed_through_the_one_shared_list():
     assert CONTRACT_CANONICAL_FIELDS[FLOOR_POLICY_RECORD_KIND] == ("floor", "level", "set_at")
-    assert fp.KNOWN_FLOORS == (fp.LENS_FLOOR, fp.EVIDENCE_FLOOR)
+    assert fp.KNOWN_FLOORS == (fp.LENS_FLOOR, fp.EVIDENCE_FLOOR, fp.STRICTNESS_FLOOR)
     assert set(fp.LEVELS) == {fp.LEVEL_ENFORCED, fp.LEVEL_REPORT}
 
 

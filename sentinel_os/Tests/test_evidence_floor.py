@@ -82,7 +82,7 @@ def test_each_floor_answers_only_to_its_own_marker():
     bare = dict(screened, id=3, output={"approved": True})
     lens_rows = [screened, marker(2, fp.LEVEL_ENFORCED, floor=fp.EVIDENCE_FLOOR), bare]
     assert [(i, since) for i, _, since in lens_floor_findings(lens_rows)] == [(3, None)]
-    assert fp.KNOWN_FLOORS == (fp.LENS_FLOOR, fp.EVIDENCE_FLOOR)
+    assert fp.EVIDENCE_FLOOR in fp.KNOWN_FLOORS
 
 
 # --- on the real ledger ------------------------------------------------------

@@ -40,7 +40,8 @@ LEVELS: Tuple[str, ...] = (LEVEL_ENFORCED, LEVEL_REPORT)
 # in the same change that adds its check.
 LENS_FLOOR = "lens"
 EVIDENCE_FLOOR = "evidence"
-KNOWN_FLOORS: Tuple[str, ...] = (LENS_FLOOR, EVIDENCE_FLOOR)
+STRICTNESS_FLOOR = "strictness"
+KNOWN_FLOORS: Tuple[str, ...] = (LENS_FLOOR, EVIDENCE_FLOOR, STRICTNESS_FLOOR)
 
 
 def policy_of_row(row: Mapping[str, Any]) -> Optional[Tuple[str, str]]:
