@@ -82,6 +82,7 @@ PROFILE = {
     "bar_moving_reasons": ["policy_bar_lowered"],
     "pool_limit": 5000,
     "cited_precedents": 5,
+    "counterparty_id": "acme_lending",
 }
 EXAMINER = "first-light:examiner"
 # The reviewer's key pair is generated for this run and never stored. Only
