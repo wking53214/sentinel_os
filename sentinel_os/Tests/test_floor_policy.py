@@ -282,3 +282,65 @@ def test_marker_row_is_recomputed_by_the_witness_and_an_edit_is_caught(marked_le
         edit(target)
         failing = tc.verify_rows(forged)
         assert failing is not None and failing[0] == target["id"]
+
+
+# --- the command -------------------------------------------------------------
+
+def _command():
+    import importlib.util
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        "scripts", "record_floor_policy.py")
+    spec = importlib.util.spec_from_file_location("record_floor_policy", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _markers():
+    return [(r["data"]["level"], r["authorized_by"]) for r in _chain()
+            if r["record_kind"] == FLOOR_POLICY_RECORD_KIND]
+
+
+def test_the_command_arms_shows_and_releases_the_floor(marked_ledger, monkeypatch, capsys):
+    monkeypatch.setenv("POSTGRES_PASSWORD", RAW_PG_CONFIG["password"])
+    run = _command().main
+
+    assert run(["--floor", "lens", "--show"]) == 0
+    assert "report (not enforced)" in capsys.readouterr().out
+    assert _markers() == []                       # --show wrote nothing
+
+    assert run(["--floor", "lens", "--level", "enforced", "--by", OFFICER]) == 0
+    assert f"now at enforced, recorded by {OFFICER}" in capsys.readouterr().out
+    assert _markers() == [(fp.LEVEL_ENFORCED, OFFICER)]
+
+    assert run(["--floor", "lens", "--level", "enforced", "--by", "someone:else"]) == 0
+    assert "already at enforced; nothing written" in capsys.readouterr().out
+    assert run(["--floor", "lens", "--show"]) == 0
+    assert "enforced since entry" in capsys.readouterr().out
+
+    assert run(["--floor", "lens", "--level", "report", "--by", "cco:d.okafor"]) == 0
+    assert _markers() == [(fp.LEVEL_ENFORCED, OFFICER), (fp.LEVEL_REPORT, "cco:d.okafor")]
+    assert marked_ledger.floor_enforced_since(fp.LENS_FLOOR) is None
+    assert marked_ledger.verify_chain()["ok"] is True
+
+
+@pytest.mark.parametrize("argv", [
+    ["--floor", "lens", "--level", "enforced"],                    # no name
+    ["--floor", "lens", "--level", "enforced", "--by", "  "],      # blank name
+    ["--floor", "lens"],                                           # neither level nor show
+    ["--floor", "lens", "--show", "--level", "report", "--by", OFFICER],
+    ["--floor", "evidence-of-nothing", "--show"],                  # unknown floor
+    ["--floor", "lens", "--level", "strict", "--by", OFFICER],     # unknown level
+])
+def test_the_command_refuses_before_it_touches_the_ledger(marked_ledger, monkeypatch, argv):
+    monkeypatch.setenv("POSTGRES_PASSWORD", RAW_PG_CONFIG["password"])
+    with pytest.raises(SystemExit) as refused:
+        _command().main(argv)
+    assert refused.value.code == 2
+    assert _markers() == []
+
+
+def test_the_command_has_no_default_credentials(monkeypatch):
+    monkeypatch.delenv("POSTGRES_PASSWORD", raising=False)
+    with pytest.raises(SystemExit):
+        _command().main(["--floor", "lens", "--show"])

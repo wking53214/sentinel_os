@@ -940,19 +940,7 @@ class PostgreSQLLedger:
         if not isinstance(set_by, str) or not set_by.strip():
             raise ValueError("record_floor_policy requires set_by: a floor "
                              "moved by no one is the act this row exists to rule out")
-        conn = self.pool.getconn()
-        try:
-            cursor = conn.cursor()
-            cursor.execute("""
-                SELECT id, record_kind, authorized_by, data FROM ledger_entries
-                WHERE record_kind = %s ORDER BY id ASC
-            """, (FLOOR_POLICY_RECORD_KIND,))
-            markers = [{"id": r[0], "record_kind": r[1], "authorized_by": r[2],
-                        "data": self._as_json(r[3])} for r in cursor.fetchall()]
-            conn.rollback()
-        finally:
-            self.pool.putconn(conn)
-        since = floor_enforced_since(markers, floor)
+        since = self.floor_enforced_since(floor)
         if (since is None) == (level == LEVEL_REPORT):
             return {"status": "unchanged", "floor": floor, "level": level,
                     "enforced_since": since}
@@ -965,6 +953,23 @@ class PostgreSQLLedger:
             finding=None, node="ledger",
             reason=f"{floor} floor is at level {level} from this row",
             cassette_hash=None, authorized_by=set_by)
+
+    def floor_enforced_since(self, floor: str) -> Optional[int]:
+        """The id of the floor_policy row from which `floor` is enforced on
+        this chain now, or None when it is only reported. Read-only."""
+        conn = self.pool.getconn()
+        try:
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT id, record_kind, authorized_by, data FROM ledger_entries
+                WHERE record_kind = %s ORDER BY id ASC
+            """, (FLOOR_POLICY_RECORD_KIND,))
+            markers = [{"id": r[0], "record_kind": r[1], "authorized_by": r[2],
+                        "data": self._as_json(r[3])} for r in cursor.fetchall()]
+            conn.rollback()
+        finally:
+            self.pool.putconn(conn)
+        return floor_enforced_since(markers, floor)
 
     def _authorized_by_sig(self, authorized_by: Optional[str],
                            previous_hash: str,
