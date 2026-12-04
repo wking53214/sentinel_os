@@ -107,6 +107,14 @@ OUTPUT_KEY = "live_lenses"
 DIRECTION_HIGHER = "higher"
 DIRECTION_LOWER = "lower"
 
+# Optional factor key: which band a value exactly on a cut joins. "upper"
+# (the default, and the only behaviour before this key) puts it in the band
+# above the cut; "lower" in the band below, so "DTI up to 0.43" can be
+# written as a cut at 0.43.
+ON_CUT_KEY = "on_cut"
+ON_CUT_UPPER = "upper"
+ON_CUT_LOWER = "lower"
+
 OUTCOME_FAVOURABLE = "favourable"
 OUTCOME_ADVERSE = "adverse"
 
@@ -199,6 +207,9 @@ def profile_violations(profile: Any) -> List[str]:
                     or any(a >= b for a, b in zip(cuts, cuts[1:]))):
                 found.append(f"factor '{name}' bands must be a non-empty, strictly "
                              f"increasing list of finite numbers")
+            if spec.get(ON_CUT_KEY, ON_CUT_UPPER) not in (ON_CUT_UPPER, ON_CUT_LOWER):
+                found.append(f"factor '{name}' {ON_CUT_KEY} must be '{ON_CUT_UPPER}' "
+                             f"or '{ON_CUT_LOWER}'")
 
     for key in ("favourable_values", "adverse_values", "break_reasons",
                 "exception_reasons", "bar_moving_reasons"):
@@ -294,7 +305,10 @@ def bands_for(fields: Mapping[str, Any], profile: Mapping[str, Any]
         value = fields.get(name)
         if not _is_number(value):
             return None, f"{CAUSE_MISSING_FACTOR}{name}"
-        bands[name] = bisect.bisect_right(profile["factors"][name]["bands"], value)
+        spec = profile["factors"][name]
+        place = (bisect.bisect_left if spec.get(ON_CUT_KEY) == ON_CUT_LOWER
+                 else bisect.bisect_right)
+        bands[name] = place(spec["bands"], value)
     return bands, None
 
 
