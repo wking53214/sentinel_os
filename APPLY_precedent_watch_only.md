@@ -130,3 +130,10 @@ by test: nothing changes without a recording lens, every consumer it could find 
 casebook holds full approvals, and the replay, the witness and the offline tool agree with the live entries. After
 step 59 its file gives 26 passed and 2 failed: its D1 test, because the defect is gone, and one that built a row with
 no sealed policy, which the floor now requires. Steps 59 and 60 have no other independent check.
+
+Steps 56 to 61, run on step 61 (`9853210`, after merging `main` with sentinel_os #168), with nothing else running: full
+suite 1755 passed, 22 skipped (the same baseline), 0 failed, including all of `test_twin_live.py`; ruff exit 0; bandit
+exit 0; doc freshness gate exit 0 (FRESH). An earlier run on step 60 had 15 `test_twin_live.py` failures, all "service
+never became healthy": the receiver runs as another OS user and could not reach the test interpreter because a
+scratch directory of this environment had lost its search permission. That run's other 1712 tests passed, and CI ran
+the file clean on step 57.
