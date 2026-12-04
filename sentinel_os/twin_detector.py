@@ -244,6 +244,17 @@ def run_detection(replica_entries: List[Dict[str, Any]],
                 diverge.append({"primary_id": p["id"], "sub": "envelope_unopenable",
                                 "detail": str(exc)})
                 continue
+            # The envelope opened in this slot, but the row inside names its
+            # own id and hashes: it must be the row the slot names, or a
+            # different row (self-consistent under its own hash) would be
+            # verified and checked in place of the primary's.
+            if (not isinstance(row, dict) or row.get("id") != rep["primary_id"]
+                    or row.get("current_hash") != rep["current_hash"]
+                    or row.get("previous_hash") != rep["previous_hash"]):
+                diverge.append({"primary_id": p["id"], "sub": "plaintext_not_the_slot_row",
+                                "detail": "the opened row's id or hashes are not the ones "
+                                          "its slot names"})
+                continue
             ok, detail = deep_verify_row(row)
             if not ok:
                 diverge.append({"primary_id": p["id"], "sub": "payload_hash_mismatch",

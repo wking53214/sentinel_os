@@ -239,3 +239,51 @@ def test_without_deep_verification_there_is_nothing_to_check():
     record = _record()
     report = _detect(record.rows, [record.spec], deep=False)
     assert report["witness_checks"] is None and report["verdict"] == "CLEAN"
+
+
+# --- step 43: the opened row is the row its slot names ------------------------
+
+def _detect_split(clear_rows, sealed_rows):
+    """A replica whose clear columns and feed come from clear_rows but whose
+    envelopes hold sealed_rows, as an operator holding the shipper could."""
+    import twin_custody as tc
+    from twin_detector import OptionADecryptor, run_detection
+    priv, pub = tc.generate_recipient_keypair()
+    replica = [{"primary_id": c["id"], "previous_hash": c["previous_hash"],
+                "current_hash": c["current_hash"], "call_sid": None,
+                "envelope": tc.seal(tc.canonical_json(r), pub,
+                                    {"replica_id": "r1", "primary_id": c["id"],
+                                     "current_hash": c["current_hash"]})}
+               for c, r in zip(clear_rows, sealed_rows)]
+    feed = [{"id": c["id"], "previous_hash": c["previous_hash"],
+             "current_hash": c["current_hash"], "call_sid": None, "t": None,
+             "cassette_snapshot": None} for c in clear_rows]
+    return run_detection(replica, feed, [], sla_seconds=0, replica_id="r1",
+                         decryptor=OptionADecryptor(priv))
+
+
+def test_an_opened_row_with_its_own_hashes_is_not_the_slot_row():
+    import twin_custody as tc
+    record = _record()
+    sealed = copy.deepcopy(record.rows)
+    sealed[0]["previous_hash"] = "0" * 64
+    sealed[0]["current_hash"] = tc.recompute_current_hash(sealed[0])
+    report = _detect_split(record.rows, sealed)
+    assert report["verdict"] == "FINDINGS"
+    assert [d["sub"] for d in report["diverge"]] == ["plaintext_not_the_slot_row"]
+
+
+def test_an_honest_chain_sealed_under_a_rewritten_chains_hashes_diverges():
+    record = _record()
+    rewritten = copy.deepcopy(record.rows)
+    record.entry(rewritten, -1)["status"] = bp.STATUS_CONSISTENT
+    report = _detect_split(_seal(rewritten), record.rows)
+    assert report["verdict"] == "FINDINGS" and report["counts"]["diverge"] >= 1
+
+
+def test_an_opened_row_that_names_no_id_diverges():
+    record = _record()
+    sealed = copy.deepcopy(record.rows)
+    sealed[1]["id"] = None
+    report = _detect_split(record.rows, sealed)
+    assert [d["primary_id"] for d in report["diverge"]] == [2]
