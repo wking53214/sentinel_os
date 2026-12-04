@@ -29,6 +29,9 @@ branch. Nothing here wires the lens into a worker.
 | 16 | A signed review is not accepted on a row whose own input names no person. | Retest |
 | 17 | The offline tool gives a verdict where a broken statement check used to raise. | Retest |
 | 18 | `COMPLIANCE.md` restamp for steps 12 to 17; this record extended. | Doc freshness gate |
+| 19 | Reviewer revocation: a named `reviewer_revocation` row from which one reviewer's key stops counting for one lens identity, honoured by the live lens (optional `revocation_source`) and by the replay. Earlier sign-offs stand; the casebook is kept. | Owner-approved build |
+| 20 | `scripts/record_reviewer_revocation.py`: the command a person runs to revoke, or to show who is revoked. | Owner-approved build |
+| 21 | `COMPLIANCE.md` restamp for steps 19 and 20; this record extended. | Doc freshness gate |
 
 ## Pre-existing tests edited (rule 6)
 
@@ -69,6 +72,10 @@ outside the lens entry, does not make it fail. Those are caught by the row
 check (`twin_custody.verify_rows`, `verify_chain`), which
 `tools/verify_precedent.py` runs alongside. The module's own docstring was
 already accurate.
+
+## Not independently checked
+
+Steps 3 to 10 were retested by a verifier that did not write them. Steps 12 and 13 (the two new floors), 14 to 17 (the fixes the retest led to) and 19 and 20 (revocation) have only their author's tests. The revocation row is hashed the way the floor marker is, with the same disclosed deviation from the letter of standing rule 3 (limit 12 below). Revocation has no un-revoke, and a revocation recorded between a decision's check and its write can make an honest row replay as a mismatch (limit 4).
 
 ## Known limits, not fixed here
 
@@ -120,4 +127,4 @@ Neither floor stops anything from being written, and neither changes `ok` until 
 
 ## Gates
 
-Run after step 17, before this record's own commit: full suite 1469 passed, 22 skipped, 0 failed (the 22 skips are the baseline: research mode off and no Census key); ruff exit 0; bandit exit 0. The doc freshness gate is run after this record is committed and reported in the session's phase status.
+Run after step 20, before this record's last commit: full suite 1493 passed, 22 skipped, 0 failed (the 22 skips are the baseline: research mode off and no Census key); ruff exit 0; bandit exit 0. The doc freshness gate is run after this record is committed and reported in the session's phase status.
