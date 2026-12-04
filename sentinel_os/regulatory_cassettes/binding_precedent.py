@@ -592,14 +592,16 @@ def _row_subject(row: Mapping[str, Any], recorded: Any) -> Any:
 
     A reviewer signs for one person's case. The entry repeats that person as
     "subject", but the entry is written by the party being checked, so the
-    row's own input_data.episode_id is what a signature is held to. Only a
-    row that carries no input at all (not a row the harness wrote) falls
-    back to what its entry says.
+    row's own input_data.episode_id is what a signature is held to. A row
+    that carries its input and names no episode there is about no one a
+    signature could be for (None). Only a row that carries no input column
+    at all (not a row the ledger returns or exports) falls back to what its
+    entry says.
     """
-    input_data = row.get("input_data")
-    if isinstance(input_data, dict) and input_data.get("episode_id") is not None:
-        return input_data["episode_id"]
-    return recorded
+    if "input_data" not in row:
+        return recorded
+    input_data = row["input_data"]
+    return input_data.get("episode_id") if isinstance(input_data, dict) else None
 
 
 def _not_comparable_given(recorded: Mapping[str, Any], pool_size: int, at_limit: bool,
@@ -713,9 +715,11 @@ def recheck_rows(rows: Iterable[Mapping[str, Any]], identity: str,
         review = {"reason": recorded.get("reason"), "reviewer": recorded.get("reviewer"),
                   "signature": recorded.get("review_signature")}
         subject = _row_subject(row, recorded.get("subject"))
-        if recorded.get("subject") is not None and recorded["subject"] != str(subject):
-            # by the entry's own word the review was for someone else: it
-            # acknowledges nothing here, whatever its signature verifies under
+        if subject is None or (recorded.get("subject") is not None
+                               and recorded["subject"] != str(subject)):
+            # the row names no one, or by the entry's own word the review
+            # was for someone else: it acknowledges nothing here, whatever
+            # its signature verifies under
             review["signature"] = None
         expected = evaluate(recorded["bands"], recorded["outcome"], review, pool, profile,
                             identity=identity, subject_id=subject)

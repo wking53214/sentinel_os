@@ -483,3 +483,19 @@ def test_a_row_another_lens_screened_is_not_this_lenses_business():
                      decision_output={"approved": True,
                                       bp.OUTPUT_KEY: {"regulatory:cfpb-ecoa-reg-b:1.0.0": None}}))
     assert bp.recheck_rows(_seal(rows), record.identity, record.profile)["ok"] is True
+
+
+def test_a_copied_review_is_not_accepted_on_a_row_whose_input_names_no_one():
+    """The row's own hashed input is what a signature is held to. When that
+    input names no episode, the entry's word for whose review it was is not
+    a substitute."""
+    record, _ = _reviewed()
+    for nameless in ({}, {"episode_id": None}, {"case": "second"}, [], "second", None):
+        forged = copy.deepcopy(record.rows)
+        forged[3]["input_data"] = nameless
+        copied = dict(record.entry(forged, 2), pool_size=record.entry(forged, 3)["pool_size"])
+        forged[3]["decision_output"][bp.OUTPUT_KEY][record.identity] = copied
+        forged = _seal(forged)
+        replay = bp.recheck_rows(forged, record.identity, record.profile)
+        assert replay["ok"] is False, nameless
+        assert replay["mismatches"][0]["recomputed"]["status"] == bp.STATUS_BREAK_UNEXPLAINED
