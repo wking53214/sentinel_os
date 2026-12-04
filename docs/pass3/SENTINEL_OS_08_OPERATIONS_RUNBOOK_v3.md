@@ -124,6 +124,8 @@ ICEBERG_REDIS_URL="redis://redis:6379/0"
 SENTINEL_TWIN_RECEIVER_URL="http://twin-replica:7001"
 SENTINEL_TWIN_REPLICA_ID="sentinel-primary-1"
 SENTINEL_TWIN_SHIP_TOKEN="<sealed-envelope-keymat>"
+# The older name SENTINEL_SHIP_TOKEN is still read when this one is unset.
+# Both set to different values: the worker and the sweep CLIs refuse to start.
 ```
 
 `FACT` **A naming inconsistency an operator will hit immediately.** The configuration section documents `ICEBERG_LEDGER_DSN`, while the documented startup error reads `RuntimeError: ICEBERG_LEDGER_RUNTIME_USER not set`. `UNKNOWN` Whether these are two separate variables, or one variable documented under two names. Both appear in the same source document.
