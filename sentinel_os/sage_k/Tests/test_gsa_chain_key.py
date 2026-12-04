@@ -69,3 +69,36 @@ def test_a_keyed_adapter_refuses_anchor_reentry_it_cannot_verify():
 def test_an_empty_key_is_refused():
     with pytest.raises(ValueError):
         GsaUniversalAdapter(_Echo(), chain_key=b"")
+
+
+def test_the_key_comes_from_gsa_chain_key_when_none_is_passed(monkeypatch):
+    monkeypatch.delenv("FORTRESS_ENV", raising=False)
+    monkeypatch.setenv("GSA_CHAIN_KEY", "env-test-key")
+    assert GsaUniversalAdapter(_Echo())._chain_key == b"env-test-key"
+
+
+def test_a_passed_key_wins_over_the_environment(monkeypatch):
+    monkeypatch.setenv("GSA_CHAIN_KEY", "env-test-key")
+    assert GsaUniversalAdapter(_Echo(), chain_key=b"passed")._chain_key == b"passed"
+
+
+def test_production_refuses_an_unkeyed_adapter(monkeypatch):
+    monkeypatch.setenv("FORTRESS_ENV", "production")
+    monkeypatch.delenv("GSA_CHAIN_KEY", raising=False)
+    with pytest.raises(RuntimeError, match="GSA_CHAIN_KEY"):
+        GsaUniversalAdapter(_Echo())
+    monkeypatch.setenv("GSA_CHAIN_KEY", "")
+    with pytest.raises(RuntimeError, match="GSA_CHAIN_KEY"):
+        GsaUniversalAdapter(_Echo())
+
+
+def test_production_accepts_a_provisioned_key(monkeypatch):
+    monkeypatch.setenv("FORTRESS_ENV", "production")
+    monkeypatch.setenv("GSA_CHAIN_KEY", "env-test-key")
+    assert GsaUniversalAdapter(_Echo())._chain_key == b"env-test-key"
+
+
+def test_outside_production_an_unset_key_keeps_the_unkeyed_chain(monkeypatch):
+    monkeypatch.delenv("FORTRESS_ENV", raising=False)
+    monkeypatch.delenv("GSA_CHAIN_KEY", raising=False)
+    assert GsaUniversalAdapter(_Echo())._chain_key is None
