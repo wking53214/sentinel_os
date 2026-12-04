@@ -429,3 +429,31 @@ def test_a_forged_binding_is_not_taken_as_precedent_for_the_rows_after_it():
         record.rows[2]["current_hash"], record.rows[3]["current_hash"]]
     assert replay["mismatches"][0]["fields"] == ["binding"]
     assert replay["mismatches"][1]["recomputed"]["status"] == bp.STATUS_CONSISTENT
+
+
+# --- found by the retest of the fixes above ----------------------------------
+
+def test_an_entry_on_a_row_that_is_not_a_decision_is_not_read():
+    """On any row but a decision, decision_output is outside what the hash
+    covers. A forged, sealed "consistent" must not be explained away by an
+    unhashed entry planted on an earlier row of another kind."""
+    record = Record()
+    record.decide(MIDDLE, "deny")
+    record.rows.append({"id": 3, "record_kind": "cassette_binding",
+                        "cassette_version": "mortgage-1", "cassette_hash": "c" * 64,
+                        "data": {}})
+    record.rows = _seal(record.rows)
+    record.decide(WEAK, "approve", forge=lambda entry: dict(
+        entry, status=bp.STATUS_CONSISTENT, binding=True, against=[], against_count=0,
+        pool_size=2))
+    assert record.verdict()["verdict"] == vp.INCONSISTENT
+
+    doctored = copy.deepcopy(record.rows)
+    doctored[2]["decision_output"] = {bp.OUTPUT_KEY: {record.identity: {
+        "bands": {"debt": 2, "score": 0}, "outcome": bp.OUTCOME_FAVOURABLE, "pool_size": 1,
+        "against": [doctored[1]["current_hash"]], "against_count": 1,
+        "status": bp.STATUS_EXCEPTION_ACKNOWLEDGED, "binding": True,
+        "reason": "policy_bar_lowered", "reviewer": "anyone"}}}
+    assert tc.verify_rows(doctored) is None           # that column is not hashed there
+    assert bp.entry_of_row(doctored[2], record.identity) is None
+    assert record.verdict(doctored)["verdict"] == vp.INCONSISTENT

@@ -91,6 +91,7 @@ from regulatory_cassette_interface import (
 from twin_custody import sign, verify_signature
 
 CHECK_NAME = "binding_precedent"
+DECISION_KIND = "governance_decision"
 OUTPUT_KEY = "live_lenses"
 
 DIRECTION_HIGHER = "higher"
@@ -437,7 +438,12 @@ def entry_of_row(row: Mapping[str, Any], identity: str) -> Optional[Mapping[str,
     over, so it wins whenever a row carries it. "output" is the same column
     under the name the ledger's own decision read path gives it; a row that
     carries both (an export with a key added to it) is read from the hashed
-    one."""
+    one. Only a governance_decision row is read: on any other kind of row
+    that column is not part of what the hash covers, so an entry found
+    there was sealed by no one. A row that names no kind is one from the
+    ledger's decision read path, which returns decisions only."""
+    if row.get("record_kind", DECISION_KIND) != DECISION_KIND:
+        return None
     output = row.get("decision_output", row.get("output"))
     if not isinstance(output, dict):
         return None
