@@ -74,7 +74,7 @@ class TestCassetteSnapshot:
         # 2.0.0: the snapshot also records WHICH capability surfaces
         # existed at decision time, not just the parameter values.
         assert sorted(snapshot["capabilities"]) == [
-            "rl", "routing_topology", "self_healing", "telephony_ingest"]
+            "routing_topology", "self_healing", "telephony_ingest"]
         assert "parameters" in snapshot
         assert isinstance(snapshot["parameters"], dict)
 

@@ -8,11 +8,9 @@ import copy
 
 from cassette_interface import Cassette, CassetteConfig, QualityResult
 from cassette_capabilities import (
-    CAPABILITY_RL,
     CAPABILITY_ROUTING_TOPOLOGY,
     CAPABILITY_SELF_HEALING,
     CAPABILITY_TELEPHONY_INGEST,
-    ReinforcementLearning,
     RoutingTopology,
     SelfHealing,
     TelephonyIngest,
@@ -21,11 +19,12 @@ from episode import Episode
 from typing import Any, Dict, List
 
 class IvrCassette(Cassette, TelephonyIngest, RoutingTopology,
-                  ReinforcementLearning, SelfHealing):
+                  SelfHealing):
     """Call center IVR cassette -- the REFERENCE IMPLEMENTATION of
     kernel + capabilities, not the template other domains contort into.
-    IVR is simply the domain that happens to enable everything:
-    telephony ingest, queue routing, RL, and self-healing."""
+    IVR is simply the domain that happens to enable the most:
+    telephony ingest, queue routing, and self-healing. (RL moved out of
+    the kernel to GSA-815, the IVR application, ledger DR-G4-020.)"""
 
     # The manifest: which opt-in capability contracts this domain
     # enables. Load-time validation checks the kernel contract plus the
@@ -33,7 +32,6 @@ class IvrCassette(Cassette, TelephonyIngest, RoutingTopology,
     CAPABILITIES = (
         CAPABILITY_TELEPHONY_INGEST,
         CAPABILITY_ROUTING_TOPOLOGY,
-        CAPABILITY_RL,
         CAPABILITY_SELF_HEALING,
     )
     
@@ -154,7 +152,14 @@ class IvrCassette(Cassette, TelephonyIngest, RoutingTopology,
             # hash moved, and under binding enforcement a moved hash
             # requires a new version string rather than a silent
             # re-bind.
-            version="2.0.3",
+            # 2.0.3 -> 2.0.6: the rl capability left the kernel (ledger
+            # DR-G4-020). The manifest no longer enables it and
+            # compute_reward is gone; nothing in either repo called it.
+            # Ledger snapshots for this cassette stop listing "rl".
+            # 2.0.4 and 2.0.5 are skipped on purpose: GSA-815's own IVR
+            # cassette uses those labels under the same name, and a label
+            # reused for different code makes a bound ledger refuse it.
+            version="2.0.6",
             description="Traditional call center IVR",
             domain="ivr"
         )
@@ -376,18 +381,6 @@ class IvrCassette(Cassette, TelephonyIngest, RoutingTopology,
             "staffing_agents": (1, 20),
             "menu_size": (3, 10),
         }
-    
-    def compute_reward(self, outcome: Dict) -> float:
-        """IVR reward signal"""
-        reward = 0.0
-        
-        if outcome.get("resolved"):
-            reward += 10.0
-        
-        reward -= outcome.get("wait_time", 0) / 10
-        reward -= outcome.get("friction_count", 0) * 2
-        
-        return reward
     
     def validate(self) -> bool:
         """Validate cassette is complete"""
