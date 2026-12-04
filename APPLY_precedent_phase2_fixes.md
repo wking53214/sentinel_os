@@ -22,6 +22,13 @@ branch. Nothing here wires the lens into a worker.
 | 9 | `verify_chain` reports, and goes on, when a stored cell holds a bare JSON scalar. | Ledger verifier |
 | 10 | Test only: the replay's pool holds what the rule gives, not a recorded `binding`. | Mutation run |
 | 11 | `COMPLIANCE.md` re-read and restamped; this record. | Doc freshness gate |
+| 12 | Evidence floor: `verify_chain` reports a decision written with no observed events on a node whose decisions had carried them (`unevidenced`); enforceable by a named `floor_policy` row for the `evidence` floor. Follow-up commit: a lint fix in the new test. | Owner-approved build |
+| 13 | Strictness floor: the decider names the epistemic mode, it is sealed in `output.reasoning_integrity.mode`, and `verify_chain` reports a later, weaker mode with no named release (`downgraded`); enforceable through the `strictness` floor. | Owner-approved build |
+| 14 | The replay reads a lens entry from decision rows only. | Retest of steps 3 to 10 |
+| 15 | A decision row that names the lens and seals no entry is reported. | Retest |
+| 16 | A signed review is not accepted on a row whose own input names no person. | Retest |
+| 17 | The offline tool gives a verdict where a broken statement check used to raise. | Retest |
+| 18 | `COMPLIANCE.md` restamp for steps 12 to 17; this record extended. | Doc freshness gate |
 
 ## Pre-existing tests edited (rule 6)
 
@@ -30,6 +37,9 @@ branch. Nothing here wires the lens into a worker.
 | 1 | `sentinel_os/test_twin_live.py`, helpers `ship()` and `sync()` | Choose the test-only wrapper when a fault is asked for; `TWIN_SHIPPER_ONEROW=1` becomes `--batch 1`. |
 | 7 | `Tests/test_equal_footing.py`, helper `_verify` and one direct call | Pass the new required `lens_identity`. |
 | 7 | `Tests/test_binding_precedent_first_light.py`, helper `_check` | Pass the new required `lens_identity`. |
+| 12 | `Tests/test_floor_policy.py`, `test_the_marker_is_hashed_through_the_one_shared_list` | `KNOWN_FLOORS` now lists the evidence floor. |
+| 12 | `Tests/test_floor_policy.py`, three uses of `"evidence"` as the example of an unknown floor name | Now `"no_such_floor"`. |
+| 13 | `Tests/test_floor_policy.py`, the same `KNOWN_FLOORS` assertion | Now lists the strictness floor too. |
 
 No other pre-existing test was edited. One pre-existing test failed during the
 run and was not edited: `test_step_4_operator_cannot_write_an_acknowledgment_the_reviewer_did_not_sign`
@@ -42,6 +52,12 @@ The database was in use by the independent check while steps 1 to 9 were
 written. Their in-memory tests were run at each step; their database tests
 were first run after step 10. That first run found the step 4 failure above
 and nothing else.
+
+## Corrections made during the run
+
+- Step 4 broke a pre-existing test and was corrected in a follow-up commit (above).
+- The step 12 commit message says "ruff clean". It was not: the result was read through a pipe that hid the exit code. Fixed in the step 12 follow-up commit; gates since are read by exit code.
+- Steps 3 to 10 were retested by a fourth verifier that did not write them. It found four further gaps (steps 14 to 17). Its 92 tests, 12 of which failed before those steps, all pass after them.
 
 ## Correction to the earlier record
 
@@ -98,8 +114,10 @@ already accurate.
     letter of standing rule 3 it is a deviation, disclosed in #157 and again
     here.
 
-## Gates on the final commit
+## What the two new floors change, and do not
 
-See the phase status in the session that produced this branch: full suite,
-ruff, bandit and the doc freshness gate are run after this record is
-committed, and their results are reported there, not asserted here.
+Neither floor stops anything from being written, and neither changes `ok` until a named person records a `floor_policy` row enforcing it (`scripts/record_floor_policy.py`). One thing does change for new rows: a decision made through the real decider carries one more hashed key, `output.reasoning_integrity.mode`. Rows written before name no mode and raise no floor. To weaken the epistemic mode on purpose while the strictness floor is enforced: record the release, restart, record `enforced` again.
+
+## Gates
+
+Run after step 17, before this record's own commit: full suite 1469 passed, 22 skipped, 0 failed (the 22 skips are the baseline: research mode off and no Census key); ruff exit 0; bandit exit 0. The doc freshness gate is run after this record is committed and reported in the session's phase status.
