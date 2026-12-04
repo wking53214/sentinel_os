@@ -14,8 +14,6 @@ cassette explicitly enables in its manifest (Cassette.CAPABILITIES):
       used to be forced on every domain.
   routing_topology -- this domain routes work through named queues.
       Owns queue definitions and intent labeling.
-  rl -- this domain trains against a reward signal. Owns
-      compute_reward.
   self_healing -- this domain lets the governor adjust its own
       parameters inside declared bounds. Owns get_healing_bounds and
       the expected_wait_bounds clamp band.
@@ -72,7 +70,6 @@ from typing import Any, Dict, List, Optional, Tuple
 # Manifest names -- stable strings, these ride in ledger snapshots.
 CAPABILITY_TELEPHONY_INGEST = "telephony_ingest"
 CAPABILITY_ROUTING_TOPOLOGY = "routing_topology"
-CAPABILITY_RL = "rl"
 CAPABILITY_SELF_HEALING = "self_healing"
 CAPABILITY_OUTCOME_OBLIGATION = "outcome_obligation"
 CAPABILITY_INTERPRETATION_TESTABLE = "interpretation_testable"
@@ -145,18 +142,6 @@ class RoutingTopology(ABC):
     @abstractmethod
     def _infer_intent_to_label(self, queue_name: str, caller_data: Dict) -> str:
         """Map a queue choice to an intent label."""
-
-
-class ReinforcementLearning(ABC):
-    """Contract for domains that train against a reward signal."""
-
-    NAME = CAPABILITY_RL
-    REQUIRED_PARAMETERS: Dict[str, str] = {}
-    REQUIRED_METHODS: Tuple[str, ...] = ("compute_reward",)
-
-    @abstractmethod
-    def compute_reward(self, outcome: Dict) -> float:
-        """RL reward signal for this domain."""
 
 
 class SelfHealing(ABC):
@@ -268,7 +253,7 @@ class InterpretationTestable(ABC):
 # cassette's manifest is a violation, not a shrug.
 CAPABILITIES: Dict[str, type] = {
     cap.NAME: cap
-    for cap in (TelephonyIngest, RoutingTopology, ReinforcementLearning,
+    for cap in (TelephonyIngest, RoutingTopology,
                 SelfHealing, OutcomeObligations, InterpretationTestable)
 }
 

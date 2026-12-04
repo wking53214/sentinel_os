@@ -3217,7 +3217,13 @@ class PostgreSQLLedger:
             
             rows = cursor.fetchall()
             
-            if not rows:
+            # An empty table is OK only when no head anchor on disk says
+            # the chain once held rows. An anchor present over an empty
+            # table goes through the TRUNCATED check below like any other
+            # chain. A configured location with no anchor file yet is a
+            # ledger never appended to, and stays OK.
+            _anchor_on_disk = self._head_anchor_path()
+            if not rows and not (_anchor_on_disk and _os_for_anchor.path.exists(_anchor_on_disk)):
                 return {"ok": True, "entries": 0, "violations": [], "unscreened": [],
                         "unevidenced": [], "downgraded": []}
             

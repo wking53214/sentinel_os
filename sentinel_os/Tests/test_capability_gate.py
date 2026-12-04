@@ -25,7 +25,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
 from cassette_capabilities import (
     CAPABILITY_OUTCOME_OBLIGATION,
-    CAPABILITY_RL,
     CAPABILITY_ROUTING_TOPOLOGY,
     CAPABILITY_SELF_HEALING,
     CAPABILITY_TELEPHONY_INGEST,
@@ -70,11 +69,11 @@ def test_partially_capable_cassette_refused_and_error_names_only_the_gap():
 # ---- the gate does not over-bite ---------------------------------------------
 
 def test_cassette_that_enables_what_is_asked_passes():
-    """Banking's own manifest: routing, rl, self-healing. Asking for
+    """Banking's own manifest: routing, self-healing. Asking for
     exactly that must NOT raise."""
     require_capabilities(
         BankingCassette(),
-        (CAPABILITY_ROUTING_TOPOLOGY, CAPABILITY_RL, CAPABILITY_SELF_HEALING),
+        (CAPABILITY_ROUTING_TOPOLOGY, CAPABILITY_SELF_HEALING),
         consumer=STAND_IN)
 
 

@@ -104,6 +104,8 @@ DELETE FROM ledger_entries;
 
 `verify_chain()` on an empty table returns `ok=True, entries=0` — technically correct, since there are no rows to violate anything. Nothing in the schema records that the table was ever populated. A wiped ledger and one that legitimately never received traffic look identical to this check.
 
+With a head anchor configured (`ICEBERG_LEDGER_ANCHOR_PATH`) and its file present, this no longer holds: an empty table under an anchor that sealed rows is reported as `Chain: TRUNCATED (...)` and `ok=False`, as `tools/verify_receipts.py` reports an empty export. Without an anchor, or with the anchor file deleted along with the rows, the paragraph above still describes what `verify_chain()` returns.
+
 ### A fourth thing worth naming here
 
 `timestamp` and `call_sid` aren't in the canonical object either (Section 1). A row's recorded time or Twilio call SID can be altered, with triggers disabled the same way, without invalidating that row's `current_hash`. This matters directly for Section 3's timing check below — it isn't something `verify_chain()` would catch.
