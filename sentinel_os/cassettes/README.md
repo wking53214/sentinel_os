@@ -74,6 +74,9 @@ commitment: changed parameters *or* changed governance code require a
 new version string, or the load is refused. That is why cassette
 versions bump when shared governance code changes even though the
 cassette's own behavior didn't (see the 2.0.1 note in each cassette).
+`Tests/test_cassette_version_labels.py` records each kernel cassette's
+label with its code hash and fails when the hash moves under an
+unchanged label; bump the label and record the new pair there.
 
 `CassetteLoader` auto-discovers `*_cassette.py` in this directory,
 fail-loud by default. **Regulatory lenses do not live here** — they are

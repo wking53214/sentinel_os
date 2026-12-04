@@ -201,6 +201,7 @@ def _regulatory_deck_from_env(ledger, lens_name="cfpb_reg_b", domain="mortgage")
     """
     import importlib
 
+    from obligation_sweep import ship_token_from_env
     from regulatory_cassette_interface import MODE_LIVE
     from regulatory_cassettes import LENSES
     from regulatory_deck import RegulatoryDeck
@@ -213,7 +214,9 @@ def _regulatory_deck_from_env(ledger, lens_name="cfpb_reg_b", domain="mortgage")
     twin_client = None
     replica_id = os.getenv("SENTINEL_TWIN_REPLICA_ID")
     receiver_url = os.getenv("SENTINEL_TWIN_RECEIVER_URL")
-    ship_token = os.getenv("SENTINEL_SHIP_TOKEN")
+    # SENTINEL_TWIN_SHIP_TOKEN, or the older SENTINEL_SHIP_TOKEN; both set to
+    # different values refuses to start (see obligation_sweep.ship_token_from_env).
+    ship_token = ship_token_from_env()
     if replica_id and receiver_url and ship_token:
         import httpx
         twin_client = httpx.Client(

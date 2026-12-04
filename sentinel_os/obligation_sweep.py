@@ -78,6 +78,28 @@ from regulatory_checks import (
 # Defaults to False (disabled); only enabled if SENTINEL_BISG_RESEARCH_MODE=true.
 BISG_RESEARCH_MODE_ENABLED = os.getenv("SENTINEL_BISG_RESEARCH_MODE", "false").lower() == "true"
 
+# The twin ship token's environment name. SENTINEL_TWIN_SHIP_TOKEN is the
+# documented one (the operations runbook, beside SENTINEL_TWIN_REPLICA_ID and
+# SENTINEL_TWIN_RECEIVER_URL). SENTINEL_SHIP_TOKEN is the name the code read
+# first; it is still read so a deployment that set it keeps working.
+SHIP_TOKEN_ENV = "SENTINEL_TWIN_SHIP_TOKEN"
+OLDER_SHIP_TOKEN_ENV = "SENTINEL_SHIP_TOKEN"
+
+
+def ship_token_from_env() -> Optional[str]:
+    """The twin ship token from the environment, or None when neither name
+    is set. An empty value counts as unset. Both names set to different
+    values raises RuntimeError: nothing can tell which one the operator
+    meant, and sending the wrong one would fail every twin call."""
+    token = os.environ.get(SHIP_TOKEN_ENV) or None
+    older = os.environ.get(OLDER_SHIP_TOKEN_ENV) or None
+    if token and older and token != older:
+        raise RuntimeError(
+            f"{SHIP_TOKEN_ENV} and {OLDER_SHIP_TOKEN_ENV} are both set, to different "
+            f"values. They name the same twin ship token; set {SHIP_TOKEN_ENV} only. "
+            f"Refusing to start.")
+    return token or older
+
 
 class BisgQuarantineError(RuntimeError):
     """Raised when a caller supplies the real Census geocoder while BISG
@@ -605,9 +627,10 @@ def main() -> None:
     ap.add_argument("--receiver-url", required=True,
                     help="Base URL of the twin's receiver API")
     ap.add_argument("--replica-id", required=True)
-    ap.add_argument("--ship-token", default=os.environ.get("SENTINEL_SHIP_TOKEN"),
+    ap.add_argument("--ship-token", default=None,
                     help="Bearer token for the twin's ship-token auth "
-                         "(falls back to the SENTINEL_SHIP_TOKEN env var). "
+                         "(falls back to the SENTINEL_TWIN_SHIP_TOKEN env var, "
+                         "then the older SENTINEL_SHIP_TOKEN). "
                          "Required -- every twin route this script calls is "
                          "auth-gated (see AC-13).")
     ap.add_argument("--sealed-channel-host", default="localhost")
@@ -628,7 +651,12 @@ def main() -> None:
                          "them on the twin")
     args = ap.parse_args()
     if not args.ship_token:
-        ap.error("--ship-token is required (or set SENTINEL_SHIP_TOKEN) -- "
+        try:
+            args.ship_token = ship_token_from_env()
+        except RuntimeError as exc:
+            ap.error(str(exc))
+    if not args.ship_token:
+        ap.error("--ship-token is required (or set SENTINEL_TWIN_SHIP_TOKEN) -- "
                  "every twin route this script calls is auth-gated (AC-13)")
 
     ledger_conn = _psycopg2.connect(args.ledger_dsn)

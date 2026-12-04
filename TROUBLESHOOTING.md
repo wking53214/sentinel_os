@@ -227,6 +227,10 @@ write, outside the database, and make sure the attestation key is set (the
 anchor is authenticated with it). In the compose profile this is the worker's
 `ledger_anchor` volume.
 
+With `FORTRESS_ENV=production` the variable is required: unset or empty, the
+ledger refuses to start with "Security Exception: a production profile
+(FORTRESS_ENV=production) requires ICEBERG_LEDGER_ANCHOR_PATH".
+
 ### The test suite and the key
 
 `sentinel_os/conftest.py` sets a test-only attestation key when none is
