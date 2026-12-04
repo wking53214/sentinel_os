@@ -163,3 +163,21 @@ def test_the_watch_only_lens_has_the_plain_lens_content_hash(test_ledger, roster
     assert isinstance(watch_only, pr.WatchOnlyPrecedentLens)
     assert compute_cassette_hash(validate_regulatory_cassette(watch_only)) == \
         sealed_lens([], spec)["content_hash"]
+
+
+@pytest.mark.parametrize("smuggled", [200000.0, "300000"])
+def test_an_amount_among_the_attributes_cannot_hide_a_cut(worker, smuggled):
+    """Retest 5, D2: attributes override requested in the decision's
+    input fields, so an attribute "amount" used to stand in for the amount
+    asked and turn a cut approval favourable (or not comparable)."""
+    harness, cassette, _ = worker
+    payload = {"episode_id": "W-8",
+               "requested": {"outcome": "approved", "amount": 300000.0},
+               "actual": {"outcome": "approved", "amount": 200000.0},
+               "outcome_reasons": [REASON],
+               "attributes": {"credit_score": 760, "dti_ratio": 0.30, "ltv_ratio": 0.70,
+                              "amount": smuggled}}
+    episode, issue_count = _payload_to_episode(cassette, payload)
+    harness.process(episode, issue_count)
+    [entry] = _entries(worker)
+    assert entry["outcome"] == bp.OUTCOME_ADVERSE

@@ -950,7 +950,10 @@ class BindingPrecedentLens(RegulatoryCassette):
         index = self._index
         index.refresh(self._source)
         pool_size = len(index.entries)
-        outcome = outcome_with_shortfall(material.outcome, material.input_fields, profile)
+        # The amount asked for is the request's own, never an attribute of
+        # the same name (material_from_episode lets attributes override it).
+        asked = material.requested if material.requested is not None else material.input_fields
+        outcome = outcome_with_shortfall(material.outcome, asked, profile)
         if outcome is None:
             return not_comparable(CAUSE_OUTCOME, pool_size), index
         bands, why_not = bands_for(material.input_fields, profile)
