@@ -234,3 +234,107 @@ def test_overall_status_is_the_worst_screen_status():
 def test_same_input_same_body():
     data = _population(36, 20)
     assert _run(data) == _run(data)
+
+
+# ---------------------------------------------------------------------------
+# Step 3: seal, verify, render
+# ---------------------------------------------------------------------------
+
+KEY = b"test-only-report-key-not-for-production"
+
+
+def _body():
+    return _run(_population(36, 20, reason=GENERIC))
+
+
+def test_signed_report_verifies_and_names_its_key():
+    report = flt.seal_report(_body(), KEY)
+    seal = report["seal"]
+    assert seal["signed"] is True
+    assert seal["algorithm"] == "HMAC-SHA256"
+    assert len(seal["body_sha256"]) == 64   # full digest, never truncated
+    assert len(seal["tag"]) == 64
+    assert flt.verify_report(report, [KEY])["status"] == flt.VERIFY_OK
+
+
+def test_any_change_to_the_body_is_caught():
+    report = flt.seal_report(_body(), KEY)
+    report["screens"]["approval_rate_by_group"]["status"] = flt.STATUS_PASS
+    assert flt.verify_report(report, [KEY])["status"] == flt.VERIFY_ALTERED
+
+
+def test_recomputed_digest_without_the_key_is_caught():
+    report = flt.seal_report(_body(), KEY)
+    report["overall_status"] = flt.STATUS_PASS
+    body = {k: v for k, v in report.items() if k != "seal"}
+    import hashlib
+    report["seal"]["body_sha256"] = hashlib.sha256(flt.canonical_body_bytes(body)).hexdigest()
+    assert flt.verify_report(report, [KEY])["status"] == flt.VERIFY_ALTERED
+
+
+def test_wrong_key_is_unknown_not_ok():
+    report = flt.seal_report(_body(), KEY)
+    assert flt.verify_report(report, [b"some-other-key"])["status"] == flt.VERIFY_UNKNOWN_KEY
+
+
+def test_unsigned_report_says_so_everywhere():
+    report = flt.seal_report(_body(), None)
+    assert report["seal"]["signed"] is False
+    assert report["seal"]["tag"] is None
+    assert "UNSIGNED" in report["seal"]["meaning"]
+    assert flt.verify_report(report, [KEY])["status"] == flt.VERIFY_UNSIGNED_INTACT
+    assert "**UNSIGNED.**" in flt.render_markdown(report)
+
+
+def test_report_without_a_seal_is_reported_as_such():
+    assert flt.verify_report(_body(), [KEY])["status"] == flt.VERIFY_NO_SEAL
+
+
+def test_sealing_twice_is_refused():
+    with pytest.raises(ValueError):
+        flt.seal_report(flt.seal_report(_body(), None), None)
+
+
+def test_no_default_key(monkeypatch):
+    monkeypatch.delenv(flt.ENV_REPORT_KEY, raising=False)
+    monkeypatch.delenv(flt.ENV_REPORT_KEY_FILE, raising=False)
+    assert flt.report_signing_key() is None
+
+
+def test_key_from_env_and_from_file(monkeypatch, tmp_path):
+    monkeypatch.setenv(flt.ENV_REPORT_KEY, "abc")
+    assert flt.report_signing_key() == b"abc"
+    monkeypatch.delenv(flt.ENV_REPORT_KEY)
+    key_file = tmp_path / "k"
+    key_file.write_text("  from-file  \n")
+    monkeypatch.setenv(flt.ENV_REPORT_KEY_FILE, str(key_file))
+    assert flt.report_signing_key() == b"from-file"
+
+
+@pytest.mark.parametrize("contents", [None, ""])
+def test_broken_key_file_fails_loud(monkeypatch, tmp_path, contents):
+    monkeypatch.delenv(flt.ENV_REPORT_KEY, raising=False)
+    path = tmp_path / "k"
+    if contents is not None:
+        path.write_text(contents)
+    monkeypatch.setenv(flt.ENV_REPORT_KEY_FILE, str(path))
+    with pytest.raises(RuntimeError):
+        flt.report_signing_key()
+
+
+def test_markdown_shows_flags_footing_and_disclaimer():
+    md = flt.render_markdown(flt.seal_report(_body(), KEY))
+    assert "**Sealed and signed**" in md
+    assert "`group b` approval rate 50.0%" in md
+    assert "Fair Housing Act" in md
+    assert "1002.9" in md
+    assert "generic: 24" in md
+    assert "not a legal determination" in md
+    assert "\u2014" not in md  # no em dash
+
+
+def test_markdown_for_a_file_with_nothing_to_compare():
+    data = _csv(["loan_number", "decision"], [[f"L{i}", "approved"] for i in range(3)])
+    md = flt.render_markdown(flt.seal_report(_run(data), None))
+    assert md.count("NOT EVALUATED") >= 3
+    assert "What would close it" in md

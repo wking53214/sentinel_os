@@ -21,7 +21,8 @@ checkers in regulatory_checks.py unchanged:
   * approval rate by ZIP and county   -> check_geographic_outcome_equity
   * denial reason specificity         -> check_reason_specificity
 
-and turns their findings into one report.
+and turns their findings into one report, sealed with a SHA-256 digest
+and, when a key is configured, an HMAC-SHA256 tag (seal_report).
 
 LEGAL FOOTING
 -------------
@@ -40,10 +41,15 @@ determination (SCREENING_DISCLAIMER rides in every report).
 from __future__ import annotations
 
 import csv
+import hashlib
+import hmac
 import io
+import json
+import os
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
+from governance.authorized_by_attestation import key_fingerprint
 from regulatory_cassette_interface import (
     SCREENING_DISCLAIMER,
     DecisionMaterial,
@@ -500,3 +506,236 @@ def run_fair_lending_test(export: LoadedExport, input_sha256: str,
         "not_evaluated": list(NOT_EVALUATED),
         "disclaimer": SCREENING_DISCLAIMER,
     }
+
+
+# ---------------------------------------------------------------------------
+# The seal: a full SHA-256 digest of the report body, plus an HMAC-SHA256
+# tag when a key is configured.
+# ---------------------------------------------------------------------------
+#
+# WHAT THE SEAL ESTABLISHES: the body has not changed since it was sealed,
+# and (when signed) it was sealed by a holder of the key named by key_id.
+# WHAT IT DOES NOT: the tag is symmetric, so anyone holding the key can
+# produce one; it is not a public-key signature, and it says nothing about
+# whether the lender's export was truthful. An unsigned seal only catches
+# accidental change: anyone can recompute a bare digest.
+
+ENV_REPORT_KEY = "SENTINEL_REPORT_SIGNING_KEY"
+ENV_REPORT_KEY_FILE = "SENTINEL_REPORT_SIGNING_KEY_FILE"
+_SEAL_DOMAIN = b"sentinel_os.fair_lending_report.v1"
+SEAL_ALGORITHM = "HMAC-SHA256"
+
+VERIFY_OK = "ok"
+VERIFY_UNSIGNED_INTACT = "unsigned_intact"
+VERIFY_ALTERED = "altered"
+VERIFY_UNKNOWN_KEY = "unknown_key"
+VERIFY_NO_SEAL = "no_seal"
+
+
+def report_signing_key() -> Optional[bytes]:
+    """The configured report key, or None. Same resolution and fail-loud
+    posture as governance.authorized_by_attestation.attestation_key: the
+    variable itself, else a file it names; a named file that is missing or
+    empty is a misconfiguration, never "no key". There is no default key."""
+    raw = os.environ.get(ENV_REPORT_KEY)
+    if raw:
+        return raw.encode("utf-8")
+    path = os.environ.get(ENV_REPORT_KEY_FILE)
+    if path:
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                contents = handle.read().strip()
+        except OSError as exc:
+            raise RuntimeError(f"{ENV_REPORT_KEY_FILE}={path!r} is set but the file "
+                               f"could not be read ({exc.__class__.__name__}: {exc})") from exc
+        if not contents:
+            raise RuntimeError(f"{ENV_REPORT_KEY_FILE}={path!r} is set but the file is "
+                               f"empty; a zero-length key is not a key")
+        return contents.encode("utf-8")
+    return None
+
+
+def canonical_body_bytes(body: Dict[str, Any]) -> bytes:
+    return json.dumps(body, sort_keys=True, separators=(",", ":"),
+                      ensure_ascii=False, allow_nan=False).encode("utf-8")
+
+
+def _tag(key: bytes, body_bytes: bytes) -> str:
+    return hmac.new(key, _SEAL_DOMAIN + b"\x00" + body_bytes, hashlib.sha256).hexdigest()
+
+
+def seal_report(body: Dict[str, Any], key: Optional[bytes]) -> Dict[str, Any]:
+    """Return the report: the body plus a "seal" entry."""
+    if "seal" in body:
+        raise ValueError("report body already carries a seal")
+    body_bytes = canonical_body_bytes(body)
+    seal: Dict[str, Any] = {
+        "body_sha256": hashlib.sha256(body_bytes).hexdigest(),
+        "signed": key is not None,
+        "algorithm": SEAL_ALGORITHM if key is not None else None,
+        "key_id": key_fingerprint(key) if key is not None else None,
+        "tag": _tag(key, body_bytes) if key is not None else None,
+        "meaning": (
+            "signed: the body is unchanged since sealing and was sealed by a "
+            "holder of the key named by key_id (a shared-key tag, not a "
+            "public-key signature)" if key is not None else
+            "UNSIGNED: the digest catches accidental change only; anyone can "
+            "recompute it. Configure SENTINEL_REPORT_SIGNING_KEY to sign."),
+    }
+    report = dict(body)
+    report["seal"] = seal
+    return report
+
+
+def verify_report(report: Dict[str, Any], keys: List[bytes]) -> Dict[str, Any]:
+    """Check a sealed report. keys is every key the verifier trusts; the
+    seal's key_id picks the one to try."""
+    seal = report.get("seal")
+    if not isinstance(seal, dict):
+        return {"status": VERIFY_NO_SEAL, "detail": "report carries no seal"}
+    body = {k: v for k, v in report.items() if k != "seal"}
+    body_bytes = canonical_body_bytes(body)
+    if not hmac.compare_digest(hashlib.sha256(body_bytes).hexdigest(),
+                               str(seal.get("body_sha256", ""))):
+        return {"status": VERIFY_ALTERED, "detail": "body digest does not match the seal"}
+    if not seal.get("signed"):
+        return {"status": VERIFY_UNSIGNED_INTACT,
+                "detail": "digest matches; the report was never signed"}
+    by_id = {key_fingerprint(k): k for k in keys}
+    key = by_id.get(seal.get("key_id"))
+    if key is None:
+        return {"status": VERIFY_UNKNOWN_KEY,
+                "detail": f"no trusted key has id {seal.get('key_id')!r}"}
+    if not hmac.compare_digest(_tag(key, body_bytes), str(seal.get("tag", ""))):
+        return {"status": VERIFY_ALTERED, "detail": "tag does not match"}
+    return {"status": VERIFY_OK, "detail": f"signed by key {seal['key_id']}, body unchanged"}
+
+
+# ---------------------------------------------------------------------------
+# Plain-language rendering
+# ---------------------------------------------------------------------------
+
+_STATUS_WORDS = {
+    STATUS_FLAG: "FLAG: needs human review",
+    STATUS_INDETERMINATE: "INDETERMINATE: not enough data to judge",
+    STATUS_PASS: "PASS: nothing flagged (not a certification)",
+    STATUS_NOT_EVALUATED: "NOT EVALUATED",
+}
+_EXAMPLE_LIMIT = 10
+
+
+def _pct(value: float) -> str:
+    return f"{value * 100:.1f}%"
+
+
+def _render_not_evaluated(screen: Dict[str, Any]) -> List[str]:
+    return [f"- Why: {screen['why_not_evaluated']}",
+            f"- What would close it: {screen['what_would_close_it']}", ""]
+
+
+def render_markdown(report: Dict[str, Any]) -> str:
+    """The report as a document a lender, a consultant or an examiner can
+    read. Everything here is drawn from the sealed JSON; the JSON is the
+    record."""
+    inp = report["input"]
+    seal = report.get("seal") or {}
+    out: List[str] = ["# Fair lending test report", ""]
+    out += [f"Generated {report['generated_at']} | report version {report['report_version']}", ""]
+    if seal.get("signed"):
+        out.append(f"**Sealed and signed** ({seal['algorithm']}, key {seal['key_id']}). "
+                   f"Body SHA-256 `{seal['body_sha256']}`.")
+    else:
+        out.append(f"**UNSIGNED.** Body SHA-256 `{seal.get('body_sha256')}`. "
+                   "The digest catches accidental change only.")
+    out += ["", "## Input", "",
+            f"- File: `{inp['source_name']}`",
+            f"- File SHA-256: `{inp['sha256']}`",
+            f"- Rows read: {inp['rows_read']}; used: {inp['rows_used']} "
+            f"({inp['approvals']} approvals, {inp['denials']} denials); "
+            f"skipped: {len(inp['rows_skipped'])}", ""]
+    if inp["rows_skipped"]:
+        out.append("Skipped rows (first ten):")
+        out += [f"- row {s['row']}: {s['reason']}" for s in inp["rows_skipped"][:_EXAMPLE_LIMIT]]
+        out.append("")
+
+    out += ["## Result", "", f"**Overall: {_STATUS_WORDS[report['overall_status']]}**", ""]
+    out += [f"- {name.replace('_', ' ')}: {_STATUS_WORDS[status]}"
+            for name, status in report["screen_status"].items()]
+    out.append("")
+
+    group = report["screens"]["approval_rate_by_group"]
+    out += ["## 1. Approval rate by applicant race/ethnicity", "",
+            f"Status: **{_STATUS_WORDS[group['status']]}**", ""]
+    if group["status"] == STATUS_NOT_EVALUATED:
+        out += _render_not_evaluated(group)
+    else:
+        out += [f"Provenance: {group['provenance']} ({group['provenance_basis']}). "
+                f"Decisions compared: {group['decisions_compared']}; without a "
+                f"self-report: {group['decisions_without_group']}.", "",
+                "| Group | Applications | Approvals | Approval rate |",
+                "| --- | --- | --- | --- |"]
+        out += [f"| {g['group']} | {g['applications']} | {g['approvals']} | {_pct(g['approval_rate'])} |"
+                for g in group["groups"]]
+        out.append("")
+        out += _render_cohort_findings(group["findings"])
+
+    geo = report["screens"]["approval_rate_by_geography"]
+    out += ["## 2. Approval rate by property location", "",
+            f"Status: **{_STATUS_WORDS[geo['status']]}**", ""]
+    if geo["status"] == STATUS_NOT_EVALUATED:
+        out += _render_not_evaluated(geo)
+    else:
+        out += [f"Provenance: {geo['provenance']} ({geo['provenance_basis']}).", "",
+                "| Level | Status | Areas seen | Areas with enough applications to compare |",
+                "| --- | --- | --- | --- |"]
+        out += [f"| {tier} | {_STATUS_WORDS[t['status']]} | {t['groups_seen']} | "
+                f"{t['groups_compared']} (at least {t['minimum_applications_to_compare']}) |"
+                for tier, t in geo["tiers"].items()]
+        out.append("")
+        out += _render_cohort_findings(geo["findings"])
+
+    reasons = report["screens"]["denial_reason_specificity"]
+    out += ["## 3. Denial reasons", "",
+            f"Status: **{_STATUS_WORDS[reasons['status']]}**", ""]
+    if reasons["status"] == STATUS_NOT_EVALUATED:
+        out += _render_not_evaluated(reasons)
+    else:
+        out += [f"Denials screened: {reasons['denials_screened']}; flagged: "
+                f"{reasons['denials_flagged']}.", ""]
+        if reasons["findings_by_classification"]:
+            out += [f"- {cls}: {n}" for cls, n in reasons["findings_by_classification"].items()]
+            out += ["", f"Examples (first {_EXAMPLE_LIMIT}):", ""]
+            for f in reasons["findings"][:_EXAMPLE_LIMIT]:
+                text = f["evidence"].get("reason") or "(no reason on file)"
+                out.append(f"- `{f['subject_id']}` {f['classification']}: \"{text}\"")
+            out.append("")
+
+    footing = report["legal_footing"]
+    out += ["## Legal footing", "", f"As of {footing['as_of']}.", "",
+            f"- Approval-rate screens: {footing['approval_rate_screens']}.",
+            f"- Denial-reason screen: {footing['denial_reason_screen']}.", "",
+            "Not relied on:", ""]
+    out += [f"- {line}" for line in footing["not_relied_on"]]
+    out += ["", footing["verify"], "", "## Not evaluated by this test", ""]
+    out += [f"- {line}" for line in report["not_evaluated"]]
+    out += ["", "## Disclaimer", "", report["disclaimer"], ""]
+    return "\n".join(out)
+
+
+def _render_cohort_findings(findings: List[Dict[str, Any]]) -> List[str]:
+    lines: List[str] = []
+    for f in findings:
+        ev = f["evidence"]
+        if f["classification"] == "four_fifths_adverse_impact":
+            where = f"{ev['tier']} " if "tier" in ev else ""
+            lines.append(
+                f"- **Flag:** {where}`{ev['group']}` approval rate "
+                f"{_pct(ev['group_favorable_rate'])} is {_pct(ev['ratio'])} of the "
+                f"highest group's {_pct(ev['highest_group_favorable_rate'])}, below the "
+                f"{_pct(ev['threshold'])} four-fifths line.")
+        else:
+            where = f" ({ev['tier']})" if "tier" in ev else ""
+            lines.append(f"- Indeterminate{where}: {ev['detail']}")
+    if findings:
+        lines.append("")
+    return lines
