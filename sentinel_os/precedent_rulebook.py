@@ -8,12 +8,14 @@ profile, regulation, authority) less the reviewers, plus:
                      each recorded decision and the casebook grows, but every
                      finding it raises is a flag (on_break and
                      on_not_comparable must be "flag"), so it never blocks
-    excluded_fields  fields that must never be a factor (refused if one is)
+    excluded_fields  fields that must never be a factor or the shortfall field
+                     (required; compared ignoring case and surrounding spaces)
     placeholder      optional text; when present the values are stand-ins
 
 The reviewer roster (reviewer name -> base64 Ed25519 public key) is a
 separate file the operator holds, so no key is written into the repository,
-and the loader refuses to start without at least MIN_REVIEWERS of them. The
+and the loader refuses to start without at least MIN_REVIEWERS distinct
+reviewer keys (one key under two names is refused). The
 roster becomes the profile's reviewers and so part of the lens's sealed
 content: a roster change under the same version is refused at insertion, and
 a new roster is a new version (removing a reviewer without one is a
@@ -35,6 +37,7 @@ import sys
 from typing import Any, Dict, Mapping
 
 from regulatory_cassettes import binding_precedent as bp
+from regulatory_cassette_interface import validate_regulatory_cassette
 from witness_checks import LENS_KEYS
 
 WATCH_ONLY = "watch_only"
@@ -58,10 +61,21 @@ def roster_violations(roster: Any) -> list:
         return ["the roster must be a mapping of reviewer name to public key"]
     found = [f"reviewer {name!r} needs a base64 Ed25519 public key"
              for name, key in roster.items() if not bp._is_public_key(key)]
-    if len(roster) < MIN_REVIEWERS:
-        found.append(f"the roster names {len(roster)} reviewer(s); at least "
+    holders: Dict[str, list] = {}
+    for name, key in roster.items():
+        if isinstance(key, str):
+            holders.setdefault(key, []).append(name)
+    found += [f"reviewers {sorted(names)} share one key; each reviewer needs their own"
+              for names in holders.values() if len(names) > 1]
+    if len(holders) < MIN_REVIEWERS:
+        found.append(f"the roster holds {len(holders)} distinct reviewer key(s); at least "
                      f"{MIN_REVIEWERS} are required")
     return found
+
+
+def _field(name: Any) -> Any:
+    """A field name as the excluded-field check compares it."""
+    return name.strip().lower() if isinstance(name, str) else name
 
 
 def spec_from(rulebook: Mapping[str, Any], roster: Mapping[str, Any]) -> Dict[str, Any]:
@@ -83,12 +97,17 @@ def spec_from(rulebook: Mapping[str, Any], roster: Mapping[str, Any]) -> Dict[st
     for key in ("on_break", bp.ON_NOT_COMPARABLE_KEY):
         if profile.get(key, bp.ACTION_FLAG) != bp.ACTION_FLAG:
             found.append(f"{key} must be '{bp.ACTION_FLAG}' while the mode is '{WATCH_ONLY}'")
-    excluded = rulebook.get("excluded_fields", [])
-    if not isinstance(excluded, list):
-        found.append("excluded_fields must be a list")
-    elif isinstance(profile.get("factors"), dict):
+    excluded = rulebook.get("excluded_fields")
+    if (not isinstance(excluded, list) or not excluded
+            or any(not isinstance(name, str) or not name.strip() for name in excluded)):
+        found.append("excluded_fields must be a non-empty list of field names")
+    else:
+        barred = {_field(name) for name in excluded}
+        used = list(profile["factors"]) if isinstance(profile.get("factors"), dict) else []
         found += [f"factor '{name}' is an excluded field"
-                  for name in profile["factors"] if name in excluded]
+                  for name in used if _field(name) in barred]
+        if _field(profile.get(bp.SHORTFALL_KEY)) in barred:
+            found.append(f"{bp.SHORTFALL_KEY} '{profile[bp.SHORTFALL_KEY]}' is an excluded field")
     found += roster_violations(roster)
     if found:
         raise RulebookError("; ".join(found))
@@ -96,8 +115,16 @@ def spec_from(rulebook: Mapping[str, Any], roster: Mapping[str, Any]) -> Dict[st
     violations = bp.profile_violations(full)
     if violations:
         raise RulebookError("; ".join(violations))
-    return {"name": rulebook["name"], "version": rulebook["version"], "profile": full,
+    spec = {"name": rulebook["name"], "version": rulebook["version"], "profile": full,
             "regulation": rulebook["regulation"], "authority": rulebook["authority"]}
+    try:     # the name, version and the rest as the deck will check them at insertion
+        validate_regulatory_cassette(bp.BindingPrecedentLens(
+            name=spec["name"], version=spec["version"], profile=full,
+            precedent_source=lambda limit: [], regulation=spec["regulation"],
+            authority=spec["authority"]))
+    except Exception as exc:
+        raise RulebookError(f"the deck would refuse this lens: {exc}") from exc
+    return spec
 
 
 def load_spec(rulebook_path: str, roster_path: str) -> Dict[str, Any]:
@@ -168,6 +195,8 @@ def keygen(name: str, roster_path: str, private_key_out: str) -> str:
             raise RulebookError(f"reviewer roster {roster_path!r} is not a JSON object")
     if name in roster:
         raise RulebookError(f"reviewer {name!r} is already in the roster")
+    if os.path.realpath(roster_path) == os.path.realpath(private_key_out):
+        raise RulebookError("the roster and the private key must be different files")
     private, public = generate_signing_keypair()
     try:
         fd = os.open(private_key_out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)

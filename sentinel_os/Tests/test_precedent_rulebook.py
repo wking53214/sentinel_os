@@ -168,3 +168,39 @@ def test_spec_command_prints_the_lens_for_the_witness(roster, capsys):
     assert json.loads(capsys.readouterr().out) == pr.load_spec(RULEBOOK, roster)
     assert pr.main(["spec", "--rulebook", RULEBOOK, "--roster", "/nonexistent"]) == 2
     assert "refused" in capsys.readouterr().err
+
+
+def test_one_key_under_two_names_is_refused(roster):
+    """Retest 5, D3."""
+    key = next(iter(json.load(open(roster)).values()))
+    with pytest.raises(pr.RulebookError, match="share one key"):
+        pr.spec_from(_rulebook(), {"a": key, "b": key})
+    with pytest.raises(pr.RulebookError, match="2 are required"):
+        pr.spec_from(_rulebook(), {"a": key, "b": key})
+
+
+@pytest.mark.parametrize("mutate, expected", [
+    (lambda r: r["profile"]["factors"].update(
+        ZIP_CODE={"direction": "higher", "bands": [1]}), "factor 'ZIP_CODE' is an excluded"),
+    (lambda r: r["profile"]["factors"].update(
+        {"zip_code ": {"direction": "higher", "bands": [1]}}), "is an excluded field"),
+    (lambda r: r["profile"].update(shortfall_field="annual_income"),
+     "shortfall_field 'annual_income' is an excluded"),
+    (lambda r: r.pop("excluded_fields"), "excluded_fields must be a non-empty list"),
+    (lambda r: r.update(excluded_fields=[]), "excluded_fields must be a non-empty list"),
+    (lambda r: r.update(version="0.1:x"), "the deck would refuse this lens"),
+])
+def test_excluded_fields_and_the_lens_identity_are_checked_strictly(roster, mutate, expected):
+    """Retest 5, D4 and D6."""
+    rulebook = copy.deepcopy(_rulebook())
+    mutate(rulebook)
+    with pytest.raises(pr.RulebookError, match=expected):
+        pr.spec_from(rulebook, json.load(open(roster)))
+
+
+def test_keygen_refuses_one_file_for_the_roster_and_the_key(tmp_path):
+    """Retest 5, D5: the roster used to overwrite the private key just written."""
+    path = str(tmp_path / "both.json")
+    with pytest.raises(pr.RulebookError, match="different files"):
+        pr.keygen("a", path, path)
+    assert not os.path.exists(path)
