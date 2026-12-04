@@ -525,7 +525,8 @@ def statement_case(light):
 def _check(case, light, rows=None):
     return ef.verify_statement(
         case["statement"], case["rows"] if rows is None else rows, PROFILE,
-        light["inserted"]["cassette_hash"], case["public"])
+        light["inserted"]["cassette_hash"], case["public"],
+        lens_identity=light["identity"])
 
 
 def test_step_7_statement_verifies_with_the_public_key_only(light, statement_case):

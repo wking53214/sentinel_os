@@ -353,3 +353,36 @@ def test_an_outcome_that_is_neither_is_reported_and_sets_no_precedent():
     assert [m["hash"] for m in replay["mismatches"]] == [
         forged[2]["current_hash"], forged[3]["current_hash"]]
     assert replay["mismatches"][1]["fields"] == ["pool_size"]
+
+
+# --- a statement is about one pinned lens ------------------------------------
+
+def test_a_statement_about_another_version_does_not_verify_under_this_one():
+    """Versions 1.0 and 2.0 of a lens are both inserted. A decision is
+    screened by 2.0 only and is a break under it. The signer makes that
+    person's statement from the 2.0 entries and stamps it with the 1.0
+    content hash. A verifier who pinned 1.0 must not be told it verifies."""
+    import equal_footing as ef
+    one, two = Record(version="1.0"), Record(version="2.0")
+    two.rows = _seal([one.rows[0], dict(two.rows[0], id=2)])
+    two.decide(MIDDLE, "approve")
+    assert two.decide(STRONG, "deny")["status"] == bp.STATUS_BREAK_UNEXPLAINED
+    rows, decision_hash = two.rows, two.rows[-1]["current_hash"]
+    private, public = tc.generate_signing_keypair()
+
+    statement = ef.build_statement(rows, decision_hash, two.identity, PROFILE,
+                                   one.content_hash, private, public)
+    assert statement["lens_identity"] == two.identity
+    assert statement["lens_content_hash"] == one.content_hash
+
+    pinned = ef.verify_statement(statement, rows, PROFILE, one.content_hash, public,
+                                 lens_identity=one.identity)
+    assert pinned["ok"] is False
+    assert "lens identity is not the pinned one" in pinned["problems"]
+
+    # the offline tool, holding the 1.0 lens file: 1.0 was sealed and its
+    # (empty) record replays, so the statement is the only thing wrong
+    result = one.verdict(rows, statement=statement, signer_pub=public)
+    assert result["sealed"]["ok"] is True and result["replay"]["ok"] is True
+    assert result["reasons"] == ["statement: lens identity is not the pinned one"]
+    assert result["verdict"] == vp.INCONSISTENT

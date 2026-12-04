@@ -151,7 +151,8 @@ def check(rows: List[Dict[str, Any]], spec: Dict[str, Any],
                 "a statement needs --signer-pub and a valid lens to be checked against"]}
         else:
             stated = ef.verify_statement(statement, rows, profile,
-                                         sealed["content_hash"], signer_pub)
+                                         sealed["content_hash"], signer_pub,
+                                         lens_identity=identity)
         if not stated["ok"]:
             reasons.append(f"statement: {stated['problems'][0]}")
 

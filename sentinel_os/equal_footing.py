@@ -139,12 +139,16 @@ def build_statement(rows: Iterable[Mapping[str, Any]], decision_hash: str,
 
 def verify_statement(statement: Any, rows: Iterable[Mapping[str, Any]],
                      profile: Mapping[str, Any], lens_content_hash: str,
-                     signer_pub_b64: str) -> Dict[str, Any]:
+                     signer_pub_b64: str, *, lens_identity: str) -> Dict[str, Any]:
     """Recheck a statement against rows the verifier holds.
 
-    signer_pub_b64 and lens_content_hash are the verifier's own pinned
-    values, never the ones the statement carries. Returns {"ok", "problems"};
-    every problem found is listed, not only the first.
+    signer_pub_b64, lens_content_hash and lens_identity are the verifier's
+    own pinned values, never the ones the statement carries. The identity is
+    pinned with the content hash because the hash alone does not say which
+    lens a statement is about: a statement made under another version's
+    entries, carrying this version's hash, is a statement about a different
+    rulebook. Returns {"ok", "problems"}; every problem found is listed, not
+    only the first.
     """
     if not isinstance(statement, dict) or not isinstance(statement.get(SIGNATURE_FIELD), str):
         return {"ok": False, "problems": ["not a signed statement"]}
@@ -161,9 +165,12 @@ def verify_statement(statement: Any, rows: Iterable[Mapping[str, Any]],
     if claimed.get("lens_content_hash") != lens_content_hash:
         problems.append("lens content hash is not the pinned one")
 
+    if claimed.get("lens_identity") != lens_identity:
+        problems.append("lens identity is not the pinned one")
+
     try:
         recomputed = statement_payload(
-            rows, claimed.get("decision_hash"), claimed.get("lens_identity"),
+            rows, claimed.get("decision_hash"), lens_identity,
             profile, lens_content_hash, signer_pub_b64)
     except StatementError as exc:
         problems.append(f"cannot be recomputed from the rows: {exc}")

@@ -102,7 +102,8 @@ def _build(record, keys, decision_hash="h4"):
 
 def _verify(statement, record, keys, rows=None, lens_hash=LENS_HASH, public=None):
     return ef.verify_statement(statement, record.rows if rows is None else rows,
-                               PROFILE, lens_hash, public or keys[1])
+                               PROFILE, lens_hash, public or keys[1],
+                               lens_identity=record.identity)
 
 
 def test_statement_says_where_the_person_stood_and_how_others_were_treated(record, keys):
@@ -272,7 +273,8 @@ def test_statement_carries_the_reviewers_signature_for_the_reader_to_check(keys)
         bp.review_payload(made.identity, footing["subject"], footing["bands"],
                           footing["outcome"], footing["reason"], footing["reviewer"]),
         footing["review_signature"], reviewer_public) is True
-    assert ef.verify_statement(statement, made.rows, profile, LENS_HASH, keys[1])["ok"] is True
+    assert ef.verify_statement(statement, made.rows, profile, LENS_HASH, keys[1],
+                               lens_identity=made.identity)["ok"] is True
 
 
 def test_pool_digest_is_a_full_sha256_and_moves_with_any_entry(record):
