@@ -60,6 +60,8 @@ Thesis: decouple governance from the systems being governed so both can evolve w
 | `cassette_loader.py` / `cassette_interface.py` / `cassette_schema.py` | Fail-closed load of domain packs |
 | `cassettes/` | `ivr_cassette`, `banking_cassette`, `mortgage_cassette`. The kernel's `GovernanceHarness` deliberately refuses a cassette that declares telephony, so IVR does not run through it |
 | `regulatory_cassettes/cfpb_reg_b.py`, `regulatory_deck.py` | Regulatory overlay (CFPB Reg B) and the deck lenses are inserted into |
+| `regulatory_cassettes/binding_precedent.py`, `equal_footing.py`, `tools/verify_precedent.py` | Binding Precedent: a lens that holds each decision to earlier decisions under a declared factor list, a signed per-person statement, and an offline replay that prints `CONSISTENT` or `INCONSISTENT`. Not wired into any worker |
+| `governance/lens_floor.py`, `governance/floor_policy.py` | Lens floor: a decision that lost its lens with no recorded removal is reported by `verify_chain`, and is a violation after a recorded `floor_policy` row |
 | `contract_cassettes/`, `contract_attestation.py` | Contract compliance attestation: each counterparty can check that their own data-use contract is honored |
 | `obligation_sweep.py`, `human_review_ledger.py` | Cohort assembly for the fairness screens (a deployer must schedule it); recording of a human's concur, override or escalate |
 | `governance/authorized_by_attestation.py`, `tools/verify_receipts.py` | HMAC attestation on each ledger row, and an offline verifier that prints one of `VERIFIED`, `TAMPERED`, `TRANSPLANTED`, `SEED_FORGED`, `TRUNCATED`, `UNATTESTED` |

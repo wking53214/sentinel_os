@@ -13,12 +13,16 @@ from canonical_fields import (CONTRACT_CANONICAL_FIELDS,
                               event_v1_to_body,
                               observed_event_canonical,
                               ATTESTATION_POLICY_RECORD_KIND,
+                              FLOOR_POLICY_RECORD_KIND,
                               attestation_policy_canonical)
 from cns.gate import GateOutcome, GatePosition, subject_digest as cns_subject_digest
 import os as _os_for_anchor  # noqa: E402  (aliased below; see _head_anchor_path)
 from twin_custody import (CustodyError, HEAD_ANCHOR_ENV, check_head_anchor,
                           read_head_anchor, write_head_anchor)
 from .human_selection_v1 import HUMAN_SELECTIONS
+from .floor_policy import (KNOWN_FLOORS, LEVEL_REPORT, LEVELS as FLOOR_LEVELS,
+                           enforced_since as floor_enforced_since)
+from .lens_floor import UNSCREENED as LENS_FLOOR_UNSCREENED, lens_floor_findings
 from .authorized_by_attestation import (
     SIGNATURE_FIELD as _AUTHORIZED_BY_SIG_FIELD,
     STATUS_INVALID as _ATT_STATUS_INVALID,
@@ -913,6 +917,55 @@ class PostgreSQLLedger:
         finally:
             self.pool.putconn(conn)
 
+    def record_floor_policy(self, floor: str, level: str,
+                            set_by: str,
+                            set_at: Optional[str] = None) -> Dict[str, Any]:
+        """Record that a verifier floor is enforced, or only reported, from
+        this row forward (governance/floor_policy.py).
+
+        level "enforced": a breach of `floor` on a later row is a violation
+        in verify_chain. level "report": it is reported again and fails
+        nothing. Rows before the marker are untouched either way. `set_by`
+        names who decided and is the row's authorized_by, signed like any
+        other accountable claim.
+
+        A person's act, never a boot-time default: nothing in this ledger
+        calls it. Writes nothing when the chain already says `level` for
+        this floor (a floor nobody has enforced is at "report").
+        """
+        if floor not in KNOWN_FLOORS:
+            raise ValueError(f"Unknown floor {floor!r}; known: {list(KNOWN_FLOORS)}")
+        if level not in FLOOR_LEVELS:
+            raise ValueError(f"level must be one of {list(FLOOR_LEVELS)}, got {level!r}")
+        if not isinstance(set_by, str) or not set_by.strip():
+            raise ValueError("record_floor_policy requires set_by: a floor "
+                             "moved by no one is the act this row exists to rule out")
+        conn = self.pool.getconn()
+        try:
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT id, record_kind, authorized_by, data FROM ledger_entries
+                WHERE record_kind = %s ORDER BY id ASC
+            """, (FLOOR_POLICY_RECORD_KIND,))
+            markers = [{"id": r[0], "record_kind": r[1], "authorized_by": r[2],
+                        "data": self._as_json(r[3])} for r in cursor.fetchall()]
+            conn.rollback()
+        finally:
+            self.pool.putconn(conn)
+        since = floor_enforced_since(markers, floor)
+        if (since is None) == (level == LEVEL_REPORT):
+            return {"status": "unchanged", "floor": floor, "level": level,
+                    "enforced_since": since}
+        if set_at is None:
+            from datetime import datetime, timezone  # lazy: keeps the cold path clean
+            set_at = datetime.now(timezone.utc).isoformat()
+        return self._append_contract_row(
+            record_kind=FLOOR_POLICY_RECORD_KIND, cassette_version=None,
+            canonical_extra={"floor": floor, "level": level, "set_at": set_at},
+            finding=None, node="ledger",
+            reason=f"{floor} floor is at level {level} from this row",
+            cassette_hash=None, authorized_by=set_by)
+
     def _authorized_by_sig(self, authorized_by: Optional[str],
                            previous_hash: str,
                            record_kind: str,
@@ -1379,8 +1432,14 @@ class PostgreSQLLedger:
             if existing is not None:
                 ex_hash, ex_code_hash, ex_current = existing
                 # Content-mismatch tripwire: same label, different content.
+                # Code-hash floor: once a version is bound WITH a code hash,
+                # a later load that presents none is a conflict too. It used
+                # to be skipped, which let the code check be switched off
+                # by simply not sending the hash. A version first bound
+                # without a code hash still accepts any (nothing was
+                # committed to compare against).
                 if ex_hash != cassette_hash or (
-                    ex_code_hash is not None and cassette_code_hash is not None
+                    ex_code_hash is not None
                     and ex_code_hash != cassette_code_hash
                 ):
                     conn.rollback()
@@ -3086,7 +3145,7 @@ class PostgreSQLLedger:
             rows = cursor.fetchall()
             
             if not rows:
-                return {"ok": True, "entries": 0, "violations": []}
+                return {"ok": True, "entries": 0, "violations": [], "unscreened": []}
             
             violations = []
             prev_hash = "genesis"
@@ -3479,6 +3538,45 @@ class PostgreSQLLedger:
                     where = f"Entry {failing[0]}" if failing[0] is not None else "Chain"
                     violations.append(f"{where}: TRUNCATED ({failing[2]})")
 
+            # UNSCREENED: a decision not screened by a live regulatory lens
+            # that earlier decisions for the same node were screened by,
+            # with no recorded removal between them (governance/lens_floor).
+            # Read from the hashed output each decision row already carries.
+            # Reported under its own key and NOT counted as a violation,
+            # so "ok" and strict mode are what they were, unless a
+            # floor_policy row has said the lens floor is enforced: from
+            # that row forward it is a violation, the way UNATTESTED is
+            # after an attestation_policy row.
+            unscreened = []
+            def _decision_output(r):
+                if r[1] != "governance_decision":
+                    return None
+                try:
+                    return self._as_json(r[13])
+                except ValueError:
+                    return None  # unreadable output: already reported above
+
+            def _floor_policy_body(r):
+                if r[1] != FLOOR_POLICY_RECORD_KIND:
+                    return None
+                try:
+                    return self._as_json(r[9])
+                except ValueError:
+                    return None  # unreadable marker: sets nothing
+
+            for unscreened_id, detail, enforced_from in lens_floor_findings(
+                    {"id": r[0], "record_kind": r[1], "node": r[5],
+                     "cassette_version": r[10], "authorized_by": r[17],
+                     "output": _decision_output(r), "data": _floor_policy_body(r)}
+                    for r in rows):
+                if enforced_from is None:
+                    unscreened.append(
+                        f"Entry {unscreened_id}: {LENS_FLOOR_UNSCREENED} ({detail})")
+                else:
+                    violations.append(
+                        f"Entry {unscreened_id}: {LENS_FLOOR_UNSCREENED} ({detail}; "
+                        f"the lens floor has been enforced since entry {enforced_from})")
+
             ok = len(violations) == 0
             
             if mode == "strict" and violations:
@@ -3487,7 +3585,8 @@ class PostgreSQLLedger:
             return {
                 "ok": ok,
                 "entries": len(rows),
-                "violations": violations
+                "violations": violations,
+                "unscreened": unscreened,
             }
         finally:
             self.pool.putconn(conn)

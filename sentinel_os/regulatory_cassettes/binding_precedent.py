@@ -1,0 +1,744 @@
+"""Binding Precedent: a lens that holds each decision to the record.
+
+What it checks. A profile declares, before any decision is checked, which
+factors count, which direction is stronger, and how each is banded. Every
+decision the lens sees is then compared with every earlier decision recorded
+under the same lens identity:
+
+  - an ADVERSE outcome for a case at least as strong on every factor as a
+    binding favourable precedent is a BREAK;
+  - a FAVOURABLE outcome for a case no stronger on every factor than a
+    binding adverse precedent, and not at or above any binding favourable
+    precedent, is an EXCEPTION.
+
+A break or an exception is acknowledged when the episode carries a reason
+from the profile's fixed list and a named reviewer; otherwise it is recorded
+as unexplained. Nothing here decides whether a departure was justified. It
+makes the departure visible, and impossible to record without a finding.
+
+Who may acknowledge. A profile may declare `reviewers`: reviewer name ->
+Ed25519 public key. Then a reason and a name are not enough: the review must
+carry that reviewer's signature over this lens identity, this case, its
+bands, its outcome and the reason (review_payload). The roster is part of
+the sealed profile, the signature is recorded in the entry, and the replay
+checks it again from the row alone, so neither the party submitting the case
+nor the operator writing the row can acknowledge a departure on a reviewer's
+behalf. A profile that blocks on a break must declare reviewers: a block any
+submitter can lift is not a block. Without a roster (flag mode only) the
+reviewer is a name and nothing more, and the entry says so by carrying no
+signature.
+
+A decision that cannot be compared (a declared factor is missing, or the
+outcome is neither a declared favourable nor a declared adverse value) is
+also a finding. Leaving a field out would otherwise be the cheapest way past
+the check. It never becomes precedent, and comparability() reports how large
+a share of the screened decisions it is.
+
+What makes precedent. Only consistent decisions bind. An acknowledged
+exception binds only when its reason is one of the profile's bar-moving
+reasons (a deliberate, recorded lowering of the bar). Breaks never bind. One
+unexplained or noisy decision therefore cannot move the bar for everyone who
+follows; tightening the bar is a new lens version, which starts a new pool.
+
+Where the record lives. The lens writes nothing (RegulatoryCassette.review
+is read-only by contract). Its per-decision entry is returned by annotate()
+and sealed by the harness into the decision row's hashed `output` mapping
+under "live_lenses" (see GovernanceHarness._write_decision). The lens keeps
+an in-memory index of those rows (PrecedentIndex): every comparable entry,
+plus the two frontiers that decide almost every case, the weakest binding
+favourable cases and the strongest binding adverse ones. The index is built
+from the whole record on first use and then only reads rows it has not seen.
+It is a view and never the authority: recheck_rows() replays the plain rule
+over exported rows, without the index, so anyone holding the rows can
+recompute every status and the two must agree.
+
+No precedent is dropped in silence. When the record holds pool_limit
+comparable decisions the lens stops comparing and says so: every further
+decision is recorded as not comparable (pool_limit_reached) with a finding,
+until a new lens version is inserted.
+
+Limits, stated once. The banded factors are taken from the episode as
+submitted: the lens proves the bar was applied evenly to the record, not that
+the record is true. The check and the row write are not one transaction, so
+two concurrent decisions can each pass a check the other would have changed;
+recheck_rows() is the authority and reports that after the fact. The pool
+holds only decisions that were recorded, which today means governed ones.
+The index lives in one process: each worker builds its own from the rows.
+
+This lens is not registered in regulatory_cassettes.LENSES and no worker
+inserts it. It is a first-light capability, exercised by its tests.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import bisect
+import json
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
+
+from regulatory_cassette_interface import (
+    ACTION_BLOCK,
+    ACTION_FLAG,
+    MODE_LIVE,
+    MODE_OBSERVER,
+    DecisionMaterial,
+    RegulatoryCassette,
+    RegulatoryCassetteConfig,
+    RegulatoryFinding,
+)
+from twin_custody import sign, verify_signature
+
+CHECK_NAME = "binding_precedent"
+OUTPUT_KEY = "live_lenses"
+
+DIRECTION_HIGHER = "higher"
+DIRECTION_LOWER = "lower"
+
+OUTCOME_FAVOURABLE = "favourable"
+OUTCOME_ADVERSE = "adverse"
+
+STATUS_CONSISTENT = "consistent"
+STATUS_BREAK_UNEXPLAINED = "break_unexplained"
+STATUS_BREAK_ACKNOWLEDGED = "break_acknowledged"
+STATUS_EXCEPTION_UNEXPLAINED = "exception_unexplained"
+STATUS_EXCEPTION_ACKNOWLEDGED = "exception_acknowledged"
+STATUS_NOT_COMPARABLE = "not_comparable"
+
+# Optional profile key: what a not-comparable decision's finding does.
+ON_NOT_COMPARABLE_KEY = "on_not_comparable"
+
+# Optional profile key: who may acknowledge a departure, name -> Ed25519
+# public key (base64, as twin_custody.generate_signing_keypair returns it).
+REVIEWERS_KEY = "reviewers"
+REVIEW_STATEMENT = "binding-precedent-review/1"
+
+REJECTED_REASON = "reason_not_listed"
+REJECTED_REVIEWER = "reviewer_not_declared"
+REJECTED_UNSIGNED = "signature_missing"
+REJECTED_SIGNATURE = "signature_invalid"
+
+BASELINE_PREFIX = "baseline:"
+BASELINE_UNMET = "baseline:unmet"
+
+_REQUIRED_PROFILE_KEYS = (
+    "factors", "outcome_field", "favourable_values", "adverse_values",
+    "on_break", "review_field", "break_reasons", "exception_reasons",
+    "bar_moving_reasons", "pool_limit", "cited_precedents",
+)
+
+
+# ---------------------------------------------------------------------------
+# Profile validation
+# ---------------------------------------------------------------------------
+
+def _is_public_key(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        return len(base64.b64decode(value, validate=True)) == 32
+    except (binascii.Error, ValueError):
+        return False
+
+
+def profile_violations(profile: Any) -> List[str]:
+    """Every reason this profile cannot be used. Empty means usable."""
+    if not isinstance(profile, dict):
+        return [f"profile must be a dict, got {type(profile).__name__}"]
+    found: List[str] = [f"profile is missing '{key}'"
+                        for key in _REQUIRED_PROFILE_KEYS if key not in profile]
+    if found:
+        return found
+
+    factors = profile["factors"]
+    if not isinstance(factors, dict) or not factors:
+        found.append("factors must be a non-empty mapping of factor name to its declaration")
+    else:
+        for name, spec in factors.items():
+            if not isinstance(spec, dict):
+                found.append(f"factor '{name}' must be a mapping")
+                continue
+            if spec.get("direction") not in (DIRECTION_HIGHER, DIRECTION_LOWER):
+                found.append(f"factor '{name}' direction must be "
+                             f"'{DIRECTION_HIGHER}' or '{DIRECTION_LOWER}'")
+            cuts = spec.get("bands")
+            if (not isinstance(cuts, list) or not cuts
+                    or any(isinstance(c, bool) or not isinstance(c, (int, float)) for c in cuts)
+                    or any(a >= b for a, b in zip(cuts, cuts[1:]))):
+                found.append(f"factor '{name}' bands must be a non-empty, strictly "
+                             f"increasing list of numbers")
+
+    for key in ("favourable_values", "adverse_values", "break_reasons",
+                "exception_reasons", "bar_moving_reasons"):
+        if not isinstance(profile[key], list):
+            found.append(f"{key} must be a list")
+    if found:
+        return found
+
+    if not profile["favourable_values"] or not profile["adverse_values"]:
+        found.append("favourable_values and adverse_values must each name at least one value")
+    if any(v in profile["adverse_values"] for v in profile["favourable_values"]):
+        found.append("a value cannot be both favourable and adverse")
+    if not profile["break_reasons"] or not profile["exception_reasons"]:
+        found.append("break_reasons and exception_reasons must each name at least one reason")
+    if any(r not in profile["exception_reasons"] for r in profile["bar_moving_reasons"]):
+        found.append("every bar_moving_reason must also be an exception_reason")
+    if profile["on_break"] not in (ACTION_FLAG, ACTION_BLOCK):
+        found.append(f"on_break must be '{ACTION_FLAG}' or '{ACTION_BLOCK}'")
+    for key in ("outcome_field", "review_field"):
+        if not isinstance(profile[key], str) or not profile[key].strip():
+            found.append(f"{key} must be a non-empty string")
+    for key in ("pool_limit", "cited_precedents"):
+        value = profile[key]
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            found.append(f"{key} must be a positive integer")
+
+    reviewers = profile.get(REVIEWERS_KEY, {})
+    if not isinstance(reviewers, dict):
+        found.append(f"{REVIEWERS_KEY} must be a mapping of reviewer name to public key")
+    else:
+        for name, key in reviewers.items():
+            if not isinstance(name, str) or not name.strip() or name != name.strip():
+                found.append(f"{REVIEWERS_KEY} name {name!r} must be a non-empty, trimmed string")
+            if not _is_public_key(key):
+                found.append(f"{REVIEWERS_KEY}['{name}'] must be a base64 Ed25519 public key")
+        if profile["on_break"] == ACTION_BLOCK and not reviewers:
+            found.append(f"on_break '{ACTION_BLOCK}' requires declared {REVIEWERS_KEY}: a block "
+                         f"that any submitter can lift with a name is not a block")
+
+    if profile.get(ON_NOT_COMPARABLE_KEY, ACTION_FLAG) not in (ACTION_FLAG, ACTION_BLOCK):
+        found.append(f"{ON_NOT_COMPARABLE_KEY} must be '{ACTION_FLAG}' or '{ACTION_BLOCK}'")
+
+    baseline = profile.get("baseline_bar", [])
+    if not isinstance(baseline, list):
+        found.append("baseline_bar must be a list of band mappings")
+    elif isinstance(factors, dict):
+        for i, point in enumerate(baseline):
+            if not isinstance(point, dict) or sorted(point) != sorted(factors):
+                found.append(f"baseline_bar[{i}] must give a band for exactly the declared factors")
+            elif any(isinstance(b, bool) or not isinstance(b, int) for b in point.values()):
+                found.append(f"baseline_bar[{i}] bands must be integers")
+    return found
+
+
+# ---------------------------------------------------------------------------
+# The rule (pure functions: no ledger, no clock, no model)
+# ---------------------------------------------------------------------------
+
+def bands_for(fields: Mapping[str, Any], profile: Mapping[str, Any]
+              ) -> Tuple[Optional[Dict[str, int]], Optional[str]]:
+    """Band every declared factor. (bands, None), or (None, why not)."""
+    bands: Dict[str, int] = {}
+    for name in sorted(profile["factors"]):
+        value = fields.get(name)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None, f"missing_factor:{name}"
+        bands[name] = bisect.bisect_right(profile["factors"][name]["bands"], value)
+    return bands, None
+
+
+def outcome_of(outcome: Mapping[str, Any], profile: Mapping[str, Any]) -> Optional[str]:
+    value = outcome.get(profile["outcome_field"])
+    if any(value is v or (type(value) is type(v) and value == v)
+           for v in profile["favourable_values"]):
+        return OUTCOME_FAVOURABLE
+    if any(value is v or (type(value) is type(v) and value == v)
+           for v in profile["adverse_values"]):
+        return OUTCOME_ADVERSE
+    return None
+
+
+def _strength(bands: Mapping[str, int], profile: Mapping[str, Any]) -> Tuple[int, ...]:
+    """Bands as a vector in which a larger number is always stronger."""
+    return tuple(
+        bands[name] if profile["factors"][name]["direction"] == DIRECTION_HIGHER else -bands[name]
+        for name in sorted(profile["factors"]))
+
+
+def _at_least(a: Tuple[int, ...], b: Tuple[int, ...]) -> bool:
+    return all(x >= y for x, y in zip(a, b))
+
+
+def at_least_as_strong(a: Mapping[str, int], b: Mapping[str, int],
+                       profile: Mapping[str, Any]) -> bool:
+    """True when the case banded a is at least as strong as the case banded
+    b on every declared factor."""
+    return _at_least(_strength(a, profile), _strength(b, profile))
+
+
+def review_payload(identity: str, subject_id: str, bands: Mapping[str, int],
+                   outcome: str, reason: str, reviewer: str) -> Dict[str, Any]:
+    """What a reviewer signs: this rulebook, this case, these banded facts,
+    this outcome, this reason. A signature for one case, or for one reading
+    of its facts, is no use for another."""
+    return {"statement": REVIEW_STATEMENT, "lens_identity": identity,
+            "subject": subject_id,
+            "bands": {name: int(bands[name]) for name in sorted(bands)},
+            "outcome": outcome, "reason": reason, "reviewer": reviewer}
+
+
+def sign_review(identity: str, subject_id: str, bands: Mapping[str, int], outcome: str,
+                reason: str, reviewer: str, signing_priv_b64: str) -> str:
+    """The reviewer's signature, made with the reviewer's own private key."""
+    return sign(review_payload(identity, subject_id, bands, outcome, reason, reviewer),
+                signing_priv_b64)
+
+
+def _acknowledgment(review: Any, reasons: List[str], profile: Mapping[str, Any],
+                    identity: Optional[str], subject_id: Optional[str],
+                    bands: Mapping[str, int], outcome: str
+                    ) -> Tuple[bool, Optional[str], Optional[str]]:
+    """(acknowledged, signature that proved it, why a declared-roster review
+    was refused). With no roster declared, a listed reason and a name are
+    all there is to check, as before."""
+    named = (isinstance(review, dict) and isinstance(review.get("reviewer"), str)
+             and bool(review["reviewer"].strip()))
+    roster = profile.get(REVIEWERS_KEY) or {}
+    if not roster:
+        return bool(named and review.get("reason") in reasons), None, None
+    if not isinstance(review, dict):
+        return False, None, None
+    if review.get("reason") not in reasons:
+        return False, None, REJECTED_REASON
+    reviewer = review["reviewer"].strip() if named else None
+    if reviewer not in roster:
+        return False, None, REJECTED_REVIEWER
+    signature = review.get("signature")
+    if not isinstance(signature, str) or not signature:
+        return False, None, REJECTED_UNSIGNED
+    try:
+        proven = verify_signature(
+            review_payload(str(identity), str(subject_id), bands, outcome,
+                           review["reason"], reviewer),
+            signature, roster[reviewer])
+    except Exception:  # an unreadable signature or key proves nothing
+        proven = False
+    return (True, signature, None) if proven else (False, None, REJECTED_SIGNATURE)
+
+
+def evaluate(bands: Mapping[str, int], outcome: str, review: Any,
+             pool: List[Mapping[str, Any]], profile: Mapping[str, Any], *,
+             identity: Optional[str] = None, subject_id: Optional[str] = None
+             ) -> Dict[str, Any]:
+    """One decision against the pool. Returns its entry (JSON-safe).
+
+    pool is every earlier entry under the same lens identity, oldest first,
+    each a mapping with "hash", "bands", "outcome" and "binding". identity
+    and subject_id are what a reviewer's signature is checked against when
+    the profile declares reviewers; they are not used otherwise.
+    """
+    mine = _strength(bands, profile)
+    favourable = [p for p in pool if p["binding"] and p["outcome"] == OUTCOME_FAVOURABLE]
+    adverse = [p for p in pool if p["binding"] and p["outcome"] == OUTCOME_ADVERSE]
+    baseline = profile.get("baseline_bar", [])
+
+    against: List[str] = []
+    if outcome == OUTCOME_ADVERSE:
+        against += [p["hash"] for p in favourable
+                    if _at_least(mine, _strength(p["bands"], profile))]
+        against += [f"{BASELINE_PREFIX}{i}" for i, point in enumerate(baseline)
+                    if _at_least(mine, _strength(point, profile))]
+        kind, reasons = "break", profile["break_reasons"]
+    else:
+        follows = (any(_at_least(mine, _strength(p["bands"], profile)) for p in favourable)
+                   or any(_at_least(mine, _strength(point, profile)) for point in baseline))
+        if not follows:
+            against += [p["hash"] for p in adverse
+                        if _at_least(_strength(p["bands"], profile), mine)]
+            if baseline:
+                against.append(BASELINE_UNMET)
+        kind, reasons = "exception", profile["exception_reasons"]
+
+    entry: Dict[str, Any] = {
+        "bands": {name: int(bands[name]) for name in sorted(bands)},
+        "outcome": outcome,
+        "pool_size": len(pool),
+        "against": against[:profile["cited_precedents"]],
+        "against_count": len(against),
+    }
+    if not against:
+        entry.update(status=STATUS_CONSISTENT, binding=True)
+        return entry
+
+    acknowledged, signature, refused = _acknowledgment(
+        review, reasons, profile, identity, subject_id, bands, outcome)
+    if acknowledged:
+        entry.update(
+            status=f"{kind}_acknowledged",
+            binding=(kind == "exception" and review["reason"] in profile["bar_moving_reasons"]),
+            reason=review["reason"],
+            reviewer=review["reviewer"].strip(),
+        )
+        if signature is not None:
+            # what the replay needs to check the signature from the row alone
+            entry.update(subject=str(subject_id), review_signature=signature)
+    else:
+        entry.update(status=f"{kind}_unexplained", binding=False)
+        if refused is not None:
+            entry["review_refused"] = refused
+    return entry
+
+
+def not_comparable(why: str, pool_size: int) -> Dict[str, Any]:
+    return {"status": STATUS_NOT_COMPARABLE, "binding": False,
+            "not_comparable_because": why, "pool_size": pool_size}
+
+
+def why_text(entry: Mapping[str, Any], pool: List[Mapping[str, Any]],
+             profile: Mapping[str, Any]) -> str:
+    """A sentence built only from the bands. No model, no free text."""
+    # sorted: a row read back from the ledger does not keep insertion order
+    own = ", ".join(f"{name} band {entry['bands'][name]}" for name in sorted(entry["bands"]))
+    if entry["status"] == STATUS_CONSISTENT:
+        return f"Consistent with {entry['pool_size']} earlier decision(s): {own}."
+    cited = entry["against"][0]
+    count = entry["against_count"]
+    if cited == BASELINE_UNMET:
+        return (f"Favourable outcome for a case at {own}, which does not meet the "
+                f"declared baseline bar and follows no earlier favourable decision.")
+    if cited.startswith(BASELINE_PREFIX):
+        return (f"Adverse outcome for a case at {own}, which meets the declared "
+                f"baseline bar on every declared factor.")
+    bands = next(p["bands"] for p in pool if p["hash"] == cited)
+    other = ", ".join(f"{name} band {bands[name]}" for name in sorted(bands))
+    if entry["outcome"] == OUTCOME_ADVERSE:
+        return (f"Adverse outcome for a case at {own}, which is at least as strong on "
+                f"every declared factor as an earlier decision at {other} that received "
+                f"the favourable outcome ({count} such precedent(s)).")
+    return (f"Favourable outcome for a case at {own}, which is no stronger on every "
+            f"declared factor than an earlier decision at {other} that received the "
+            f"adverse outcome ({count} such precedent(s)).")
+
+
+# ---------------------------------------------------------------------------
+# Reading the pool back from recorded rows
+# ---------------------------------------------------------------------------
+
+def entry_of_row(row: Mapping[str, Any], identity: str) -> Optional[Mapping[str, Any]]:
+    """This lens's entry on one governance_decision row, or None."""
+    output = row.get("output", row.get("decision_output"))
+    if not isinstance(output, dict):
+        return None
+    lenses = output.get(OUTPUT_KEY)
+    if not isinstance(lenses, dict):
+        return None
+    entry = lenses.get(identity)
+    return entry if isinstance(entry, dict) else None
+
+
+def precedents_from_rows(rows: Iterable[Mapping[str, Any]], identity: str
+                         ) -> List[Dict[str, Any]]:
+    """The pool: every comparable entry under this identity, in row order."""
+    pool: List[Dict[str, Any]] = []
+    for row in rows:
+        entry = entry_of_row(row, identity)
+        if entry is None or entry.get("status") == STATUS_NOT_COMPARABLE:
+            continue
+        pool.append({"hash": row.get("current_hash"), "bands": entry["bands"],
+                     "outcome": entry["outcome"], "binding": bool(entry.get("binding")),
+                     "status": entry.get("status"), "reason": entry.get("reason")})
+    return pool
+
+
+def comparability(rows: Iterable[Mapping[str, Any]], identity: str) -> Dict[str, Any]:
+    """How much of what this lens screened it could actually compare.
+
+    A high not-comparable share means the check is being walked around,
+    whether by accident (a feed that drops a field) or on purpose.
+    """
+    screened = 0
+    causes: Dict[str, int] = {}
+    for row in rows:
+        entry = entry_of_row(row, identity)
+        if entry is None:
+            continue
+        screened += 1
+        if entry.get("status") == STATUS_NOT_COMPARABLE:
+            cause = str(entry.get("not_comparable_because"))
+            causes[cause] = causes.get(cause, 0) + 1
+    missed = sum(causes.values())
+    return {"screened": screened, "compared": screened - missed, "not_comparable": missed,
+            "not_comparable_share": (missed / screened) if screened else 0.0,
+            "by_cause": dict(sorted(causes.items()))}
+
+
+class PrecedentIndex:
+    """The pool, held in memory, with the two frontiers that decide a case.
+
+    entries is every comparable entry in row order (what evaluate() takes
+    as its pool). The frontiers are the minimal binding favourable cases
+    and the maximal binding adverse cases: a decision departs from the
+    record only if it does so against one of them, so a consistent decision
+    is settled by looking at the frontiers alone. A departure is then handed
+    to evaluate() over the full pool, so its entry is exactly the one the
+    plain rule gives.
+
+    refresh() catches up from a source that returns the newest `limit`
+    decision rows, oldest first. If the last row this index saw is no longer
+    in the record, the record changed underneath it and the index is rebuilt
+    from scratch.
+    """
+
+    FIRST_BATCH = 32
+
+    def __init__(self, identity: str, profile: Mapping[str, Any]):
+        self.identity = identity
+        self.profile = profile
+        self._baseline = [_strength(point, profile)
+                          for point in profile.get("baseline_bar", [])]
+        self.reset()
+
+    def reset(self) -> None:
+        self.entries: List[Dict[str, Any]] = []
+        self.by_hash: Dict[Any, Dict[str, Any]] = {}
+        self.last_hash: Any = None
+        self._favourable: List[Tuple[int, ...]] = []    # weakest binding favourable
+        self._adverse: List[Tuple[int, ...]] = []       # strongest binding adverse
+
+    def add(self, entry: Dict[str, Any]) -> None:
+        self.entries.append(entry)
+        self.by_hash[entry["hash"]] = entry
+        if not entry["binding"]:
+            return
+        strength = _strength(entry["bands"], self.profile)
+        if entry["outcome"] == OUTCOME_FAVOURABLE:
+            if not any(_at_least(strength, held) for held in self._favourable):
+                self._favourable = [held for held in self._favourable
+                                    if not _at_least(held, strength)] + [strength]
+        elif not any(_at_least(held, strength) for held in self._adverse):
+            self._adverse = [held for held in self._adverse
+                             if not _at_least(strength, held)] + [strength]
+
+    def refresh(self, source: Callable[[int], Iterable[Mapping[str, Any]]]) -> None:
+        batch = self.FIRST_BATCH
+        while True:
+            rows = list(source(batch))
+            position = None
+            if self.last_hash is not None:
+                position = next((i for i in range(len(rows) - 1, -1, -1)
+                                 if rows[i].get("current_hash") == self.last_hash), None)
+            if position is not None:
+                unseen = rows[position + 1:]
+                break
+            if len(rows) < batch:           # the whole record is in hand
+                self.reset()
+                unseen = rows
+                break
+            batch *= 4
+        for entry in precedents_from_rows(unseen, self.identity):
+            self.add(entry)
+        if rows:
+            self.last_hash = rows[-1].get("current_hash")
+
+    def assess(self, bands: Mapping[str, int], outcome: str, review: Any,
+               subject_id: Optional[str] = None) -> Dict[str, Any]:
+        mine = _strength(bands, self.profile)
+        follows = (any(_at_least(mine, held) for held in self._favourable)
+                   or any(_at_least(mine, point) for point in self._baseline))
+        if outcome == OUTCOME_ADVERSE:
+            departs = follows
+        else:
+            departs = not follows and (bool(self._baseline) or any(
+                _at_least(held, mine) for held in self._adverse))
+        if departs:
+            return evaluate(bands, outcome, review, self.entries, self.profile,
+                            identity=self.identity, subject_id=subject_id)
+        return {"bands": {name: int(bands[name]) for name in sorted(bands)},
+                "outcome": outcome, "pool_size": len(self.entries),
+                "against": [], "against_count": 0,
+                "status": STATUS_CONSISTENT, "binding": True}
+
+
+def ledger_rows_source(ledger) -> Callable[[int], List[Mapping[str, Any]]]:
+    """A precedent source over a ledger's existing decision read path.
+
+    get_decisions returns newest first; the pool is replayed oldest first.
+    """
+    def read(limit: int) -> List[Mapping[str, Any]]:
+        return list(reversed(ledger.get_decisions(limit=limit)))
+    return read
+
+
+def recheck_rows(rows: Iterable[Mapping[str, Any]], identity: str,
+                 profile: Mapping[str, Any]) -> Dict[str, Any]:
+    """Replay the rule over recorded rows, oldest first, and report every
+    row whose recorded entry is not the one the rule gives.
+
+    It trusts each row's recorded bands, outcome and review (they are what
+    the row's hash sealed) and recomputes everything that follows from them
+    and from the rows before. A precedent that was removed or altered shows
+    up here as a later row whose status, binding or cited precedents no
+    longer match.
+    """
+    pool: List[Dict[str, Any]] = []
+    mismatches: List[Dict[str, Any]] = []
+    checked = 0
+    for row in rows:
+        recorded = entry_of_row(row, identity)
+        if recorded is None or recorded.get("status") == STATUS_NOT_COMPARABLE:
+            continue
+        checked += 1
+        review = {"reason": recorded.get("reason"), "reviewer": recorded.get("reviewer"),
+                  "signature": recorded.get("review_signature")}
+        expected = evaluate(recorded["bands"], recorded["outcome"], review, pool, profile,
+                            identity=identity, subject_id=recorded.get("subject"))
+        differing = sorted(key for key in ("status", "binding", "against", "against_count",
+                                           "pool_size")
+                           if recorded.get(key) != expected.get(key))
+        if differing:
+            mismatches.append({"hash": row.get("current_hash"), "fields": differing,
+                               "recorded": {k: recorded.get(k) for k in differing},
+                               "recomputed": {k: expected.get(k) for k in differing}})
+        pool.append({"hash": row.get("current_hash"), "bands": recorded["bands"],
+                     "outcome": recorded["outcome"], "binding": expected["binding"]})
+    return {"ok": not mismatches, "checked": checked, "mismatches": mismatches}
+
+
+# ---------------------------------------------------------------------------
+# The lens
+# ---------------------------------------------------------------------------
+
+class BindingPrecedentLens(RegulatoryCassette):
+    """One declared factor list, one pool of precedent.
+
+    name and version are the lens identity; the profile is its content.
+    The deck binds identity to content at insertion, so the factor list is
+    sealed before the first decision is checked against it, and a changed
+    list under the same version is refused there.
+
+    precedent_source(limit) returns the newest `limit` recorded
+    governance_decision rows, oldest first (ledger_rows_source wraps a
+    ledger's own read path). The lens reads it through a PrecedentIndex.
+    """
+
+    MODES = (MODE_OBSERVER, MODE_LIVE)
+
+    def __init__(self, name: str, version: str, profile: Dict[str, Any],
+                 precedent_source: Callable[[int], Iterable[Mapping[str, Any]]],
+                 regulation: str, authority: str):
+        self._name = name
+        self._version = version
+        self._profile = profile
+        self._source = precedent_source
+        self._regulation = regulation
+        self._authority = authority
+        self._index: Optional[PrecedentIndex] = None
+        self._pending: Optional[Tuple[str, Any, Dict[str, Any]]] = None
+
+    @property
+    def identity(self) -> str:
+        return f"{self.IDENTITY_DOMAIN}:{self._name}:{self._version}"
+
+    def get_config(self) -> RegulatoryCassetteConfig:
+        return RegulatoryCassetteConfig(
+            name=self._name,
+            version=self._version,
+            description=("Binding Precedent: holds each decision to the earlier decisions "
+                         "recorded under the same declared factor list"),
+            regulation=self._regulation,
+            authority=self._authority,
+        )
+
+    def get_checks(self) -> Tuple[str, ...]:
+        return (CHECK_NAME,)
+
+    def get_profile(self) -> Dict[str, Any]:
+        return self._profile
+
+    def validate(self) -> bool:
+        return not profile_violations(self._profile)
+
+    def _assess(self, material: DecisionMaterial) -> Tuple[Dict[str, Any], PrecedentIndex]:
+        profile = self._profile
+        if self._index is None:
+            self._index = PrecedentIndex(self.identity, profile)
+        index = self._index
+        index.refresh(self._source)
+        pool_size = len(index.entries)
+        outcome = outcome_of(material.outcome, profile)
+        if outcome is None:
+            return not_comparable("outcome_unrecognised", pool_size), index
+        bands, why_not = bands_for(material.input_fields, profile)
+        if bands is None:
+            return not_comparable(why_not, pool_size), index
+        if pool_size >= profile["pool_limit"]:
+            # Never drop old precedent to make room: stop comparing, loudly.
+            return not_comparable("pool_limit_reached", pool_size), index
+        review = material.input_fields.get(profile["review_field"])
+        return index.assess(bands, outcome, review, material.subject_id), index
+
+    @staticmethod
+    def _key(material: DecisionMaterial) -> str:
+        return json.dumps([material.subject_id, material.input_fields, material.outcome],
+                          sort_keys=True, default=str)
+
+    def annotate(self, material: DecisionMaterial) -> Dict[str, Any]:
+        """This decision's entry for the hashed record. Read-only.
+
+        The deck asks for the entry and then for the findings of the same
+        decision. The entry is kept for that one following review(), so the
+        finding and the sealed entry are one assessment, not two.
+        """
+        entry, index = self._assess(material)
+        self._pending = (self._key(material), index.last_hash, entry)
+        return entry
+
+    def review(self, material: DecisionMaterial) -> List[RegulatoryFinding]:
+        pending, self._pending = self._pending, None
+        index = self._index
+        if (pending is not None and index is not None
+                and pending[0] == self._key(material) and pending[1] == index.last_hash):
+            entry = pending[2]
+        else:
+            entry, index = self._assess(material)
+        pool = [index.by_hash[cited] for cited in entry.get("against", ())
+                if cited in index.by_hash]
+        status = entry["status"]
+        if status == STATUS_CONSISTENT:
+            return []
+        if status == STATUS_NOT_COMPARABLE:
+            cause = entry["not_comparable_because"]
+            return [RegulatoryFinding(
+                check=CHECK_NAME,
+                subject_id=material.subject_id,
+                regulation=self._regulation,
+                action=self._profile.get(ON_NOT_COMPARABLE_KEY, ACTION_FLAG),
+                classification=f"precedent_{status}",
+                score=1.0,
+                evidence={
+                    "not_comparable_because": cause,
+                    "pool_size": entry["pool_size"],
+                    "why": (f"This decision could not be held to the record ({cause}). "
+                            f"It was not compared with any earlier decision and does "
+                            f"not become precedent."),
+                    "score_meaning": "1.0 = the decision was not compared with recorded "
+                                     "precedent; not a measure of severity",
+                },
+            )]
+        action = (self._profile["on_break"] if status == STATUS_BREAK_UNEXPLAINED
+                  else ACTION_FLAG)
+        cited = [{"precedent_hash": p["hash"], "bands": p["bands"]}
+                 for p in pool if p["hash"] in entry["against"]]
+        evidence: Dict[str, Any] = {
+            "own_bands": entry["bands"],
+            "outcome": entry["outcome"],
+            "against": list(entry["against"]),
+            "against_count": entry["against_count"],
+            "cited_precedents": cited,
+            "pool_size": entry["pool_size"],
+            "why": why_text(entry, pool, self._profile),
+            "score_meaning": "1.0 = the decision departs from recorded precedent; "
+                             "not a measure of severity and not a legal conclusion",
+        }
+        for key in ("reason", "reviewer", "review_signature", "review_refused"):
+            if key in entry:
+                evidence[key] = entry[key]
+        return [RegulatoryFinding(
+            check=CHECK_NAME,
+            subject_id=material.subject_id,
+            regulation=self._regulation,
+            action=action,
+            classification=f"precedent_{status}",
+            score=1.0,
+            evidence=evidence,
+        )]

@@ -146,6 +146,8 @@ OPTIONAL_HASHED_FIELDS = (
 #
 # sort_keys=True makes the order hash-irrelevant; it is fixed so the
 # three call sites stay visually comparable.
+FLOOR_POLICY_RECORD_KIND = "floor_policy"
+
 CONTRACT_CANONICAL_FIELDS: Dict[str, tuple] = {
     # Data arrived under a contract. Starts the retention clock.
     "contract_ingest": ("counterparty", "ingest_id", "data_scope",
@@ -164,6 +166,10 @@ CONTRACT_CANONICAL_FIELDS: Dict[str, tuple] = {
     # hashed and is always "attested" -- see record_contract_deletion.
     "contract_deletion": ("counterparty", "ingest_id", "deleted_at", "scope",
                           "method", "stamp"),
+    # Not a contract row: the marker that a verifier floor is enforced, or
+    # only reported, from this row forward (governance/floor_policy.py). It
+    # has the same fixed shape, so it uses this list and its three sites.
+    FLOOR_POLICY_RECORD_KIND: ("floor", "level", "set_at"),
 }
 
 # Which contract kinds carry a finding body (stored in decision_output and

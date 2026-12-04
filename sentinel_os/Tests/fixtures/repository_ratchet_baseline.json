@@ -1,0 +1,136 @@
+{
+ "note": "Skip sites and production test hooks that existed when Tests/test_repository_ratchets.py was added (2026-12-04). The lists may only shrink: remove one, then delete its row. Adding a row is a reviewed decision, not a routine edit.",
+ "production_hooks": [
+  {
+   "file": "sentinel_os/governance/authorized_by_attestation.py",
+   "line": "ENV_DEV_OVERRIDE = \"ICEBERG_LEDGER_ATTESTATION_DEV_OVERRIDE\"",
+   "rule": "override switch"
+  },
+  {
+   "file": "sentinel_os/governance/ledger_postgres.py",
+   "line": "ENV_CONSERVATION_DEV_OVERRIDE = \"ICEBERG_LEDGER_CONSERVATION_DEV_OVERRIDE\"",
+   "rule": "override switch"
+  },
+  {
+   "file": "sentinel_os/twin_shipper.py",
+   "line": "one_row = os.environ.get(\"TWIN_SHIPPER_ONEROW\") == \"1\"",
+   "rule": "test or fault-injection switch"
+  },
+  {
+   "file": "sentinel_os/twin_shipper.py",
+   "line": "skip_sids = {s for s in os.environ.get(\"TWIN_SHIPPER_SKIP_SIDS\", \"\").split(\",\") if s}",
+   "rule": "test or fault-injection switch"
+  },
+  {
+   "file": "sentinel_os/twin_sync_worker.py",
+   "line": "if os.environ.pop(\"TWIN_SYNC_CORRUPT_ONCE\", None):",
+   "rule": "test or fault-injection switch"
+  }
+ ],
+ "skip_sites": [
+  {
+   "file": "sentinel_os/Tests/conftest.py",
+   "line": "pytest.skip(\"Ledger tests require PostgreSQL (iceberg/iceberg@localhost:5432)\")"
+  },
+  {
+   "file": "sentinel_os/Tests/test_binding_precedent_first_light.py",
+   "line": "pytest.skip(\"first light requires PostgreSQL (iceberg/iceberg@localhost:5432)\")"
+  },
+  {
+   "file": "sentinel_os/Tests/test_bisg_estimator.py",
+   "line": "pytestmark = pytest.mark.skipif("
+  },
+  {
+   "file": "sentinel_os/Tests/test_bisg_estimator_live.py",
+   "line": "pytestmark = pytest.mark.skipif("
+  },
+  {
+   "file": "sentinel_os/Tests/test_bisg_estimator_live.py",
+   "line": "pytestmark = pytest.mark.skipif("
+  },
+  {
+   "file": "sentinel_os/Tests/test_dependency_provenance.py",
+   "line": "pytest.skip(f\"{name} is a local checkout \""
+  },
+  {
+   "file": "sentinel_os/Tests/test_epistemic_dit_gate.py",
+   "line": "dit = pytest.importorskip(\"dit\", reason=\"DIT is an optional evidence annotation\")"
+  },
+  {
+   "file": "sentinel_os/Tests/test_governance_harness.py",
+   "line": "requires_pg = pytest.mark.skipif("
+  },
+  {
+   "file": "sentinel_os/Tests/test_governance_harness_breakers.py",
+   "line": "requires_pg = pytest.mark.skipif(not _pg_up(), reason=\"live PostgreSQL not available\")"
+  },
+  {
+   "file": "sentinel_os/Tests/test_governance_harness_integrity_record.py",
+   "line": "requires_pg = pytest.mark.skipif("
+  },
+  {
+   "file": "sentinel_os/Tests/test_governance_harness_outcome_obligation.py",
+   "line": "requires_pg = pytest.mark.skipif("
+  },
+  {
+   "file": "sentinel_os/Tests/test_governance_harness_regulatory_wiring.py",
+   "line": "requires_pg = pytest.mark.skipif("
+  },
+  {
+   "file": "sentinel_os/Tests/test_governance_harness_stress.py",
+   "line": "requires_pg = pytest.mark.skipif(not PG_AVAILABLE, reason=\"live PostgreSQL not available\")"
+  },
+  {
+   "file": "sentinel_os/Tests/test_issue_read_tokens.py",
+   "line": "pytestmark = pytest.mark.skipif("
+  },
+  {
+   "file": "sentinel_os/Tests/test_ledger_boot_lock.py",
+   "line": "pytestmark = pytest.mark.skipif(not _pg_available(), reason=\"Postgres not available\")"
+  },
+  {
+   "file": "sentinel_os/Tests/test_ledger_first_boot_race.py",
+   "line": "pytestmark = pytest.mark.skipif(not _pg_available(), reason=\"Postgres not available\")"
+  },
+  {
+   "file": "sentinel_os/Tests/test_logging_and_adapter_hardening.py",
+   "line": "@pytest.mark.skipif(not _pg_up(), reason=\"live PostgreSQL not available\")"
+  },
+  {
+   "file": "sentinel_os/Tests/test_obligation_supersession.py",
+   "line": "pytestmark = pytest.mark.skipif("
+  },
+  {
+   "file": "sentinel_os/Tests/test_obligation_sweep.py",
+   "line": "pytestmark = pytest.mark.skipif("
+  },
+  {
+   "file": "sentinel_os/Tests/test_registration_pinning.py",
+   "line": "pytestmark = pytest.mark.skipif("
+  },
+  {
+   "file": "sentinel_os/Tests/test_sealed_demographic_channel.py",
+   "line": "pytest.skip(\"ledger_reader role not provisioned in this session yet\")"
+  },
+  {
+   "file": "sentinel_os/Tests/test_twin_cohort_reviews.py",
+   "line": "pytestmark = pytest.mark.skipif("
+  },
+  {
+   "file": "sentinel_os/Tests/test_twin_outcome_obligations.py",
+   "line": "pytestmark = pytest.mark.skipif("
+  },
+  {
+   "file": "sentinel_os/Tests/test_twin_receiver_auth.py",
+   "line": "pytestmark = pytest.mark.skipif("
+  },
+  {
+   "file": "sentinel_os/test_multi_worker_breakers.py",
+   "line": "@pytest.mark.skipif(not _pg_up(), reason=\"live PostgreSQL not available\")"
+  },
+  {
+   "file": "sentinel_os/test_worker_bad_input.py",
+   "line": "@pytest.mark.skipif(not _pg_up(), reason=\"live PostgreSQL not available\")"
+  }
+ ]
+}

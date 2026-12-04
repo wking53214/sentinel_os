@@ -91,7 +91,7 @@ optional signal, never live judgment itself.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 from cassette_capabilities import CAPABILITY_OUTCOME_OBLIGATION
@@ -137,10 +137,16 @@ class GovernedJudgment:
     domain cassette's own QualityResult, untouched, plus every
     regulatory finding that was raised (and disclosed) along the way.
     The findings ride NEXT TO the judgment, never inside it -- a lens
-    reviews the decision, it does not move the score."""
+    reviews the decision, it does not move the score.
+
+    annotations names every LIVE lens that reviewed this episode (lens
+    identity -> what that lens asks to have sealed with the decision,
+    or None). The harness writes it into the decision row's hashed
+    output, so the row itself says which lenses screened it."""
 
     quality: Any
     findings: Tuple[RegulatoryFinding, ...]
+    annotations: Dict[str, Any] = field(default_factory=dict)
 
 
 class RegulatoryDeck:
@@ -536,7 +542,14 @@ class RegulatoryDeck:
         entries_and_findings: List[Tuple[InsertedLens, RegulatoryFinding]] = []
         blocking: List[RegulatoryFinding] = []
         blocking_entry: Optional[InsertedLens] = None
+        annotations: Dict[str, Any] = {}
         for entry in self._live_entries():
+            # A lens may offer annotate(material): a read-only, JSON-safe
+            # entry to seal with the decision. A lens without one is still
+            # named, with None, because it still screened the decision.
+            annotate = getattr(entry.lens, "annotate", None)
+            annotations[entry.identity] = (
+                annotate(material_from_episode(episode)) if callable(annotate) else None)
             for finding in entry.lens.review(material_from_episode(episode)):
                 self._disclose(entry, finding)  # fail-closed: may raise
                 all_findings.append(finding)
@@ -558,7 +571,8 @@ class RegulatoryDeck:
                 regulation=blocking_entry.regulation,
                 findings=tuple(all_findings),
             )
-        return GovernedJudgment(quality=quality, findings=tuple(all_findings))
+        return GovernedJudgment(quality=quality, findings=tuple(all_findings),
+                                annotations=annotations)
 
     def explain(self, domain_cassette, episode: Episode) -> List[Dict[str, Any]]:
         """Kernel explanation plus regulatory findings as factors.

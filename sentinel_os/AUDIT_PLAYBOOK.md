@@ -283,6 +283,31 @@ WHERE action_type = 'governance_decision';
 ```
 Pass: span matches expected deployment history. What this can't rule out: H5. A wiped-and-restarted ledger can look either legitimately young or suspiciously recent depending on what survived: this query alone can't distinguish the two. Cross-check against an external record of go-live date.
 
+**7.9 Lens Floor**: screening by a regulatory lens does not stop without a record.
+
+A governed decision judged through a lens deck names the lenses that screened it in its hashed `decision_output`, under `live_lenses`. `verify_chain()` returns a list `unscreened`: each decision written without a lens that had been screening that node's decisions, with no `regulatory_cassette_removed` row (which names who removed it) in between. That is what a worker restarted without its lens writes.
+```bash
+python3 scripts/verify_ledger.py        # unscreened rows print with a "?" prefix
+```
+```sql
+SELECT id, authorized_by, data->>'level' AS level, data->>'set_at' AS set_at
+FROM ledger_entries
+WHERE record_kind = 'floor_policy' AND data->>'floor' = 'lens'
+ORDER BY id;
+```
+Pass: no unscreened rows, or each one explained by the operator. Read the second query before judging: by default an unscreened row is reported and does not fail `verify_chain()`. It becomes a violation only for rows written after a `floor_policy` row at level `enforced`, and stops being one after a later row at level `report`. Both name who decided. An empty result means the floor has never been enforced on this ledger, so `ok: true` says nothing about screening. What this can't rule out: decisions written before the first screened decision for a node, and rows from before this field existed, name no lens and are not reported.
+
+**7.10 Binding Precedent Replay**: applies only where a Binding Precedent lens was inserted.
+
+The lens records, in each decision's `live_lenses` entry, how the decision stands against earlier decisions under the same declared factor list. The offline tool re-runs that rule over an export and compares, with no database.
+```bash
+python3 scripts/export_ledger.py --out ledger.json
+python3 tools/verify_receipts.py --export ledger.json --anchor ledger.anchor \
+    --trusted-fingerprints <fingerprints> --key-file keys.txt
+python3 tools/verify_precedent.py --export ledger.json --lens lens.json
+```
+Pass: `VERIFIED` from the first tool and `CONSISTENT` from the second. `lens.json` is the lens as declared (name, version, profile, regulation, authority); obtain it from the party that declared it, not from the operator, because the tool checks it against the content hash the ledger recorded at insertion. Add `--statement` and `--signer-pub` to check an Equal Footing Statement a person was given. What this can't rule out: the banded facts in each row are the operator's record of the case. The replay shows the bar was applied evenly to what was recorded, not that what was recorded is true.
+
 ## 8. Audit Checklist & Findings Template
 
 | # | Check | Section | Notes |
@@ -300,6 +325,8 @@ Pass: span matches expected deployment history. What this can't rule out: H5. A 
 | 11 | Decision traceability | 7.6 | |
 | 12 | Monitoring active | 7.7 | |
 | 13 | Audit retention | 7.8 | See H5 caveat |
+| 14 | Lens floor | 7.9 | Check whether the floor is enforced before reading `ok` |
+| 15 | Binding Precedent replay | 7.10 | Only where that lens was inserted |
 
 Fill in your own results — this is a template, not a pre-graded scorecard.
 
@@ -308,6 +335,8 @@ Fill in your own results — this is a template, not a pre-graded scorecard.
 There's no single number this document can hand you. Checks 1 and 5–13 passing tells you the system is behaving as designed and hasn't suffered accidental corruption. It doesn't tell you the operator hasn't used database access to rewrite, forge, or erase history — items 2–4 are architectural gaps, not implementation bugs, and no query changes that until Phase 2 ships. The accurate claim to bring back to a decision-maker: *internally consistent and operator-attestable today; independently verifiable once Witness ships.* Anything stronger isn't supported by this system yet.
 
 If checks 1 or 6–13 fail: that's a real defect, not an architectural limit — file it as an incident with Sentinel, not a footnote in your report.
+
+Checks 14 and 15 are of the same kind as 6 to 13: a failure is a defect or an unrecorded act, not an architectural limit.
 
 ## Contact & Support
 

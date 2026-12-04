@@ -56,6 +56,10 @@ def main() -> int:
     print(f"verify_chain ..... {'OK' if result['ok'] else 'FAILED'}")
     for v in result["violations"]:
         print(f"  ! {v}")
+    # Decisions that lost a live regulatory lens with no recorded removal.
+    # Reported, not a chain violation: the exit code is unchanged.
+    for u in result.get("unscreened", []):
+        print(f"  ? {u}")
 
     if not result["ok"]:
         print("\nA violation means the stored chain does not match a fresh "
