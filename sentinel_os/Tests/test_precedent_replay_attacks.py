@@ -499,3 +499,24 @@ def test_a_copied_review_is_not_accepted_on_a_row_whose_input_names_no_one():
         replay = bp.recheck_rows(forged, record.identity, record.profile)
         assert replay["ok"] is False, nameless
         assert replay["mismatches"][0]["recomputed"]["status"] == bp.STATUS_BREAK_UNEXPLAINED
+
+
+def test_a_statement_that_cannot_be_checked_is_a_verdict_not_a_traceback():
+    """A doctored export with a number where a cited row's hash belongs."""
+    import equal_footing as ef
+    record = Record()
+    record.decide(MIDDLE, "approve")
+    record.decide(STRONG, "deny")
+    private, public = tc.generate_signing_keypair()
+    statement = ef.build_statement(record.rows, record.rows[-1]["current_hash"],
+                                   record.identity, record.profile, record.content_hash,
+                                   private, public)
+    assert record.verdict(statement=statement, signer_pub=public)["verdict"] == vp.CONSISTENT
+
+    doctored = copy.deepcopy(record.rows)
+    doctored[1]["current_hash"] = 5
+    record.entry(doctored, 2)["against"] = [5]
+    result = record.verdict(doctored, statement=statement, signer_pub=public)
+    assert result["verdict"] == vp.INCONSISTENT
+    assert result["statement"]["ok"] is False
+    assert result["reason"].startswith("rows:")           # the rows failed first

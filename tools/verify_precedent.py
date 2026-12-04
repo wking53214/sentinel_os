@@ -150,9 +150,16 @@ def check(rows: List[Dict[str, Any]], spec: Dict[str, Any],
             stated = {"ok": False, "problems": [
                 "a statement needs --signer-pub and a valid lens to be checked against"]}
         else:
-            stated = ef.verify_statement(statement, rows, profile,
-                                         sealed["content_hash"], signer_pub,
-                                         lens_identity=identity)
+            try:
+                stated = ef.verify_statement(statement, rows, profile,
+                                             sealed["content_hash"], signer_pub,
+                                             lens_identity=identity)
+            except Exception as exc:
+                # rows this broken have already failed above; a statement
+                # that cannot even be checked against them does not verify,
+                # and the reader is owed a verdict, not a traceback
+                stated = {"ok": False, "problems": [
+                    f"could not be checked against these rows ({type(exc).__name__})"]}
         if not stated["ok"]:
             reasons.append(f"statement: {stated['problems'][0]}")
 
