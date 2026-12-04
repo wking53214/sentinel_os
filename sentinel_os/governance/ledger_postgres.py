@@ -1432,8 +1432,14 @@ class PostgreSQLLedger:
             if existing is not None:
                 ex_hash, ex_code_hash, ex_current = existing
                 # Content-mismatch tripwire: same label, different content.
+                # Code-hash floor: once a version is bound WITH a code hash,
+                # a later load that presents none is a conflict too. It used
+                # to be skipped, which let the code check be switched off
+                # by simply not sending the hash. A version first bound
+                # without a code hash still accepts any (nothing was
+                # committed to compare against).
                 if ex_hash != cassette_hash or (
-                    ex_code_hash is not None and cassette_code_hash is not None
+                    ex_code_hash is not None
                     and ex_code_hash != cassette_code_hash
                 ):
                     conn.rollback()
