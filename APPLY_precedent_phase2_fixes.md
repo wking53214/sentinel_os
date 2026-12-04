@@ -1,6 +1,8 @@
 # Delivery record: fixes from the independent check of Binding Precedent
 
 Branch `claude/new-session-k4aims`, from `main` @ `2ee4ab2`. Date: December 4, 2026.
+Brought up to date with `main` @ `7ff6d26` (sentinel_os #160 and #161) by a merge
+commit on the same day; see "The merge with main" below.
 
 The Binding Precedent work (sentinel_os #157) was checked on `main` by three
 verifiers that did not write it (RACE Phase 2). This record covers what was
@@ -32,6 +34,9 @@ branch. Nothing here wires the lens into a worker.
 | 19 | Reviewer revocation: a named `reviewer_revocation` row from which one reviewer's key stops counting for one lens identity, honoured by the live lens (optional `revocation_source`) and by the replay. Earlier sign-offs stand; the casebook is kept. | Owner-approved build |
 | 20 | `scripts/record_reviewer_revocation.py`: the command a person runs to revoke, or to show who is revoked. | Owner-approved build |
 | 21 | `COMPLIANCE.md` restamp for steps 19 and 20; this record extended. | Doc freshness gate |
+| Merge | `main` @ `7ff6d26` merged in (not a numbered step). Two textual conflicts and one semantic one; see "The merge with main". | Owner's chosen order: #161 first |
+| 22 | Two tests, no code: a revocation reaches only the counterparty whose lens it names; a statement checked under another counterparty's identity is refused, not raised. | Author, after the merge |
+| 23 | `COMPLIANCE.md` note for the merge; this record extended. | Standing rule 6 and 8 |
 
 ## Pre-existing tests edited (rule 6)
 
@@ -48,6 +53,27 @@ No other pre-existing test was edited. One pre-existing test failed during the
 run and was not edited: `test_step_4_operator_cannot_write_an_acknowledgment_the_reviewer_did_not_sign`
 failed on the first database run after step 4. The test was right; the fix
 was changed (the step 4 follow-up commit).
+
+## The merge with main
+
+sentinel_os #161 landed on `main` while this branch was open. It makes
+`counterparty_id` a required profile key and puts it in the lens identity
+(`regulatory:<counterparty_id>/<name>:<version>`). The merge commit resolved:
+
+- `regulatory_cassettes/binding_precedent.py`: one textual conflict, in the
+  `recheck_rows` docstring. Both paragraphs were kept. No code conflicted.
+- `COMPLIANCE.md` "Last Updated" line: new stamp `main` @ `7ff6d26`, this
+  branch's notes first, then main's line word for word as the previous stamp.
+- A semantic conflict: the fixtures of two test files this branch added no
+  longer validated. `Tests/test_precedent_replay_attacks.py`: `PROFILE` names
+  `counterparty_id` `acme_lending`, and two literal identities carry it.
+  `Tests/test_reviewer_revocation.py`: `LENS` carries it. No assertion changed.
+
+Neither file exists on `main`, so these are not rule 6 edits; they are listed
+here so that nothing changed by the merge goes unstated. No pre-existing test
+was edited by the merge, and no code of this branch needed changing: the
+replay, the revocation row and the statement check all take the lens identity
+as a whole string, so they follow the counterparty without a change.
 
 ## Order of work, stated plainly
 
@@ -75,7 +101,7 @@ already accurate.
 
 ## Not independently checked
 
-Steps 3 to 10 were retested by a verifier that did not write them. Steps 12 and 13 (the two new floors), 14 to 17 (the fixes the retest led to) and 19 and 20 (revocation) have only their author's tests. The revocation row is hashed the way the floor marker is, with the same disclosed deviation from the letter of standing rule 3 (limit 12 below). Revocation has no un-revoke, and a revocation recorded between a decision's check and its write can make an honest row replay as a mismatch (limit 4).
+Steps 3 to 10 were retested by a verifier that did not write them. Steps 12 and 13 (the two new floors), 14 to 17 (the fixes the retest led to), 19 and 20 (revocation) and 22 (the two tests written after the merge) have only their author's tests. How this branch's work behaves together with #161's counterparty scoping has been checked only by step 22 and by the full suite. The revocation row is hashed the way the floor marker is, with the same disclosed deviation from the letter of standing rule 3 (limit 12 below). Revocation has no un-revoke, and a revocation recorded between a decision's check and its write can make an honest row replay as a mismatch (limit 4).
 
 ## Known limits, not fixed here
 
@@ -120,6 +146,10 @@ Steps 3 to 10 were retested by a verifier that did not write them. Steps 12 and 
     `OPTIONAL_HASHED_FIELDS`. No second list and no new column, but by the
     letter of standing rule 3 it is a deviation, disclosed in #157 and again
     here.
+13. A revocation names one lens identity, and since #161 the counterparty is
+    part of it. Where two counterparties share a ledger, revoking a reviewer
+    for one does not revoke them for the other: a compromised key needs one
+    revocation row per counterparty lens. `--show` lists one lens at a time.
 
 ## What the two new floors change, and do not
 
@@ -128,3 +158,5 @@ Neither floor stops anything from being written, and neither changes `ok` until 
 ## Gates
 
 Run after step 20, before this record's last commit: full suite 1493 passed, 22 skipped, 0 failed (the 22 skips are the baseline: research mode off and no Census key); ruff exit 0; bandit exit 0. The doc freshness gate is run after this record is committed and reported in the session's phase status.
+
+Run again after the merge with `main` @ `7ff6d26` and step 22, before step 23's commit: full suite 1541 passed, 22 skipped, 0 failed (the same 22 baseline skips; the count rose because `main` brought #160's and #161's tests and step 22 added two); ruff exit 0; bandit exit 0. The doc freshness gate is run after step 23 is committed and reported in the session's phase status.
