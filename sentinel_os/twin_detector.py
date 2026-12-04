@@ -36,16 +36,20 @@ Plus:
               the wipe/rewrite evidence class (H5): the customer's copy holds
               history the primary no longer admits to.
 
-Witness checks (deep verification only): when every replica entry was opened
-and verified and they run unbroken from the chain's first row, the detector
-also runs, over those rows, the lens, evidence and strictness floors and,
+Witness checks (deep verification only): an opened row must be the row its
+slot names (its id, current_hash and previous_hash are the slot's), or it is
+DIVERGE. When every replica entry was opened and verified, none is still
+awaited inside the SLA, and the first starts the chain, the detector walks
+the rows as a chain (twin_custody.verify_rows, with no keys) and also runs,
+over them, the lens, evidence and strictness floors and,
 for each lens the customer holds (--lens), the Binding Precedent replay
 (witness_checks, the same code tools/verify_precedent.py runs). A floor
 finding is reported until a floor_policy row on the chain enforces that
-floor; an enforced finding, a replay mismatch or a lens inserted with
-another content hash makes the verdict FINDINGS. When the rows are not the
-whole chain the checks do not run, and the report says why ("ran": false):
-a check over part of a chain could pass what the whole would fail.
+floor; a failed chain walk, an enforced finding, a replay mismatch, or a
+lens inserted with another content hash or carried without its insertion
+makes the verdict FINDINGS. When the checks cannot run the report says why
+("ran": false): a check over part of a chain could pass what the whole
+would fail.
 
 Chain order (DAP-6.3): replica entries, ordered by primary_id, must reproduce
 the primary's hash linkage; consecutive present entries must self-link

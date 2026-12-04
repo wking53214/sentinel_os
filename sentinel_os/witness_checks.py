@@ -3,7 +3,10 @@
 The customer's witness (twin_detector with deep verification) and the
 offline tool (tools/verify_precedent.py) hold the same thing: rows in the
 clear, oldest first, whose hashes they have recomputed. This module is what
-both run over them, so the two cannot drift apart:
+both run over them, so the floors and the lens checks are one copy. One
+difference is deliberate: the offline tool fails a lens the export never
+inserted, while the witness fails it only when the rows carry entries under
+it, since a customer may hold a lens before its first insertion.
 
     floors      the lens, evidence and strictness floors, each read the way
                 verify_chain reads it on the ledger: a finding is reported,
@@ -23,9 +26,9 @@ is a failure, never a crash.
 Every check is the library's own function (governance.lens_floor,
 governance.evidence_floor, governance.strictness_floor,
 regulatory_cassettes.binding_precedent); nothing here re-implements a rule.
-The rows must already be verified as a chain (twin_custody.verify_rows, or
-the detector's deep verification): this module reads them, it does not
-recompute their hashes.
+The rows must already be verified as a chain with twin_custody.verify_rows
+(the detector does so itself, and the offline tool runs it alongside): this
+module reads them, it does not recompute their hashes.
 """
 
 from __future__ import annotations
