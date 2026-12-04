@@ -66,6 +66,21 @@ def test_a_decision_naming_no_mode_on_a_node_that_named_one_is_the_weakest_case(
     assert row_id == 2 and "naming no mode" in detail
 
 
+def test_a_refusal_that_names_no_mode_says_nothing_about_the_mode():
+    """The governor failed (an outage, an unreadable answer) and the decision
+    failed closed with no prose judged, so its output names no mode. That is
+    not a weaker mode: it is not reported and does not lower the floor. An
+    approval naming no mode is still the weakest case, and a refusal that
+    does name a weaker mode is still reported."""
+    failed = decision(2, None)
+    failed["output"]["approved"] = False
+    assert found([decision(1, "strict"), failed, decision(3, "strict")]) == []
+    assert found([decision(1, "strict"), failed, decision(3, None)]) == [(3, None)]
+    named = decision(2, "record")
+    named["output"]["approved"] = False
+    assert found([decision(1, "strict"), named]) == [(2, None)]
+
+
 def test_the_floor_is_per_node():
     assert found([decision(1, "strict", "mortgage"), decision(2, "record", "banking")]) == []
 

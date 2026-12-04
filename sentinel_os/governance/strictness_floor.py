@@ -17,10 +17,13 @@ from the rows alone:
     unless a floor_policy row for the "strictness" floor at level
     "report", naming who recorded it, sits on the chain between them.
 
-A row that breaks this is DOWNGRADED. A decision that names no mode at
+A row that breaks this is DOWNGRADED. An approval that names no mode at
 all, on a node whose decisions have named one, is the weakest case and is
-reported the same way. Rows written before modes were sealed name none and
-raise no floor, so an older chain reports nothing.
+reported the same way. A refusal that names no mode (output.approved is
+False: the governor failed and the decision failed closed, so no prose was
+judged) says nothing about the mode: it is neither reported nor allowed to
+lower what the node is held to. Rows written before modes were sealed name
+none and raise no floor, so an older chain reports nothing.
 
 The named "report" row is both the release and the explanation: it clears
 what the node is held to, and the decisions after it set the level again.
@@ -83,7 +86,10 @@ def strictness_floor_findings(rows: Iterable[Mapping[str, Any]]
             continue
         if row.get("record_kind") != DECISION_KIND:
             continue
-        node, mode = row.get("node"), mode_of_output(row.get("output"))
+        output = row.get("output")
+        node, mode = row.get("node"), mode_of_output(output)
+        if mode is None and isinstance(output, dict) and output.get("approved") is False:
+            continue        # failed closed with nothing judged: no word on the mode
         floor = held.get(node)
         if floor is not None and (mode is None
                                   or MODE_ORDER.index(mode) < MODE_ORDER.index(floor[0])):
