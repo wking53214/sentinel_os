@@ -40,6 +40,7 @@ from twin_custody import canonical_json, sign, verify_signature
 
 STATEMENT_VERSION = "equal-footing/1"
 SIGNATURE_FIELD = "signature"
+GENESIS = "genesis"          # the previous_hash of a chain's first row (twin_custody.verify_rows)
 
 
 class StatementError(ValueError):
@@ -64,19 +65,43 @@ def pool_digest(pool: Iterable[Mapping[str, Any]]) -> str:
     return hashlib.sha256(canonical_json(material)).hexdigest()
 
 
+def _first_gap(rows: List[Mapping[str, Any]]) -> Any:
+    """The index of the first row that does not link to the row before it
+    (the first row must link to "genesis"), or None. A row that carries no
+    previous_hash is not checked: the link is what is being compared."""
+    for index, row in enumerate(rows):
+        if "previous_hash" not in row:
+            continue
+        expected = GENESIS if index == 0 else rows[index - 1].get("current_hash")
+        if row["previous_hash"] != expected:
+            return index
+    return None
+
+
 def statement_payload(rows: Iterable[Mapping[str, Any]], decision_hash: str,
                       identity: str, profile: Mapping[str, Any],
                       lens_content_hash: str, signer_pub_b64: str) -> Dict[str, Any]:
     """Everything a statement says, before it is signed.
 
-    rows are recorded governance_decision rows, oldest first. Only the row
-    whose current_hash is decision_hash and the rows before it are used.
+    rows are the recorded chain, oldest first, from its first row: every
+    row, not only the governance_decision rows, because a reviewer_revocation
+    row changes what the rule gives for the decisions after it. Only the row
+    whose current_hash is decision_hash and the rows before it are used, and
+    those must link to one another unbroken; a selection of the chain (for
+    example its decision rows alone) is refused, since what it leaves out
+    cannot be known.
     """
     rows = list(rows)
     index = next((i for i, row in enumerate(rows)
                   if row.get("current_hash") == decision_hash), None)
     if index is None:
         raise StatementError(f"no decision row with hash {decision_hash!r} in the rows given")
+    gap = _first_gap(rows[:index + 1])
+    if gap is not None:
+        raise StatementError(
+            f"the rows given are not the unbroken chain up to the decision: row {gap} "
+            f"does not link to the row before it; give every row from the first, "
+            f"not a selection")
     own = bp.entry_of_row(rows[index], identity)
     if own is None:
         raise StatementError(

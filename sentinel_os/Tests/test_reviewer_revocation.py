@@ -126,6 +126,45 @@ def test_only_a_named_revocation_for_this_lens_revokes(desk, change):
     assert bp.revocation_of_row(row, record.identity) is None
 
 
+def test_a_statement_cannot_hide_a_revocation_by_leaving_its_row_out(desk, monkeypatch):
+    """The writer seals an acknowledgment made with a revoked reviewer's key
+    after the revocation, re-seals the chain, and signs a statement made over
+    the decision rows alone (where the revocation row is not). The customer
+    checks it. Over the decision rows alone, or over the chain with its first
+    rows cut off, it is refused: a selection of the chain cannot show what it
+    leaves out. Over the whole chain it fails on the replay."""
+    import equal_footing as ef
+    record, private = desk
+    record.rows = _seal(record.rows + [_revocation(record)])
+    record.decide(STRONG, "deny", subject="two")
+    forged = copy.deepcopy(record.rows)
+    review = _signed(record, private[REVIEWER], "two")
+    record.entry(forged, -1).update(status=bp.STATUS_BREAK_ACKNOWLEDGED, reason=review["reason"],
+                                    reviewer=REVIEWER, subject="two",
+                                    review_signature=review["signature"])
+    forged = _seal(forged)
+    decision = forged[-1]["current_hash"]
+    decisions = [row for row in forged if row["record_kind"] == bp.DECISION_KIND]
+    signer, public = tc.generate_signing_keypair()
+
+    with monkeypatch.context() as m:                # the writer's own tooling skips the link check
+        m.setattr(ef, "_first_gap", lambda rows: None, raising=False)
+        statement = ef.build_statement(decisions, decision, record.identity, record.profile,
+                                       record.content_hash, signer, public)
+
+    def check(rows):
+        return ef.verify_statement(statement, rows, record.profile, record.content_hash,
+                                   public, lens_identity=record.identity)
+
+    for selection in (decisions, forged[1:]):
+        result = check(selection)
+        assert result["ok"] is False
+        assert any("not the unbroken chain" in p for p in result["problems"])
+    whole = check(forged)
+    assert whole["ok"] is False
+    assert any("does not recheck" in p for p in whole["problems"])
+
+
 def test_a_revocation_reaches_only_the_counterparty_whose_lens_it_names(desk):
     """Two counterparties share a ledger under the same lens name and
     version, and the same reviewer is on both rosters. Revoking the reviewer

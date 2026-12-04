@@ -514,8 +514,8 @@ def test_step_6_changed_factor_list_under_the_same_version_is_refused(light):
 def statement_case(light):
     if "statement_case" not in _RUN:
         private, public = tc.generate_signing_keypair()  # generated here, never stored
-        rows = _decisions(light["after_step_4"])
-        denied = rows[-1]["current_hash"]                # the reviewed break of step 4
+        rows = light["after_step_4"]
+        denied = _decisions(rows)[-1]["current_hash"]    # the reviewed break of step 4
         statement = ef.build_statement(
             rows, denied, light["identity"], PROFILE, light["inserted"]["cassette_hash"],
             private, public)
@@ -542,14 +542,14 @@ def test_step_7_statement_verifies_with_the_public_key_only(light, statement_cas
         "reserves_months band 3, which is at least as strong on every declared factor")
     earlier = statement["earlier_decisions"]
     assert earlier["compared"] == CONSISTENT_DECISIONS
-    approved = sum(1 for row in statement_case["rows"][:-1]
+    approved = sum(1 for row in _decisions(statement_case["rows"])[:-1]
                    if _entry(row, light)["outcome"] == bp.OUTCOME_FAVOURABLE)
     # every earlier approval was for a case no stronger than this one
     assert earlier["favourable_for_a_case_no_stronger"] == {bp.STATUS_CONSISTENT: approved}
     assert earlier["adverse_for_a_case_at_least_as_strong"] == {}
     assert _check(statement_case, light) == {"ok": True, "problems": []}
     # decisions recorded later (step 8) do not change it
-    assert _check(statement_case, light, rows=_decisions(light["final"]))["ok"] is True
+    assert _check(statement_case, light, rows=light["final"])["ok"] is True
 
 
 def test_step_7_statement_fails_after_any_one_row_is_removed(light, statement_case):
@@ -564,6 +564,8 @@ def test_step_7_statement_fails_after_any_one_row_is_altered(light, statement_ca
     flip = {bp.OUTCOME_FAVOURABLE: bp.OUTCOME_ADVERSE,
             bp.OUTCOME_ADVERSE: bp.OUTCOME_FAVOURABLE}
     for index in range(len(rows)):
+        if rows[index]["record_kind"] != "governance_decision":
+            continue                # only decision rows carry an entry to alter
         altered = copy.deepcopy(rows[index])
         entry = _entry(altered, light)
         entry["outcome"] = flip[entry["outcome"]]
