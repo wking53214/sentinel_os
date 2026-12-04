@@ -386,3 +386,25 @@ def test_a_statement_about_another_version_does_not_verify_under_this_one():
     assert result["sealed"]["ok"] is True and result["replay"]["ok"] is True
     assert result["reasons"] == ["statement: lens identity is not the pinned one"]
     assert result["verdict"] == vp.INCONSISTENT
+
+
+# --- a value that is not a finite number is no value -------------------------
+
+def test_a_nan_or_infinite_factor_value_is_not_banded():
+    """NaN compares false with every cut, so a bisect put it in the top
+    band and the case became binding precedent."""
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        bands, why = bp.bands_for({"score": bad, "debt": 5}, PROFILE)
+        assert bands is None and why == "missing_factor:score", bad
+        record = Record()
+        entry = record.decide({"score": bad, "debt": 5}, "approve")
+        assert entry == bp.not_comparable("missing_factor:score", 0)
+    assert bp.bands_for({"score": 10 ** 400, "debt": 5}, PROFILE)[0] == {"debt": 0, "score": 3}
+
+
+def test_a_factor_list_cannot_be_cut_at_nan_or_infinity():
+    for cuts in ([10, float("nan")], [float("nan")], [10, float("inf")],
+                 [float("-inf"), 10]):
+        profile = copy.deepcopy(PROFILE)
+        profile["factors"]["score"]["bands"] = cuts
+        assert any("finite numbers" in v for v in bp.profile_violations(profile)), cuts

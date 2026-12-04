@@ -74,6 +74,7 @@ from __future__ import annotations
 import base64
 import binascii
 import bisect
+import math
 import json
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
@@ -147,6 +148,15 @@ def _is_public_key(value: Any) -> bool:
         return False
 
 
+def _is_number(value: Any) -> bool:
+    """A finite int or float. NaN and the infinities compare with nothing
+    the way a band cut needs, so they are not values a case can be banded
+    on or a factor list can be cut at."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    return not isinstance(value, float) or math.isfinite(value)
+
+
 def profile_violations(profile: Any) -> List[str]:
     """Every reason this profile cannot be used. Empty means usable."""
     if not isinstance(profile, dict):
@@ -169,10 +179,10 @@ def profile_violations(profile: Any) -> List[str]:
                              f"'{DIRECTION_HIGHER}' or '{DIRECTION_LOWER}'")
             cuts = spec.get("bands")
             if (not isinstance(cuts, list) or not cuts
-                    or any(isinstance(c, bool) or not isinstance(c, (int, float)) for c in cuts)
+                    or any(not _is_number(c) for c in cuts)
                     or any(a >= b for a, b in zip(cuts, cuts[1:]))):
                 found.append(f"factor '{name}' bands must be a non-empty, strictly "
-                             f"increasing list of numbers")
+                             f"increasing list of finite numbers")
 
     for key in ("favourable_values", "adverse_values", "break_reasons",
                 "exception_reasons", "bar_moving_reasons"):
@@ -237,7 +247,7 @@ def bands_for(fields: Mapping[str, Any], profile: Mapping[str, Any]
     bands: Dict[str, int] = {}
     for name in sorted(profile["factors"]):
         value = fields.get(name)
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
+        if not _is_number(value):
             return None, f"{CAUSE_MISSING_FACTOR}{name}"
         bands[name] = bisect.bisect_right(profile["factors"][name]["bands"], value)
     return bands, None
