@@ -499,6 +499,133 @@ def test_recheck_trusts_recorded_facts_and_checks_what_follows_from_them():
     assert result["ok"] is False and result["mismatches"][0]["hash"] == "h1"
 
 
+# --- the index ---------------------------------------------------------------
+
+def _stream(count):
+    """A long, deterministic run with every kind of decision in it: no chance,
+    no clock. Roughly one decision in seven goes against a simple rule, and
+    some of those carry a review."""
+    reviews = [None, None,
+               {"reason": "fraud_indicator", "reviewer": "j.ortiz"},
+               {"reason": "compensating_assets", "reviewer": "j.ortiz"},
+               {"reason": "policy_bar_lowered", "reviewer": "credit.committee"}]
+    for i in range(count):
+        fields = {"credit_score": 590 + (i * 53) % 200, "dti": 18 + (i * 17) % 32,
+                  "ltv": 62 + (i * 29) % 38}
+        qualifies = fields["credit_score"] >= 660 and fields["dti"] < 36 and fields["ltv"] < 90
+        if i % 7 == 3:
+            qualifies = not qualifies
+        yield fields, ("approve" if qualifies else "deny"), reviews[(i * 3) % len(reviews)]
+
+
+@pytest.mark.parametrize("baseline", [[], [{"credit_score": 2, "dti": 1, "ltv": 1}]])
+def test_index_gives_exactly_the_entry_the_plain_rule_gives(baseline):
+    profile = dict(copy.deepcopy(PROFILE), baseline_bar=baseline)
+    book = Book(profile)
+    statuses = set()
+    for fields, decision, review in _stream(400):
+        pool = bp.precedents_from_rows(book.rows, book.lens.identity)
+        bands, _ = bp.bands_for(fields, profile)
+        plain = bp.evaluate(bands, bp.outcome_of({"decision": decision}, profile),
+                            review, pool, profile)
+        assert book.decide(fields, decision, review) == plain
+        statuses.add(plain["status"])
+    assert statuses == {bp.STATUS_CONSISTENT, bp.STATUS_BREAK_UNEXPLAINED,
+                        bp.STATUS_BREAK_ACKNOWLEDGED, bp.STATUS_EXCEPTION_UNEXPLAINED,
+                        bp.STATUS_EXCEPTION_ACKNOWLEDGED}
+    # and the replay, which never uses the index, agrees with every row
+    assert bp.recheck_rows(book.rows, book.lens.identity, profile) == {
+        "ok": True, "checked": 400, "mismatches": []}
+
+
+def test_index_keeps_only_the_frontier_of_each_side():
+    index = bp.PrecedentIndex("regulatory:x:1", PROFILE)
+    weak = {"credit_score": 1, "dti": 2, "ltv": 2}
+    strong = {"credit_score": 4, "dti": 0, "ltv": 0}
+    for n in range(50):
+        for bands, outcome in ((strong, bp.OUTCOME_FAVOURABLE), (weak, bp.OUTCOME_FAVOURABLE),
+                               (weak, bp.OUTCOME_ADVERSE), (strong, bp.OUTCOME_ADVERSE)):
+            index.add({"hash": f"{outcome}-{n}-{bands['dti']}", "bands": bands,
+                       "outcome": outcome, "binding": True})
+    assert len(index.entries) == 200
+    assert len(index._favourable) == 1 and len(index._adverse) == 1
+    # the weakest approval and the strongest refusal are what bind
+    assert index.assess(weak, bp.OUTCOME_ADVERSE, None)["against_count"] == 50
+    assert index.assess(strong, bp.OUTCOME_ADVERSE, None)["against_count"] == 100
+
+
+def test_index_reads_only_what_it_has_not_seen():
+    book = Book()
+    asked = []
+    read = book.lens._source
+
+    def source(limit):
+        asked.append(limit)
+        return read(limit)
+
+    book.lens._source = source
+    for _ in range(100):
+        book.decide(MIDDLE, "approve")
+    # first use reads the (empty) record once; after that, one small read each
+    assert asked == [bp.PrecedentIndex.FIRST_BATCH] * 100
+    assert PROFILE["pool_limit"] not in asked
+
+    # rows written by someone else, more than one batch of them
+    for n in range(150):
+        book.rows.append({"current_hash": f"other-{n}", "output": copy.deepcopy(
+            book.rows[0]["output"])})
+    del asked[:]
+    assert book.decide(MIDDLE, "approve")["pool_size"] == 250
+    assert asked == [32, 128, 512]
+
+
+def test_index_is_rebuilt_when_the_record_changes_underneath_it():
+    book = Book()
+    for _ in range(5):
+        book.decide(MIDDLE, "approve")
+    assert book.decide(STRONG, "deny")["against_count"] == 5
+    del book.rows[2:]                          # the row it last saw is gone
+    entry = book.decide(STRONG, "deny")
+    assert entry["pool_size"] == 2 and entry["against"] == ["h0", "h1"]
+
+
+def test_a_full_pool_stops_comparing_out_loud_and_drops_nothing():
+    profile = dict(copy.deepcopy(PROFILE), pool_limit=3)
+    book = Book(profile)
+    book.decide(MIDDLE, "approve")
+    book.decide(WEAK, "deny")
+    assert book.decide(STRONG, "deny")["against"] == ["h0"]       # third: still compared
+    material = book.material(STRONG, "deny", subject="app-4")
+    full = book.lens.annotate(material)
+    assert full == {"status": bp.STATUS_NOT_COMPARABLE, "binding": False,
+                    "not_comparable_because": "pool_limit_reached", "pool_size": 3}
+    [finding] = book.lens.review(material)
+    assert finding.classification == "precedent_not_comparable"
+    assert finding.evidence["not_comparable_because"] == "pool_limit_reached"
+    # the oldest precedent is still what binds: nothing slid out of a window
+    assert [p["hash"] for p in book.lens._index.entries] == ["h0", "h1", "h2"]
+    assert bp.recheck_rows(book.rows, book.lens.identity, profile)["ok"] is True
+
+
+def test_the_finding_and_the_sealed_entry_are_one_assessment():
+    book = Book()
+    book.decide(MIDDLE, "approve")
+    material = book.material(STRONG, "deny")
+    reads = book.reads
+    entry = book.lens.annotate(material)       # what the deck does: entry, then findings
+    [finding] = book.lens.review(book.material(STRONG, "deny"))
+    assert book.reads == reads + 1
+    assert finding.evidence["against"] == entry["against"] == ["h0"]
+
+    # an entry kept from before another decision landed is not reused
+    book.lens.annotate(material)
+    book.decide(MIDDLE, "approve")
+    reads = book.reads
+    [finding] = book.lens.review(material)
+    assert book.reads == reads + 1
+    assert finding.evidence["against_count"] == 2
+
+
 # --- the boundary ------------------------------------------------------------
 
 def test_lens_is_not_registered_for_any_worker_to_insert():

@@ -31,9 +31,19 @@ follows; tightening the bar is a new lens version, which starts a new pool.
 Where the record lives. The lens writes nothing (RegulatoryCassette.review
 is read-only by contract). Its per-decision entry is returned by annotate()
 and sealed by the harness into the decision row's hashed `output` mapping
-under "live_lenses" (see GovernanceHarness._write_decision). The pool is
-rebuilt from those rows on every review, and recheck_rows() replays the same
-rule over exported rows so anyone holding them can recompute every status.
+under "live_lenses" (see GovernanceHarness._write_decision). The lens keeps
+an in-memory index of those rows (PrecedentIndex): every comparable entry,
+plus the two frontiers that decide almost every case, the weakest binding
+favourable cases and the strongest binding adverse ones. The index is built
+from the whole record on first use and then only reads rows it has not seen.
+It is a view and never the authority: recheck_rows() replays the plain rule
+over exported rows, without the index, so anyone holding the rows can
+recompute every status and the two must agree.
+
+No precedent is dropped in silence. When the record holds pool_limit
+comparable decisions the lens stops comparing and says so: every further
+decision is recorded as not comparable (pool_limit_reached) with a finding,
+until a new lens version is inserted.
 
 Limits, stated once. The banded factors are taken from the episode as
 submitted: the lens proves the bar was applied evenly to the record, not that
@@ -41,6 +51,7 @@ the record is true. The check and the row write are not one transaction, so
 two concurrent decisions can each pass a check the other would have changed;
 recheck_rows() is the authority and reports that after the fact. The pool
 holds only decisions that were recorded, which today means governed ones.
+The index lives in one process: each worker builds its own from the rows.
 
 This lens is not registered in regulatory_cassettes.LENSES and no worker
 inserts it. It is a first-light capability, exercised by its tests.
@@ -49,6 +60,7 @@ inserts it. It is a first-light capability, exercised by its tests.
 from __future__ import annotations
 
 import bisect
+import json
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from regulatory_cassette_interface import (
@@ -349,6 +361,91 @@ def comparability(rows: Iterable[Mapping[str, Any]], identity: str) -> Dict[str,
             "by_cause": dict(sorted(causes.items()))}
 
 
+class PrecedentIndex:
+    """The pool, held in memory, with the two frontiers that decide a case.
+
+    entries is every comparable entry in row order (what evaluate() takes
+    as its pool). The frontiers are the minimal binding favourable cases
+    and the maximal binding adverse cases: a decision departs from the
+    record only if it does so against one of them, so a consistent decision
+    is settled by looking at the frontiers alone. A departure is then handed
+    to evaluate() over the full pool, so its entry is exactly the one the
+    plain rule gives.
+
+    refresh() catches up from a source that returns the newest `limit`
+    decision rows, oldest first. If the last row this index saw is no longer
+    in the record, the record changed underneath it and the index is rebuilt
+    from scratch.
+    """
+
+    FIRST_BATCH = 32
+
+    def __init__(self, identity: str, profile: Mapping[str, Any]):
+        self.identity = identity
+        self.profile = profile
+        self._baseline = [_strength(point, profile)
+                          for point in profile.get("baseline_bar", [])]
+        self.reset()
+
+    def reset(self) -> None:
+        self.entries: List[Dict[str, Any]] = []
+        self.by_hash: Dict[Any, Dict[str, Any]] = {}
+        self.last_hash: Any = None
+        self._favourable: List[Tuple[int, ...]] = []    # weakest binding favourable
+        self._adverse: List[Tuple[int, ...]] = []       # strongest binding adverse
+
+    def add(self, entry: Dict[str, Any]) -> None:
+        self.entries.append(entry)
+        self.by_hash[entry["hash"]] = entry
+        if not entry["binding"]:
+            return
+        strength = _strength(entry["bands"], self.profile)
+        if entry["outcome"] == OUTCOME_FAVOURABLE:
+            if not any(_at_least(strength, held) for held in self._favourable):
+                self._favourable = [held for held in self._favourable
+                                    if not _at_least(held, strength)] + [strength]
+        elif not any(_at_least(held, strength) for held in self._adverse):
+            self._adverse = [held for held in self._adverse
+                             if not _at_least(strength, held)] + [strength]
+
+    def refresh(self, source: Callable[[int], Iterable[Mapping[str, Any]]]) -> None:
+        batch = self.FIRST_BATCH
+        while True:
+            rows = list(source(batch))
+            position = None
+            if self.last_hash is not None:
+                position = next((i for i in range(len(rows) - 1, -1, -1)
+                                 if rows[i].get("current_hash") == self.last_hash), None)
+            if position is not None:
+                unseen = rows[position + 1:]
+                break
+            if len(rows) < batch:           # the whole record is in hand
+                self.reset()
+                unseen = rows
+                break
+            batch *= 4
+        for entry in precedents_from_rows(unseen, self.identity):
+            self.add(entry)
+        if rows:
+            self.last_hash = rows[-1].get("current_hash")
+
+    def assess(self, bands: Mapping[str, int], outcome: str, review: Any) -> Dict[str, Any]:
+        mine = _strength(bands, self.profile)
+        follows = (any(_at_least(mine, held) for held in self._favourable)
+                   or any(_at_least(mine, point) for point in self._baseline))
+        if outcome == OUTCOME_ADVERSE:
+            departs = follows
+        else:
+            departs = not follows and (bool(self._baseline) or any(
+                _at_least(held, mine) for held in self._adverse))
+        if departs:
+            return evaluate(bands, outcome, review, self.entries, self.profile)
+        return {"bands": {name: int(bands[name]) for name in sorted(bands)},
+                "outcome": outcome, "pool_size": len(self.entries),
+                "against": [], "against_count": 0,
+                "status": STATUS_CONSISTENT, "binding": True}
+
+
 def ledger_rows_source(ledger) -> Callable[[int], List[Mapping[str, Any]]]:
     """A precedent source over a ledger's existing decision read path.
 
@@ -404,8 +501,9 @@ class BindingPrecedentLens(RegulatoryCassette):
     sealed before the first decision is checked against it, and a changed
     list under the same version is refused there.
 
-    precedent_source(limit) returns recorded governance_decision rows,
-    oldest first (ledger_rows_source wraps a ledger's own read path).
+    precedent_source(limit) returns the newest `limit` recorded
+    governance_decision rows, oldest first (ledger_rows_source wraps a
+    ledger's own read path). The lens reads it through a PrecedentIndex.
     """
 
     MODES = (MODE_OBSERVER, MODE_LIVE)
@@ -419,6 +517,8 @@ class BindingPrecedentLens(RegulatoryCassette):
         self._source = precedent_source
         self._regulation = regulation
         self._authority = authority
+        self._index: Optional[PrecedentIndex] = None
+        self._pending: Optional[Tuple[str, Any, Dict[str, Any]]] = None
 
     @property
     def identity(self) -> str:
@@ -443,26 +543,51 @@ class BindingPrecedentLens(RegulatoryCassette):
     def validate(self) -> bool:
         return not profile_violations(self._profile)
 
-    def _assess(self, material: DecisionMaterial
-                ) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    def _assess(self, material: DecisionMaterial) -> Tuple[Dict[str, Any], PrecedentIndex]:
         profile = self._profile
-        pool = precedents_from_rows(self._source(profile["pool_limit"]), self.identity)
+        if self._index is None:
+            self._index = PrecedentIndex(self.identity, profile)
+        index = self._index
+        index.refresh(self._source)
+        pool_size = len(index.entries)
         outcome = outcome_of(material.outcome, profile)
         if outcome is None:
-            return not_comparable("outcome_unrecognised", len(pool)), pool
+            return not_comparable("outcome_unrecognised", pool_size), index
         bands, why_not = bands_for(material.input_fields, profile)
         if bands is None:
-            return not_comparable(why_not, len(pool)), pool
+            return not_comparable(why_not, pool_size), index
+        if pool_size >= profile["pool_limit"]:
+            # Never drop old precedent to make room: stop comparing, loudly.
+            return not_comparable("pool_limit_reached", pool_size), index
         review = material.input_fields.get(profile["review_field"])
-        return evaluate(bands, outcome, review, pool, profile), pool
+        return index.assess(bands, outcome, review), index
+
+    @staticmethod
+    def _key(material: DecisionMaterial) -> str:
+        return json.dumps([material.subject_id, material.input_fields, material.outcome],
+                          sort_keys=True, default=str)
 
     def annotate(self, material: DecisionMaterial) -> Dict[str, Any]:
-        """This decision's entry for the hashed record. Read-only."""
-        entry, _ = self._assess(material)
+        """This decision's entry for the hashed record. Read-only.
+
+        The deck asks for the entry and then for the findings of the same
+        decision. The entry is kept for that one following review(), so the
+        finding and the sealed entry are one assessment, not two.
+        """
+        entry, index = self._assess(material)
+        self._pending = (self._key(material), index.last_hash, entry)
         return entry
 
     def review(self, material: DecisionMaterial) -> List[RegulatoryFinding]:
-        entry, pool = self._assess(material)
+        pending, self._pending = self._pending, None
+        index = self._index
+        if (pending is not None and index is not None
+                and pending[0] == self._key(material) and pending[1] == index.last_hash):
+            entry = pending[2]
+        else:
+            entry, index = self._assess(material)
+        pool = [index.by_hash[cited] for cited in entry.get("against", ())
+                if cited in index.by_hash]
         status = entry["status"]
         if status == STATUS_CONSISTENT:
             return []
