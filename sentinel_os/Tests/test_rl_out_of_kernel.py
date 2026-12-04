@@ -30,7 +30,7 @@ def test_ivr_cassette_does_not_enable_rl():
 def test_ivr_version_label_is_new():
     config = IvrCassette().get_config()
     assert config.name == "standard-ivr"
-    assert config.version == "2.0.6"
+    assert config.version == "2.0.9"
     assert config.version not in _USED_IVR_LABELS
 
 
@@ -44,7 +44,7 @@ def test_banking_cassette_does_not_enable_rl():
 def test_banking_version_label_is_new():
     config = BankingCassette().get_config()
     assert config.name == "banking-v1"
-    assert config.version == "2.0.5"
+    assert config.version == "2.0.6"
     assert config.version not in _USED_BANKING_LABELS
 
 

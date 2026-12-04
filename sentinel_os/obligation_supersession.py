@@ -386,11 +386,12 @@ def record_outcomes(twin_client, replica_id: str,
 def main() -> None:
     import argparse
     import json as _json
-    import os
     import time as _time
 
     import httpx
     import psycopg2 as _psycopg2
+
+    from obligation_sweep import ship_token_from_env
 
     ap = argparse.ArgumentParser(
         description="Find every declared loan-modification replacement on "
@@ -401,9 +402,10 @@ def main() -> None:
     ap.add_argument("--receiver-url", required=True,
                     help="Base URL of the twin's receiver API")
     ap.add_argument("--replica-id", required=True)
-    ap.add_argument("--ship-token", default=os.environ.get("SENTINEL_SHIP_TOKEN"),
+    ap.add_argument("--ship-token", default=None,
                     help="Bearer token for the twin's ship-token auth "
-                         "(falls back to the SENTINEL_SHIP_TOKEN env var). "
+                         "(falls back to the SENTINEL_TWIN_SHIP_TOKEN env var, "
+                         "then the older SENTINEL_SHIP_TOKEN). "
                          "Required -- every twin route this script calls is "
                          "auth-gated (see AC-13).")
     ap.add_argument("--domain", default=None,
@@ -414,7 +416,12 @@ def main() -> None:
                          "abandonment on the twin")
     args = ap.parse_args()
     if not args.ship_token:
-        ap.error("--ship-token is required (or set SENTINEL_SHIP_TOKEN) -- "
+        try:
+            args.ship_token = ship_token_from_env()
+        except RuntimeError as exc:
+            ap.error(str(exc))
+    if not args.ship_token:
+        ap.error("--ship-token is required (or set SENTINEL_TWIN_SHIP_TOKEN) -- "
                  "every twin route this script calls is auth-gated (AC-13)")
 
     ledger_conn = _psycopg2.connect(args.ledger_dsn)

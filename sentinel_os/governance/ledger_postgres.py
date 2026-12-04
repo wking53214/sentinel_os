@@ -263,6 +263,18 @@ class PostgreSQLLedger:
                 "default key and no fallback -- see "
                 "governance/authorized_by_attestation.py."
             )
+        # FORTRESS_ENV=production is the repo's production switch (sage_k,
+        # GsaUniversalAdapter and api_key_auth use it the same way). Without
+        # a head anchor, verify_chain reports an emptied ledger as OK, so a
+        # production ledger refuses to start without one, before it opens a
+        # database connection. Outside production nothing changes.
+        if os.getenv("FORTRESS_ENV") == "production" and not self._head_anchor_path():
+            raise RuntimeError(
+                f"Security Exception: a production profile (FORTRESS_ENV=production) "
+                f"requires {HEAD_ANCHOR_ENV}. Without a head anchor an emptied ledger "
+                f"verifies OK. Set it to a writable path outside the database. "
+                f"Refusing to start."
+            )
         # Build the verification key set once at startup so a broken
         # ATTESTATION_KEYS_PREVIOUS / _RETIRED file (set but unreadable) fails
         # here, not silently on the first verify_chain. No-op when nothing is
