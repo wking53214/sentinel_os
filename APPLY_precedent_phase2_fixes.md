@@ -47,6 +47,11 @@ branch. Nothing here wires the lens into a worker.
 | 31 | `COMPLIANCE.md` note for steps 24 to 30; this record extended. | Standing rule 6 and 8 |
 | 32 | The neutral custodian (`twin_custodian.py`) signs an Equal Footing Statement, with a key of its own, only from the customer's sealed replica entries and only on a customer-signed request (`POST /sign-statement`). | Owner-approved build (item 4); design chosen by the owner |
 | 33 | `COMPLIANCE.md` note for step 32; this record extended. | Standing rule 6 and 8 |
+| 34 | A chain row that names no `record_kind` is never read as a decision: `statement_payload` refuses it, and the offline tool reports it as INCONSISTENT. Such a row hashes as a base row, which covers no decision columns. | Retest 3, D1 |
+| 35 | A malformed statement request (body not an object, replica id not text, malformed signature, decision hash not a string, entries that cannot be read) is a logged refusal, not a 500 or a silent framework 422; the request fields are logged as text only, so a NaN can no longer stop `/audit-log` from being served. | Retest 3, D2, D3, D4 and D9 |
+| 36 | The request names a reply key (`reply_pub`, X25519) under the customer's signature, and the statement comes back sealed to it (`sealed_statement`); a refusal names the custodian's own checks (`CustodianRefusal`) or the envelope error, and anything else by its type only. | Retest 3, D5 and D6 |
+| 37 | The custodian's keys file is written to a new owner-only file and swapped in with `os.replace`: a failed write keeps the keys already there, and a loose-mode file is replaced by a 0600 one. | Retest 3, D7 and D8 |
+| 38 | Custodian and test docstrings corrected on what the customer's signature proves; `COMPLIANCE.md` note for steps 34 to 37; this record extended. | Retest 3 notes; standing rule 6 and 8 |
 
 ## Pre-existing tests edited (rule 6)
 
@@ -60,7 +65,11 @@ branch. Nothing here wires the lens into a worker.
 | 13 | `Tests/test_floor_policy.py`, the same `KNOWN_FLOORS` assertion | Now lists the strictness floor too. |
 | 25 | `Tests/test_binding_precedent_first_light.py`, the step 7 `statement_case` fixture and its three tests | They built and checked statements over `_decisions(...)` rows, the input step 25 refuses. They now pass the chain as read (the decision is still its last decision row), count approvals over its decision rows, and the alteration loop skips rows that carry no entry. No assertion changed. |
 
-No other pre-existing test was edited. One pre-existing test failed during the
+No other pre-existing test was edited. Step 36 also changed tests that step 32
+added on this branch (not pre-existing on `main`): `Tests/test_custodian_statement.py`
+signs and sends the new `reply_pub` field and opens the sealed reply where it
+read the statement in the clear. No assertion about the statement changed.
+Step 38 rewords one of their docstrings (limit 20). One pre-existing test failed during the
 run and was not edited: `test_step_4_operator_cannot_write_an_acknowledgment_the_reviewer_did_not_sign`
 failed on the first database run after step 4. The test was right; the fix
 was changed (the step 4 follow-up commit).
@@ -112,7 +121,7 @@ already accurate.
 
 ## Not independently checked
 
-Steps 3 to 10 were retested by a verifier that did not write them. A second verifier that did not write them then retested steps 12, 13, 14 to 17, 19, 20 and 22 and the merge with #161 (34 attack tests): it found 9 defects, D1 to D9, none of which let a forged acknowledgment past the offline tool on a full export; steps 24 to 30 fix them. Step 32 (the custodian's statement signing) has only its author's tests. Steps 24 to 30 themselves have only their author's tests, plus the retester's file, which passes 33 of its 34 items after them (the 34th stops at its own precondition: it asserts the old, unscoped example is still in the revocation command's help, which step 26 removed). The retester's file is not committed; its attacks are carried by the new regression tests. The revocation row is hashed the way the floor marker is, with the same disclosed deviation from the letter of standing rule 3 (limit 12 below). Revocation has no un-revoke, and a revocation recorded between a decision's check and its write can make an honest row replay as a mismatch (limit 4).
+Steps 3 to 10 were retested by a verifier that did not write them. A second verifier that did not write them then retested steps 12, 13, 14 to 17, 19, 20 and 22 and the merge with #161 (34 attack tests): it found 9 defects, D1 to D9, none of which let a forged acknowledgment past the offline tool on a full export; steps 24 to 30 fix them. Step 32 (the custodian's statement signing) was then retested by a third verifier that did not write it (27 attack tests): it found 9 defects, D1 to D9, none of which let a statement be signed over rows the customer did not submit; steps 34 to 37 fix them. Its file uses the request shape from before step 36; a copy changed only to send and sign `reply_pub` and to open the sealed reply passes all 27 after step 37. Steps 34 to 37 have no other independent check. The retester's files are not committed; their attacks are carried by the new regression tests. Steps 24 to 30 themselves have only their author's tests, plus the retester's file, which passes 33 of its 34 items after them (the 34th stops at its own precondition: it asserts the old, unscoped example is still in the revocation command's help, which step 26 removed). The retester's file is not committed; its attacks are carried by the new regression tests. The revocation row is hashed the way the floor marker is, with the same disclosed deviation from the letter of standing rule 3 (limit 12 below). Revocation has no un-revoke, and a revocation recorded between a decision's check and its write can make an honest row replay as a mismatch (limit 4).
 
 ## Known limits, not fixed here
 
@@ -188,6 +197,20 @@ Steps 3 to 10 were retested by a verifier that did not write them. A second veri
     reference implementation's: file-backed, and replica registration is
     unauthenticated (true before this work; a production custodian fronts
     it with its own customer authentication).
+20. Because registration is unauthenticated, the customer's signature on a
+    statement request proves only that the requester holds the key
+    registered for that replica. Anyone who can reach the custodian, an
+    operator included, can register a key of their own and then ask. Step 32
+    said "the operator cannot"; step 38 corrects that. Until registration is
+    authenticated, that claim holds only as far as the custodian's network
+    boundary holds.
+21. The custodian puts no cap on a request body's size or on the number of
+    entries, and its handling of concurrent requests was not tested beyond
+    the lock around the log, the nonces and the keys.
+22. `/decrypt` still logs `primary_id` as given, so a refused decrypt
+    request carrying NaN there can stop `/audit-log` from being served (true
+    before this work; step 35 closes the same hole for `/sign-statement`
+    only).
 
 ## What the two new floors change, and do not
 

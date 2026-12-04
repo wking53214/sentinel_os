@@ -36,6 +36,13 @@ use to whoever submits it. A refusal's reason names only the custodian's
 own checks, never text read from the sealed rows, since the log is public.
 Every request, granted or refused, is logged as for decryption.
 
+What the customer's signature is worth rests on the key the custodian has
+registered for that replica. Registration here is unauthenticated, so anyone
+who can reach the custodian (an operator included) can register a key of
+their own for a replica, and a statement request signed with it is then
+accepted. Until registration is authenticated, "only the customer can ask"
+holds only as far as the custodian's network boundary holds.
+
 Reference implementation notes: registration is unauthenticated and state is
 file-backed JSON/JSONL under ~/custodian; a production custodian fronts this
 with its own customer authentication and durable storage. The wire contract

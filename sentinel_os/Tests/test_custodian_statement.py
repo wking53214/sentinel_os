@@ -173,8 +173,10 @@ def test_the_custodian_vouches_for_the_rows_it_is_given_not_for_the_true_history
     reason and a name are a valid sign-off), the rows chain and replay, and
     the custodian signs what they say. That statement then fails against
     the true record, which is where a rewrite is caught. The custodian's
-    part is that only the customer can submit rows, signed over their
-    digest, so the operator cannot."""
+    part is that only the holder of the replica's registered key can submit
+    rows, signed over their digest. Registration is unauthenticated in this
+    reference implementation, so that holds only while no one else can
+    register a key for the replica."""
     record = desk["record"]
     rows = copy.deepcopy(record.rows)
     record.entry(rows, -1).update(status=bp.STATUS_BREAK_ACKNOWLEDGED,
