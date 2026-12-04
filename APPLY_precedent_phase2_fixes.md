@@ -37,6 +37,14 @@ branch. Nothing here wires the lens into a worker.
 | Merge | `main` @ `7ff6d26` merged in (not a numbered step). Two textual conflicts and one semantic one; see "The merge with main". | Owner's chosen order: #161 first |
 | 22 | Two tests, no code: a revocation reaches only the counterparty whose lens it names; a statement checked under another counterparty's identity is refused, not raised. | Author, after the merge |
 | 23 | `COMPLIANCE.md` note for the merge; this record extended. | Standing rule 6 and 8 |
+| 24 | Strictness floor: a refusal that names no mode (the governor failed and the decision failed closed) is neither reported nor allowed to lower the floor. An approval naming no mode is still reported. | Retest 2, D1 |
+| 25 | A statement is checked against the unbroken chain from its first row; a selection (decision rows only, or a chain cut at the front) is refused, so a revocation row cannot be left out. | Retest 2, D2 |
+| 26 | The revocation command refuses a lens identity that names no counterparty and shows a scoped example; the ledger and the command refuse names with stray spaces. | Retest 2, D3 and D4 |
+| 27 | A revocation counts on a lens that declares no reviewer roster. | Retest 2, D5 |
+| 28 | A lens name or version containing `:` is refused at validation; the replay refuses an identity that names no counterparty. | Retest 2, D6 and D8 |
+| 29 | `verify_statement` reports a counterparty mismatch as a problem instead of raising. | Retest 2, D7 |
+| 30 | `verify_chain` on an empty ledger returns every floor key. | Retest 2, D9 |
+| 31 | `COMPLIANCE.md` note for steps 24 to 30; this record extended. | Standing rule 6 and 8 |
 
 ## Pre-existing tests edited (rule 6)
 
@@ -48,6 +56,7 @@ branch. Nothing here wires the lens into a worker.
 | 12 | `Tests/test_floor_policy.py`, `test_the_marker_is_hashed_through_the_one_shared_list` | `KNOWN_FLOORS` now lists the evidence floor. |
 | 12 | `Tests/test_floor_policy.py`, three uses of `"evidence"` as the example of an unknown floor name | Now `"no_such_floor"`. |
 | 13 | `Tests/test_floor_policy.py`, the same `KNOWN_FLOORS` assertion | Now lists the strictness floor too. |
+| 25 | `Tests/test_binding_precedent_first_light.py`, the step 7 `statement_case` fixture and its three tests | They built and checked statements over `_decisions(...)` rows, the input step 25 refuses. They now pass the chain as read (the decision is still its last decision row), count approvals over its decision rows, and the alteration loop skips rows that carry no entry. No assertion changed. |
 
 No other pre-existing test was edited. One pre-existing test failed during the
 run and was not edited: `test_step_4_operator_cannot_write_an_acknowledgment_the_reviewer_did_not_sign`
@@ -101,7 +110,7 @@ already accurate.
 
 ## Not independently checked
 
-Steps 3 to 10 were retested by a verifier that did not write them. Steps 12 and 13 (the two new floors), 14 to 17 (the fixes the retest led to), 19 and 20 (revocation) and 22 (the two tests written after the merge) have only their author's tests. How this branch's work behaves together with #161's counterparty scoping has been checked only by step 22 and by the full suite. The revocation row is hashed the way the floor marker is, with the same disclosed deviation from the letter of standing rule 3 (limit 12 below). Revocation has no un-revoke, and a revocation recorded between a decision's check and its write can make an honest row replay as a mismatch (limit 4).
+Steps 3 to 10 were retested by a verifier that did not write them. A second verifier that did not write them then retested steps 12, 13, 14 to 17, 19, 20 and 22 and the merge with #161 (34 attack tests): it found 9 defects, D1 to D9, none of which let a forged acknowledgment past the offline tool on a full export; steps 24 to 30 fix them. Steps 24 to 30 themselves have only their author's tests, plus the retester's file, which passes 33 of its 34 items after them (the 34th stops at its own precondition: it asserts the old, unscoped example is still in the revocation command's help, which step 26 removed). The retester's file is not committed; its attacks are carried by the new regression tests. The revocation row is hashed the way the floor marker is, with the same disclosed deviation from the letter of standing rule 3 (limit 12 below). Revocation has no un-revoke, and a revocation recorded between a decision's check and its write can make an honest row replay as a mismatch (limit 4).
 
 ## Known limits, not fixed here
 
@@ -150,6 +159,25 @@ Steps 3 to 10 were retested by a verifier that did not write them. Steps 12 and 
     part of it. Where two counterparties share a ledger, revoking a reviewer
     for one does not revoke them for the other: a compromised key needs one
     revocation row per counterparty lens. `--show` lists one lens at a time.
+14. Two counterparties' workers on one node report each other's decisions as
+    UNSCREENED under the lens floor, so an enforced lens floor fails an
+    honest ledger that two counterparties share (found by retest 2, not
+    counted as a defect: limit 8 already makes a shared ledger a condition).
+    #161's docstring presents two counterparties on one ledger as supported;
+    with an enforced lens floor they are not, on one node.
+15. The revocation command refuses an identity that names no counterparty;
+    `PostgreSQLLedger.record_reviewer_revocation` itself still accepts any
+    trimmed identity string, so a caller that skips the command can record a
+    revocation that matches no lens. A misspelt but well-formed identity is
+    accepted by both.
+16. The statement's link check reads `previous_hash` where a row carries it
+    and skips a row that carries none; every export and sealed chain carries
+    it. It checks links, not hashes: the rows must still be verified as a
+    chain (`verify_chain` or `twin_custody.verify_rows`), as the module says.
+17. On a lens with no roster a sign-off is a name; a revocation stops that
+    name, not a person who signs under another one.
+18. Neither the customer's witness nor the offline tool evaluates the
+    evidence or strictness floor (the same kind of gap as limit 7).
 
 ## What the two new floors change, and do not
 
@@ -158,5 +186,7 @@ Neither floor stops anything from being written, and neither changes `ok` until 
 ## Gates
 
 Run after step 20, before this record's last commit: full suite 1493 passed, 22 skipped, 0 failed (the 22 skips are the baseline: research mode off and no Census key); ruff exit 0; bandit exit 0. The doc freshness gate is run after this record is committed and reported in the session's phase status.
+
+Run again after steps 24 to 30, before step 31's commit: full suite 1557 passed, 22 skipped (the baseline), 0 failed; ruff exit 0; bandit exit 0. The doc freshness gate is run after step 31 is committed.
 
 Run again after the merge with `main` @ `7ff6d26` and step 22, before step 23's commit: full suite 1541 passed, 22 skipped, 0 failed (the same 22 baseline skips; the count rose because `main` brought #160's and #161's tests and step 22 added two); ruff exit 0; bandit exit 0. The doc freshness gate is run after step 23 is committed and reported in the session's phase status.
