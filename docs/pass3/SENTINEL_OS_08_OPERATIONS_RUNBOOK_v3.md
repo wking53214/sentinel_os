@@ -540,10 +540,10 @@ Each is something this procedure needs that the repository does not provide. Non
 7. No tool to show the replica's decrypted copy of a row beside the primary's (§12.5).
 8. A lone content hash mismatch cannot be classified as edit or corruption from the code (§12.4).
 9. No notification path beyond `SECURITY.md` for software defects: no paging, contact list or customer notification step.
-10. `verify_chain` catches a full wipe only through the head anchor: with no anchor configured, or with the anchor file removed as well, `verify_ledger.py` still reports an empty table as `OK` with zero entries (§12.1).
+10. `verify_chain` catches a full wipe only through the head anchor: with no anchor configured, or with the anchor file removed as well, `verify_ledger.py` still reports an empty table as `OK` with zero entries (§12.1). Under `FORTRESS_ENV=production` the ledger refuses to start without `ICEBERG_LEDGER_ANCHOR_PATH`, so a production profile always has an anchor configured; removing the anchor file together with the rows is still not caught, and no off-host anchor exists.
 
 ---
 
 **End of Document 8.**
 
-`FACT` Grounded solely in the four source documents at repository state `68cadfb`, except §12, which was added on 2026-12-04 and is grounded in the live code at `7ff6d26`; the `entries` note in §12.1 and item 10 of §12.7 were revised the same day for the empty-table anchor check (`APPLY_history_sweep_round_3.md`, Step 2). No procedure has been invented, inferred from convention, or reconstructed. Sections marked `UNKNOWN` are empty because the source material is silent, and are listed rather than omitted so that the silence is visible.
+`FACT` Grounded solely in the four source documents at repository state `68cadfb`, except §12, which was added on 2026-12-04 and is grounded in the live code at `7ff6d26`; the `entries` note in §12.1 and item 10 of §12.7 were revised the same day for the empty-table anchor check (`APPLY_history_sweep_round_3.md`, Step 2), and item 10 again for the production anchor requirement (`APPLY_ship_token_anchor_cassette_labels.md`, Step 2). No procedure has been invented, inferred from convention, or reconstructed. Sections marked `UNKNOWN` are empty because the source material is silent, and are listed rather than omitted so that the silence is visible.
