@@ -753,10 +753,12 @@ def recheck_rows(rows: Iterable[Mapping[str, Any]], identity: str,
     reported and is not taken as precedent.
 
     Raises ValueError when identity does not name the profile's
-    counterparty: replaying one counterparty's rule over another's pool
-    would answer a question nobody asked.
+    counterparty, or names none (an unscoped identity, which no lens has
+    since counterparties were scoped): replaying one counterparty's rule
+    over another's pool would answer a question nobody asked.
     """
-    if counterparty_of(identity) != profile.get(COUNTERPARTY_KEY):
+    named = counterparty_of(identity)
+    if named is None or named != profile.get(COUNTERPARTY_KEY):
         raise ValueError(f"identity {identity!r} does not name the profile's "
                          f"{COUNTERPARTY_KEY} {profile.get(COUNTERPARTY_KEY)!r}")
     pool: List[Dict[str, Any]] = []
@@ -874,6 +876,12 @@ class BindingPrecedentLens(RegulatoryCassette):
         return f"{self.IDENTITY_DOMAIN}:{name}:{self._version}"
 
     def get_config(self) -> RegulatoryCassetteConfig:
+        for part, value in (("name", self._name), ("version", self._version)):
+            if ":" in str(value):
+                # ':' separates the identity's parts; one inside a part makes
+                # an identity counterparty_of() and the replay cannot read
+                raise ValueError(f"lens {part} {value!r} contains ':', which separates "
+                                 f"the parts of the lens identity")
         return RegulatoryCassetteConfig(
             name=scoped_name(self._name, self._profile),
             version=self._version,

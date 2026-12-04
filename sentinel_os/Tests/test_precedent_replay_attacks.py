@@ -19,6 +19,8 @@ import importlib.util
 import json
 import os
 
+import pytest
+
 import twin_custody as tc
 from cassette_forensics import compute_cassette_hash
 from regulatory_cassette_interface import DecisionMaterial, validate_regulatory_cassette
@@ -529,6 +531,34 @@ def test_a_statement_checked_under_another_counterparty_is_refused_not_raised():
                                   lens_identity=record.identity)
     assert renamed["ok"] is False
     assert "signature does not verify under the pinned key" in renamed["problems"]
+
+
+@pytest.mark.parametrize("name, version", [
+    ("mortgage:precedent", "1.0"), ("mortgage_precedent", "2026:1")])
+def test_a_lens_whose_name_or_version_holds_the_separator_is_refused(name, version):
+    """':' separates the parts of a lens identity. A lens with one inside
+    its name or version would run and seal entries under an identity the
+    replay cannot read, so the record could never be checked. It is refused
+    at validation, before it screens anything."""
+    lens = bp.BindingPrecedentLens(name=name, version=version, profile=copy.deepcopy(PROFILE),
+                                   precedent_source=lambda limit: [],
+                                   regulation="reg", authority="test")
+    with pytest.raises(Exception, match="failed validation"):
+        validate_regulatory_cassette(lens)
+
+
+@pytest.mark.parametrize("change", [
+    lambda p: p.pop("counterparty_id"), lambda p: p.update(counterparty_id=None)])
+def test_the_replay_refuses_an_identity_that_names_no_counterparty(change):
+    """A profile naming no counterparty and an identity naming none agree
+    with each other, and are still refused: since counterparty scoping no
+    lens has an unscoped identity, so there is no pool to replay."""
+    record = Record()
+    record.decide(MIDDLE, "approve")
+    profile = copy.deepcopy(PROFILE)
+    change(profile)
+    with pytest.raises(ValueError, match="does not name"):
+        bp.recheck_rows(record.rows, "regulatory:mortgage_precedent:1.0", profile)
 
 
 def test_a_statement_that_cannot_be_checked_is_a_verdict_not_a_traceback():
