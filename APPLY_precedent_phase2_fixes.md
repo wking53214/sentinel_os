@@ -1,0 +1,105 @@
+# Delivery record: fixes from the independent check of Binding Precedent
+
+Branch `claude/new-session-k4aims`, from `main` @ `2ee4ab2`. Date: December 4, 2026.
+
+The Binding Precedent work (sentinel_os #157) was checked on `main` by three
+verifiers that did not write it (RACE Phase 2). This record covers what was
+fixed as a result, and two small pieces of earlier-agreed work that share the
+branch. Nothing here wires the lens into a worker.
+
+## Steps
+
+| Step | What changed | Found by |
+|---|---|---|
+| 1 | The three fault-injection switches left `twin_shipper.py` and `twin_sync_worker.py` for test-only wrappers (`Tests/twin_fault_shipper.py`, `Tests/twin_fault_sync_worker.py`). | Earlier review |
+| 2 | `scripts/record_floor_policy.py`: a command to arm, show and release a floor, naming who did. | Earlier review |
+| 3 | The replay reads the hashed column (`decision_output`) when a row carries both names for it. | Rule verifier |
+| 4 | A reviewer's signature is checked against the person the row itself is about. Follow-up commit: an entry relabelled for someone else replays as unexplained, as before. | Rule verifier |
+| 5 | An entry recorded as not comparable is checked as far as the rows allow; the tool prints every cause. | Rule verifier |
+| 6 | An entry the rule could not have written is reported, not a crash. | Rule verifier |
+| 7 | `verify_statement` requires the verifier's own lens identity. | Rule verifier |
+| 8 | NaN and infinite values are not banded and not accepted as band cuts. | Rule and database verifiers |
+| 9 | `verify_chain` reports, and goes on, when a stored cell holds a bare JSON scalar. | Ledger verifier |
+| 10 | Test only: the replay's pool holds what the rule gives, not a recorded `binding`. | Mutation run |
+| 11 | `COMPLIANCE.md` re-read and restamped; this record. | Doc freshness gate |
+
+## Pre-existing tests edited (rule 6)
+
+| Step | Test | Edit |
+|---|---|---|
+| 1 | `sentinel_os/test_twin_live.py`, helpers `ship()` and `sync()` | Choose the test-only wrapper when a fault is asked for; `TWIN_SHIPPER_ONEROW=1` becomes `--batch 1`. |
+| 7 | `Tests/test_equal_footing.py`, helper `_verify` and one direct call | Pass the new required `lens_identity`. |
+| 7 | `Tests/test_binding_precedent_first_light.py`, helper `_check` | Pass the new required `lens_identity`. |
+
+No other pre-existing test was edited. One pre-existing test failed during the
+run and was not edited: `test_step_4_operator_cannot_write_an_acknowledgment_the_reviewer_did_not_sign`
+failed on the first database run after step 4. The test was right; the fix
+was changed (the step 4 follow-up commit).
+
+## Order of work, stated plainly
+
+The database was in use by the independent check while steps 1 to 9 were
+written. Their in-memory tests were run at each step; their database tests
+were first run after step 10. That first run found the step 4 failure above
+and nothing else.
+
+## Correction to the earlier record
+
+`APPLY_binding_precedent_first_light.md` says a statement "fails after
+altering any one of" the rows. That is too wide. `verify_statement` checks a
+statement against the lens entries in the decision rows it is given; it does
+not recompute row hashes, so removing a non-decision row, or altering a field
+outside the lens entry, does not make it fail. Those are caught by the row
+check (`twin_custody.verify_rows`, `verify_chain`), which
+`tools/verify_precedent.py` runs alongside. The module's own docstring was
+already accurate.
+
+## Known limits, not fixed here
+
+1. The replay trusts what the writer sealed about the case: its bands, its
+   outcome, and that a factor was missing or an outcome unrecognised. It
+   proves a record follows from itself, not that the recorded facts are the
+   true facts. What bounds the writer is the code-hash floor, the
+   not-compared counts the tool prints, and `on_not_comparable: block`.
+2. With `on_break: block`, `on_not_comparable` still defaults to `flag`, so
+   leaving a factor out turns a blocked denial into a flagged one. Set
+   `on_not_comparable: block` in any profile that blocks. To be settled
+   before blocking is ever enabled.
+3. A reviewer's signature covers the person, the banded facts, the outcome
+   and the reason, and nothing unique to one decision. A second decision for
+   the same person with the same banded facts and outcome can carry it again.
+4. Check and write are separate steps: two workers deciding at the same
+   moment can each record a decision the other would have made a break. The
+   replay reports it afterwards; nothing reports it live. Accepted while the
+   lens is watch-only.
+5. The first decision sets the bar. A real profile should declare a
+   `baseline_bar`.
+6. On the live path a malformed stored entry makes the lens raise (it fails
+   closed). The tool does not check that decision rows come after the lens
+   insertion row.
+7. The customer's witness (`twin_custody.verify_rows`) does not evaluate the
+   lens floor or the floor marker; only `verify_chain` and the offline tool
+   do. A witness still on code from before #157 reports an honest floor
+   marker as TAMPERED, so the witness must be upgraded before anyone records
+   a marker.
+8. A removal row lowers the lens floor for every node on that ledger, and a
+   new node name starts with no floor. Sound for one ledger per client; a
+   condition for any shared ledger. The same holds for the casebook: one
+   lens identity per customer.
+9. On contract-path rows, `reason` and `node` are not hashed (true before
+   this work). The floor marker's deciding fields are.
+10. The repository ratchet is a tripwire for accidental additions, not a
+    scan an adversary cannot spell around.
+11. Any edit to a governance code module changes every cassette's code hash,
+    so a deployment with bound versions must bump them when it takes this.
+12. The floor marker's fields are hashed through `CONTRACT_CANONICAL_FIELDS`,
+    the existing shared list for contract-path rows, not through `output` or
+    `OPTIONAL_HASHED_FIELDS`. No second list and no new column, but by the
+    letter of standing rule 3 it is a deviation, disclosed in #157 and again
+    here.
+
+## Gates on the final commit
+
+See the phase status in the session that produced this branch: full suite,
+ruff, bandit and the doc freshness gate are run after this record is
+committed, and their results are reported there, not asserted here.
