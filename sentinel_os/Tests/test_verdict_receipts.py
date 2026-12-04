@@ -599,6 +599,24 @@ def test_e_deleting_the_last_three_rows_is_truncated(tmp_path, monkeypatch):
         ledger.close()
 
 
+def test_e_an_emptied_ledger_is_truncated_under_its_anchor(tmp_path, monkeypatch):
+    """Every row deleted: the empty table must not verify as OK while the
+    anchor says it held rows (it used to return ok with 0 entries before
+    the anchor was read)."""
+    ledger, path = _anchored_ledger(tmp_path, monkeypatch)
+    try:
+        sealed = tc.read_head_anchor(path)["entries"]
+        _delete_last_rows(sealed)
+        assert _count() == 0
+        result = ledger.verify_chain(mode="audit")
+        assert result["ok"] is False and result["entries"] == 0
+        assert result["violations"] == [
+            f"Chain: TRUNCATED (the chain holds 0 row(s) but the anchor sealed {sealed}; "
+            f"{sealed} row(s) are missing from the tail)"]
+    finally:
+        ledger.close()
+
+
 def test_anchor_location_is_proven_at_boot(tmp_path, monkeypatch):
     _enforcement_on(monkeypatch)
     monkeypatch.setenv(tc.HEAD_ANCHOR_ENV, str(tmp_path / "no-such-dir" / "ledger.anchor"))
