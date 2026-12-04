@@ -8,11 +8,13 @@ strings neither repo has used for other code.
 """
 
 from cassette_schema import validate_cassette
+from cassettes.banking_cassette import BankingCassette
 from cassettes.ivr_cassette import IvrCassette
 
 # Labels already used for "standard-ivr": the kernel's own up to 2.0.3, and
 # GSA-815's copy of the IVR cassette at 2.0.4 and 2.0.5.
 _USED_IVR_LABELS = {"1.0.0", "1.1.0", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.0.5"}
+_USED_BANKING_LABELS = {"1.0.0", "1.1.0", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "2.0.4"}
 
 
 def test_ivr_cassette_does_not_enable_rl():
@@ -27,3 +29,17 @@ def test_ivr_version_label_is_new():
     assert config.name == "standard-ivr"
     assert config.version == "2.0.6"
     assert config.version not in _USED_IVR_LABELS
+
+
+def test_banking_cassette_does_not_enable_rl():
+    assert "rl" not in BankingCassette.CAPABILITIES
+    assert not hasattr(BankingCassette, "compute_reward")
+    assert sorted(validate_cassette(BankingCassette()).snapshot()["capabilities"]) == [
+        "routing_topology", "self_healing"]
+
+
+def test_banking_version_label_is_new():
+    config = BankingCassette().get_config()
+    assert config.name == "banking-v1"
+    assert config.version == "2.0.5"
+    assert config.version not in _USED_BANKING_LABELS
