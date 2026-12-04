@@ -39,7 +39,8 @@ LEVELS: Tuple[str, ...] = (LEVEL_ENFORCED, LEVEL_REPORT)
 # One name per floor the verifier knows how to check. A floor is added here
 # in the same change that adds its check.
 LENS_FLOOR = "lens"
-KNOWN_FLOORS: Tuple[str, ...] = (LENS_FLOOR,)
+EVIDENCE_FLOOR = "evidence"
+KNOWN_FLOORS: Tuple[str, ...] = (LENS_FLOOR, EVIDENCE_FLOOR)
 
 
 def policy_of_row(row: Mapping[str, Any]) -> Optional[Tuple[str, str]]:

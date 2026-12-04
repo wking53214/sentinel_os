@@ -102,7 +102,7 @@ def test_a_marker_that_names_no_one_changes_nothing(who):
 
 
 def test_a_marker_for_another_floor_or_an_unknown_level_changes_nothing():
-    for odd in (marker(2, fp.LEVEL_ENFORCED, floor="evidence"), marker(2, "strict"),
+    for odd in (marker(2, fp.LEVEL_ENFORCED, floor="no_such_floor"), marker(2, "strict"),
                 dict(marker(2, fp.LEVEL_ENFORCED), data=None),
                 dict(marker(2, fp.LEVEL_ENFORCED), data="enforced")):
         assert enforced([decision(1, [L1]), odd, decision(3)]) == [(3, None)]
@@ -117,7 +117,7 @@ def test_the_marker_does_not_change_which_rows_are_unscreened():
 
 def test_the_marker_is_hashed_through_the_one_shared_list():
     assert CONTRACT_CANONICAL_FIELDS[FLOOR_POLICY_RECORD_KIND] == ("floor", "level", "set_at")
-    assert fp.KNOWN_FLOORS == (fp.LENS_FLOOR,)
+    assert fp.KNOWN_FLOORS == (fp.LENS_FLOOR, fp.EVIDENCE_FLOOR)
     assert set(fp.LEVELS) == {fp.LEVEL_ENFORCED, fp.LEVEL_REPORT}
 
 
@@ -252,7 +252,7 @@ def test_release_is_a_second_named_row_and_repeats_write_nothing(marked_ledger):
 
 
 @pytest.mark.parametrize("floor, level, who", [
-    ("evidence", "enforced", OFFICER), (fp.LENS_FLOOR, "strict", OFFICER),
+    ("no_such_floor", "enforced", OFFICER), (fp.LENS_FLOOR, "strict", OFFICER),
     (fp.LENS_FLOOR, "enforced", ""), (fp.LENS_FLOOR, "enforced", "  "),
     (fp.LENS_FLOOR, "enforced", None),
 ])
@@ -274,7 +274,7 @@ def test_marker_row_is_recomputed_by_the_witness_and_an_edit_is_caught(marked_le
     assert row["authorized_by"] == OFFICER
 
     for edit in (lambda r: r["data"].update(level=fp.LEVEL_REPORT),
-                 lambda r: r["data"].update(floor="evidence"),
+                 lambda r: r["data"].update(floor="no_such_floor"),
                  lambda r: r["data"].update(set_at="2020-01-01T00:00:00+00:00"),
                  lambda r: r.update(authorized_by="nobody:in.particular")):
         forged = copy.deepcopy(rows)

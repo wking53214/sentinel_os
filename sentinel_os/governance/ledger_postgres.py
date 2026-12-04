@@ -23,6 +23,7 @@ from .human_selection_v1 import HUMAN_SELECTIONS
 from .floor_policy import (KNOWN_FLOORS, LEVEL_REPORT, LEVELS as FLOOR_LEVELS,
                            enforced_since as floor_enforced_since)
 from .lens_floor import UNSCREENED as LENS_FLOOR_UNSCREENED, lens_floor_findings
+from .evidence_floor import UNEVIDENCED as EVIDENCE_FLOOR_UNEVIDENCED, evidence_floor_findings
 from .authorized_by_attestation import (
     SIGNATURE_FIELD as _AUTHORIZED_BY_SIG_FIELD,
     STATUS_INVALID as _ATT_STATUS_INVALID,
@@ -3582,6 +3583,34 @@ class PostgreSQLLedger:
                         f"Entry {unscreened_id}: {LENS_FLOOR_UNSCREENED} ({detail}; "
                         f"the lens floor has been enforced since entry {enforced_from})")
 
+            # UNEVIDENCED: a decision written with no observed events on a
+            # node whose earlier decisions carried them
+            # (governance/evidence_floor). Read from the hashed input each
+            # decision and observed_event row already carries. A report
+            # under its own key, like UNSCREENED, until a floor_policy row
+            # says the evidence floor is enforced.
+            unevidenced = []
+            def _hashed_input(r):
+                if r[1] not in ("governance_decision", "observed_event"):
+                    return None
+                try:
+                    return self._as_json(r[11])
+                except (ValueError, TypeError):
+                    return None  # unreadable input: already reported above
+
+            for unevidenced_id, detail, enforced_from in evidence_floor_findings(
+                    {"id": r[0], "record_kind": r[1], "node": r[5],
+                     "authorized_by": r[17], "input_data": _hashed_input(r),
+                     "data": _floor_policy_body(r)}
+                    for r in rows):
+                if enforced_from is None:
+                    unevidenced.append(
+                        f"Entry {unevidenced_id}: {EVIDENCE_FLOOR_UNEVIDENCED} ({detail})")
+                else:
+                    violations.append(
+                        f"Entry {unevidenced_id}: {EVIDENCE_FLOOR_UNEVIDENCED} ({detail}; "
+                        f"the evidence floor has been enforced since entry {enforced_from})")
+
             ok = len(violations) == 0
             
             if mode == "strict" and violations:
@@ -3592,6 +3621,7 @@ class PostgreSQLLedger:
                 "entries": len(rows),
                 "violations": violations,
                 "unscreened": unscreened,
+                "unevidenced": unevidenced,
             }
         finally:
             self.pool.putconn(conn)
