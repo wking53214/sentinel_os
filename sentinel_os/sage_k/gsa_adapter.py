@@ -41,6 +41,8 @@ Trust: without a key the chain proves nothing about who built it. Its history
 arrives in the incoming envelope, so a sender can supply a forged but
 consistent chain. Pass `chain_key` (bytes the caller provisions; there is no
 default) to make every link an HMAC-SHA256 that only key holders can produce.
+Without `chain_key` the adapter reads GSA_CHAIN_KEY from the environment; with
+FORTRESS_ENV=production and neither one set, it refuses to start.
 A keyed adapter refuses the anchor re-entry and fork-merge paths, because
 their expected hashes also arrive in the sender's headers and cannot be
 checked.
@@ -53,6 +55,7 @@ import hashlib
 import hmac
 import inspect
 import json
+import os
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any, Callable, Dict, List, Mapping, Optional, Protocol
@@ -139,6 +142,18 @@ class GsaUniversalAdapter:
     ) -> None:
         if chain_key is not None and not chain_key:
             raise ValueError("chain_key must be non-empty bytes, or None for an unkeyed chain")
+        if chain_key is None:
+            # No default key: the key comes from the caller or from GSA_CHAIN_KEY. A production
+            # profile (FORTRESS_ENV=production) refuses to build an unkeyed adapter, because an
+            # unkeyed chain can be forged by whoever sends the envelope.
+            env_key = os.getenv("GSA_CHAIN_KEY")
+            if env_key:
+                chain_key = env_key.encode("utf-8")
+            elif os.getenv("FORTRESS_ENV") == "production":
+                raise RuntimeError(
+                    "Security Exception: a production profile requires a GSA chain key. "
+                    "Set GSA_CHAIN_KEY or pass chain_key."
+                )
         self._chain_key = chain_key
         self.module = underlying_module
         self.bridge = translation_bridge or (lambda m, env: env)
