@@ -45,6 +45,8 @@ branch. Nothing here wires the lens into a worker.
 | 29 | `verify_statement` reports a counterparty mismatch as a problem instead of raising. | Retest 2, D7 |
 | 30 | `verify_chain` on an empty ledger returns every floor key. | Retest 2, D9 |
 | 31 | `COMPLIANCE.md` note for steps 24 to 30; this record extended. | Standing rule 6 and 8 |
+| 32 | The neutral custodian (`twin_custodian.py`) signs an Equal Footing Statement, with a key of its own, only from the customer's sealed replica entries and only on a customer-signed request (`POST /sign-statement`). | Owner-approved build (item 4); design chosen by the owner |
+| 33 | `COMPLIANCE.md` note for step 32; this record extended. | Standing rule 6 and 8 |
 
 ## Pre-existing tests edited (rule 6)
 
@@ -110,7 +112,7 @@ already accurate.
 
 ## Not independently checked
 
-Steps 3 to 10 were retested by a verifier that did not write them. A second verifier that did not write them then retested steps 12, 13, 14 to 17, 19, 20 and 22 and the merge with #161 (34 attack tests): it found 9 defects, D1 to D9, none of which let a forged acknowledgment past the offline tool on a full export; steps 24 to 30 fix them. Steps 24 to 30 themselves have only their author's tests, plus the retester's file, which passes 33 of its 34 items after them (the 34th stops at its own precondition: it asserts the old, unscoped example is still in the revocation command's help, which step 26 removed). The retester's file is not committed; its attacks are carried by the new regression tests. The revocation row is hashed the way the floor marker is, with the same disclosed deviation from the letter of standing rule 3 (limit 12 below). Revocation has no un-revoke, and a revocation recorded between a decision's check and its write can make an honest row replay as a mismatch (limit 4).
+Steps 3 to 10 were retested by a verifier that did not write them. A second verifier that did not write them then retested steps 12, 13, 14 to 17, 19, 20 and 22 and the merge with #161 (34 attack tests): it found 9 defects, D1 to D9, none of which let a forged acknowledgment past the offline tool on a full export; steps 24 to 30 fix them. Step 32 (the custodian's statement signing) has only its author's tests. Steps 24 to 30 themselves have only their author's tests, plus the retester's file, which passes 33 of its 34 items after them (the 34th stops at its own precondition: it asserts the old, unscoped example is still in the revocation command's help, which step 26 removed). The retester's file is not committed; its attacks are carried by the new regression tests. The revocation row is hashed the way the floor marker is, with the same disclosed deviation from the letter of standing rule 3 (limit 12 below). Revocation has no un-revoke, and a revocation recorded between a decision's check and its write can make an honest row replay as a mismatch (limit 4).
 
 ## Known limits, not fixed here
 
@@ -178,6 +180,14 @@ Steps 3 to 10 were retested by a verifier that did not write them. A second veri
     name, not a person who signs under another one.
 18. Neither the customer's witness nor the offline tool evaluates the
     evidence or strictness floor (the same kind of gap as limit 7).
+19. The custodian vouches for the rows the customer submits, not for the
+    true history: rows rewritten and re-sealed before submission are signed
+    as they read, and the statement then fails against the true record,
+    which the customer's witness holds. It does not check row attestation
+    signatures (the witness walk holds those keys). Its state is the
+    reference implementation's: file-backed, and replica registration is
+    unauthenticated (true before this work; a production custodian fronts
+    it with its own customer authentication).
 
 ## What the two new floors change, and do not
 
@@ -186,6 +196,8 @@ Neither floor stops anything from being written, and neither changes `ok` until 
 ## Gates
 
 Run after step 20, before this record's last commit: full suite 1493 passed, 22 skipped, 0 failed (the 22 skips are the baseline: research mode off and no Census key); ruff exit 0; bandit exit 0. The doc freshness gate is run after this record is committed and reported in the session's phase status.
+
+Run again after step 32, before step 33's commit: full suite 1574 passed, 22 skipped (the baseline), 0 failed; ruff exit 0; bandit exit 0. The doc freshness gate is run after step 33 is committed.
 
 Run again after steps 24 to 30, before step 31's commit: full suite 1557 passed, 22 skipped (the baseline), 0 failed; ruff exit 0; bandit exit 0. The doc freshness gate is run after step 31 is committed.
 
