@@ -33,6 +33,8 @@ stops the decision, as it stops every write.
 | 56 | The strictness floor neither reports nor is lowered by a decision recorded below its governance trigger with no governor (output `governed` false, and its hashed input showing an issue count under the trigger); `verify_chain` hands the floor each row's input. The helper step 57 depends on, committed first. |
 | 57 | Owner decision: a full approval joins the casebook. A live lens may declare `RECORDS_EVERY_DECISION` and `WatchOnlyPrecedentLens` does; the harness then records a decision below the trigger too, marked `governed` false, approved true (gate outcome pass), with reasoning saying no governor was consulted, and no outcome obligation. |
 | 58 | This record, `COMPLIANCE.md`, the runbook and `AUDIT_PLAYBOOK.md` (how to count governed decisions only). |
+| 59 | Retest 6, D1: the floor trusted the trigger in the row's own input. The exemption now also needs that trigger to equal the sealed policy's, no model identity and no outcome obligation. |
+| 60 | Retest 6, D2, D3, D4, D7: `AUDIT_PLAYBOOK.md` 7.2 and 7.5 and its scope note, `COMPLIANCE.md`'s transparent-logging entry and the lens docstring no longer say a below-trigger decision never leaves a row; D5 and D6 are known limits 11 and 12. |
 
 Step 57 depends on step 56, which was committed first. No step depends on a helper a later step introduces.
 
@@ -59,8 +61,15 @@ undone.
    so a full approval joins the casebook. Such a row is marked `governed` false: no governor was consulted, its gate
    outcome reads pass, and it opens no outcome obligation, so the 36-month loan-performance tracking and the cohort
    sweep still see only governed decisions. A governance decision row no longer always means a governor was
-   consulted; counts of governed decisions must filter these out (`AUDIT_PLAYBOOK.md`). The ledger grows by one row
-   per screened decision (5,000 to 25,000 a year at the stated volume).
+   consulted; counts of governed decisions, the approval rate and the trigger check must filter these out
+   (`AUDIT_PLAYBOOK.md` 7.2 and 7.5). The ledger grows by one decision row per screened decision (5,000 to 25,000 a
+   year at the stated volume), plus that decision's observed-event rows on the worker path, where events are required.
+11. Dedup is by episode id, so once a below-trigger decision is recorded, a later submission under the same id (say,
+    the same application resubmitted with a cut) is refused as a duplicate and never governed. Before step 57 that
+    first decision left no row, so the resubmission was governed. A changed decision needs a new episode id.
+12. For a decision recorded without a governor the worker's job result says `governance_approved` false (no governor
+    approved it), while its row seals `approved` true and the gate outcome pass (the gate let it through). Both are
+    true; read `governed` false on the row to tell them apart.
 2. Factors must arrive as numbers in the payload's `attributes` or `requested` (`credit_score`, `dti_ratio`,
    `ltv_ratio`). A value
    sent as text, or a missing one, is not comparable and is flagged as `missing_factor:<name>`. The sample population
@@ -100,3 +109,14 @@ new regression tests.
 
 Steps 56 to 58 are covered by the gates in the follow-up below. Run on step 55 (`957048a`), with nothing else running: full suite 1710 passed, 22 skipped (the baseline: research mode
 off and no Census key), 0 failed; ruff exit 0; bandit exit 0; doc freshness gate exit 0 (FRESH).
+
+## Independent check of steps 56 and 57
+
+Retested by a verifier that did not write them (28 attack tests on a real ledger, including the full worker job path
+with events, redelivery, a conservation-boundary refusal and an exported chain through the offline tool): 7 findings.
+D1 (medium, a governed approval could claim it was not governed with a forged input trigger) is fixed in step 59; D2
+to D4 and D7 (stale documentation and audit queries) in step 60; D5 and D6 (low) are known limits 11 and 12. It held,
+by test: nothing changes without a recording lens, every consumer it could find treats the row as not governed, the
+casebook holds full approvals, and the replay, the witness and the offline tool agree with the live entries. After
+step 59 its file gives 26 passed and 2 failed: its D1 test, because the defect is gone, and one that built a row with
+no sealed policy, which the floor now requires. Steps 59 and 60 have no other independent check.

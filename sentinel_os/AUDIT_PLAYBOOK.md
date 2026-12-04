@@ -22,7 +22,7 @@ psql -h <ledger_host> -U <ledger_user> -d <ledger_db>
 \dt   -- one relevant table: ledger_entries
 ```
 
-**Scope of the ledger.** The ledger holds the decisions an auditor is meant to check: every governed decision, approved or blocked, plus the records that govern them. Episodes below the cassette's `governance_trigger` are not governed and leave no row, so row counts here are not a count of all calls. This is intentional. Open question: whether anyone will need the whole population (for example fairness review across all decisions, or outcome tracking of below-trigger cases); if so, the ordinary cases would need to be counted somewhere, inside or outside the ledger.
+**Scope of the ledger.** The ledger holds the decisions an auditor is meant to check: every governed decision, approved or blocked, plus the records that govern them. Episodes below the cassette's `governance_trigger` are not governed and leave no row, so row counts here are not a count of all calls, with one exception: while the watch-only precedent lens is inserted, every decision it screens is recorded, and a below-trigger one carries `decision_output->>'governed' = 'false'` (no governor consulted). This is intentional. Open question: whether anyone will need the whole population (for example fairness review across all decisions, or outcome tracking of below-trigger cases); if so, the ordinary cases would need to be counted somewhere, inside or outside the ledger.
 
 Everything in this playbook queries `ledger_entries`. There's no separate table for cassette snapshots, decision records, or anything else — one table, described in full in Section 1.
 
@@ -227,7 +227,7 @@ FROM ledger_entries
 WHERE record_kind = 'governance_decision'
 ORDER BY id DESC LIMIT 10;
 ```
-Pass (for rows written by `GovernanceHarness`; rows written directly to the ledger by other callers have their own `input_data` shape and will show nulls here): `episode_id`, `issue_count` and `governance_trigger` non-null, `reason` non-empty, and `issue_count >= governance_trigger` (a decision is only governed when the issue count reaches the trigger).
+Pass (for rows written by `GovernanceHarness`; rows written directly to the ledger by other callers have their own `input_data` shape and will show nulls here): `episode_id`, `issue_count` and `governance_trigger` non-null, `reason` non-empty, and `issue_count >= governance_trigger` (a decision is only governed when the issue count reaches the trigger). The exception is a row with `decision_output->>'governed' = 'false'`, recorded below the trigger while the watch-only precedent lens is inserted: it has `issue_count < governance_trigger` and its `reason` says no governor was consulted; leave it out of this check with `AND decision_output->>'governed' IS DISTINCT FROM 'false'`.
 
 **7.3 Cassette Governance**: every decision governed by a recorded cassette version.
 ```sql
@@ -257,9 +257,10 @@ SELECT node, cassette_version, count(*) AS total,
        round(100.0 * sum(CASE WHEN (decision_output->>'approved')::boolean THEN 1 ELSE 0 END) / count(*), 2) AS approval_rate_pct
 FROM ledger_entries
 WHERE record_kind = 'governance_decision' AND timestamp > now() - interval '30 days'
+  AND decision_output->>'governed' IS DISTINCT FROM 'false'
 GROUP BY 1, 2 ORDER BY 1, 2;
 ```
-Pass: rates match what the deployment expects, and a change after a cassette version change is explained. Ledger rows carry no applicant or customer group, so this cannot show disparate outcomes between groups. Group-level fairness screening is the regulatory lens (`regulatory_checks.py`, the four-fifths screen) fed by `obligation_sweep.py`, which a deployer must schedule.
+The `governed` filter leaves out decisions recorded below the trigger without a governor (watch-only precedent lens), which are sealed `approved` true; without it the rate is not the governor's. Pass: rates match what the deployment expects, and a change after a cassette version change is explained. Ledger rows carry no applicant or customer group, so this cannot show disparate outcomes between groups. Group-level fairness screening is the regulatory lens (`regulatory_checks.py`, the four-fifths screen) fed by `obligation_sweep.py`, which a deployer must schedule.
 
 **7.6 Decision Traceability**
 ```sql

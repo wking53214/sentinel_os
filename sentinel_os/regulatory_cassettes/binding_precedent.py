@@ -72,7 +72,9 @@ submitted: the lens proves the bar was applied evenly to the record, not that
 the record is true. The check and the row write are not one transaction, so
 two concurrent decisions can each pass a check the other would have changed;
 recheck_rows() is the authority and reports that after the fact. The pool
-holds only decisions that were recorded, which today means governed ones.
+holds only decisions that were recorded: governed ones, and, while a lens
+that records every decision it screens is inserted (precedent_rulebook's
+watch-only lens), the ones below the governance trigger too.
 The index lives in one process: each worker builds its own from the rows.
 
 This lens is not registered in regulatory_cassettes.LENSES. A worker inserts
