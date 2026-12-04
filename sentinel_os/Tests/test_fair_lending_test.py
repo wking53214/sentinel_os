@@ -338,3 +338,52 @@ def test_markdown_for_a_file_with_nothing_to_compare():
     md = flt.render_markdown(flt.seal_report(_run(data), None))
     assert md.count("NOT EVALUATED") >= 3
     assert "What would close it" in md
+
+
+# ---------------------------------------------------------------------------
+# Step 4: command line
+# ---------------------------------------------------------------------------
+
+def test_cli_writes_json_and_markdown_and_never_overwrites(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv(flt.ENV_REPORT_KEY, KEY.decode())
+    export = tmp_path / "decisions.csv"
+    export.write_bytes(_population(36, 20))
+    prefix = str(tmp_path / "out_v1")
+    assert flt.main([str(export), "--out-prefix", prefix]) == 0
+    assert (tmp_path / "out_v1.json").exists() and (tmp_path / "out_v1.md").exists()
+    assert "overall: flag" in capsys.readouterr().out
+    assert flt.main([str(export), "--out-prefix", prefix]) == 1   # refuses to overwrite
+    assert flt.main(["--verify", prefix + ".json"]) == 0
+
+
+def test_cli_verify_catches_an_edited_report(tmp_path, monkeypatch):
+    import json
+    monkeypatch.setenv(flt.ENV_REPORT_KEY, KEY.decode())
+    export = tmp_path / "decisions.csv"
+    export.write_bytes(_population(36, 20))
+    prefix = str(tmp_path / "r")
+    flt.main([str(export), "--out-prefix", prefix])
+    report = json.loads((tmp_path / "r.json").read_text())
+    report["overall_status"] = "pass"
+    (tmp_path / "r.json").write_text(json.dumps(report))
+    assert flt.main(["--verify", prefix + ".json"]) == 1
+
+
+def test_cli_require_signature_refuses_without_a_key(tmp_path, monkeypatch):
+    monkeypatch.delenv(flt.ENV_REPORT_KEY, raising=False)
+    monkeypatch.delenv(flt.ENV_REPORT_KEY_FILE, raising=False)
+    export = tmp_path / "decisions.csv"
+    export.write_bytes(_population(36, 20))
+    assert flt.main([str(export), "--require-signature",
+                     "--out-prefix", str(tmp_path / "x")]) == 1
+    assert not (tmp_path / "x.json").exists()
+
+
+def test_report_names_the_exact_file_bytes(tmp_path):
+    import hashlib
+    export = tmp_path / "decisions.csv"
+    data = _population(36, 20)
+    export.write_bytes(data)
+    report = flt.run_file(str(export), None, generated_at="2026-12-04T00:00:00+00:00")
+    assert report["input"]["sha256"] == hashlib.sha256(data).hexdigest()
+    assert report["input"]["source_name"] == "decisions.csv"

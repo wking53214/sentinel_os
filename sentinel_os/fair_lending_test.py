@@ -36,17 +36,29 @@ requirement is unchanged.
 
 Every finding is a screening signal for human review, never a legal
 determination (SCREENING_DISCLAIMER rides in every report).
+
+USAGE
+-----
+    python3 fair_lending_test.py EXPORT.csv [--out-prefix PATH] [--require-signature]
+    python3 fair_lending_test.py --verify REPORT.json
+
+Writes PREFIX.json (the sealed record) and PREFIX.md (the readable
+report). PREFIX defaults to the export's own path plus
+".fair_lending_report". An existing output file is never overwritten.
 """
 
 from __future__ import annotations
 
+import argparse
 import csv
 import hashlib
 import hmac
 import io
 import json
 import os
+import sys
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from governance.authorized_by_attestation import key_fingerprint
@@ -739,3 +751,73 @@ def _render_cohort_findings(findings: List[Dict[str, Any]]) -> List[str]:
     if findings:
         lines.append("")
     return lines
+
+
+# ---------------------------------------------------------------------------
+# Command line
+# ---------------------------------------------------------------------------
+
+def run_file(path: str, key: Optional[bytes],
+             generated_at: Optional[str] = None) -> Dict[str, Any]:
+    """Load, test and seal one export file. Returns the sealed report."""
+    with open(path, "rb") as handle:
+        data = handle.read()
+    export = load_decision_export(data, os.path.basename(path))
+    body = run_fair_lending_test(
+        export, hashlib.sha256(data).hexdigest(),
+        generated_at or datetime.now(timezone.utc).isoformat(timespec="seconds"))
+    return seal_report(body, key)
+
+
+def _write_new(path: str, text: str) -> None:
+    """Write a file that must not already exist, so an earlier report is
+    never replaced by a later one."""
+    with open(path, "x", encoding="utf-8") as handle:
+        handle.write(text)
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Fair lending test over a lender decision export (CSV).")
+    parser.add_argument("export", nargs="?", help="the lender's decision export (CSV)")
+    parser.add_argument("--out-prefix", help="output path prefix (default: EXPORT.fair_lending_report)")
+    parser.add_argument("--require-signature", action="store_true",
+                        help=f"refuse to write an unsigned report ({ENV_REPORT_KEY} must be set)")
+    parser.add_argument("--verify", metavar="REPORT_JSON",
+                        help=f"check a sealed report against the key in {ENV_REPORT_KEY}")
+    args = parser.parse_args(argv)
+
+    key = report_signing_key()
+    if args.verify:
+        with open(args.verify, "r", encoding="utf-8") as handle:
+            report = json.load(handle)
+        result = verify_report(report, [key] if key else [])
+        print(f"{result['status']}: {result['detail']}")
+        return {VERIFY_OK: 0, VERIFY_UNSIGNED_INTACT: 2}.get(result["status"], 1)
+
+    if not args.export:
+        parser.error("an export file is required (or use --verify)")
+    if args.require_signature and key is None:
+        print(f"refusing: --require-signature is set and {ENV_REPORT_KEY} is not", file=sys.stderr)
+        return 1
+    report = run_file(args.export, key)
+    prefix = args.out_prefix or (args.export + ".fair_lending_report")
+    json_path, md_path = prefix + ".json", prefix + ".md"
+    for path in (json_path, md_path):
+        if os.path.exists(path):
+            print(f"refusing: {path} already exists; choose another --out-prefix",
+                  file=sys.stderr)
+            return 1
+    _write_new(json_path, json.dumps(report, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
+    _write_new(md_path, render_markdown(report))
+    print(f"overall: {report['overall_status']}")
+    for name, status in report["screen_status"].items():
+        print(f"  {name}: {status}")
+    print(f"wrote {json_path}\nwrote {md_path}")
+    if not report["seal"]["signed"]:
+        print(f"note: report is UNSIGNED; set {ENV_REPORT_KEY} to sign it", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
