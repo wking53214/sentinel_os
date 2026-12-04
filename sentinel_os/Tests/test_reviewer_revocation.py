@@ -137,7 +137,7 @@ def test_revoking_everyone_does_not_fall_back_to_names_alone(desk):
 
 # --- on the real ledger ------------------------------------------------------
 
-LENS = "regulatory:mortgage_precedent:1.0"
+LENS = "regulatory:acme_lending/mortgage_precedent:1.0"
 
 
 def test_the_ledger_records_a_revocation_once_and_the_witness_recomputes_it(marked_ledger):  # noqa: F811

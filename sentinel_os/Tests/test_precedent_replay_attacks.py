@@ -45,6 +45,7 @@ PROFILE = {
     "bar_moving_reasons": ["policy_bar_lowered"],
     "pool_limit": 1000,
     "cited_precedents": 5,
+    "counterparty_id": "acme_lending",
 }
 REVIEWER = "r.alvarez"
 
@@ -275,9 +276,9 @@ def test_a_not_comparable_entry_with_the_wrong_pool_size_or_binding_is_reported(
     assert replay["mismatches"][0]["recomputed"] == {"pool_size": 1}
 
     forged = copy.deepcopy(_hidden_break("missing_factor:score").rows)
-    forged[2]["decision_output"][bp.OUTPUT_KEY]["regulatory:mortgage_precedent:1.0"][
+    forged[2]["decision_output"][bp.OUTPUT_KEY]["regulatory:acme_lending/mortgage_precedent:1.0"][
         "binding"] = True
-    replay = bp.recheck_rows(_seal(forged), "regulatory:mortgage_precedent:1.0", PROFILE)
+    replay = bp.recheck_rows(_seal(forged), "regulatory:acme_lending/mortgage_precedent:1.0", PROFILE)
     assert replay["mismatches"][0]["fields"] == ["binding"]
 
 

@@ -40,6 +40,16 @@ reasons (a deliberate, recorded lowering of the bar). Breaks never bind. One
 unexplained or noisy decision therefore cannot move the bar for everyone who
 follows; tightening the bar is a new lens version, which starts a new pool.
 
+Whose decisions. A profile names its counterparty (counterparty_id, the
+party whose decisions the pool holds; the word contract lenses use). The
+counterparty is part of the lens identity, <counterparty_id>/<name> in the
+name slot, so every decision's entry is sealed under it, the pool reads only
+entries under it, and a reviewer's signature (which covers the identity)
+cannot be carried from one counterparty's lens to another's. Two
+counterparties whose decisions share one ledger, under the same lens name
+and version, therefore hold two separate pools. recheck_rows() refuses an
+identity that does not name the profile's counterparty.
+
 Where the record lives. The lens writes nothing (RegulatoryCassette.review
 is read-only by contract). Its per-decision entry is returned by annotate()
 and sealed by the harness into the decision row's hashed `output` mapping
@@ -135,8 +145,10 @@ BASELINE_UNMET = "baseline:unmet"
 _REQUIRED_PROFILE_KEYS = (
     "factors", "outcome_field", "favourable_values", "adverse_values",
     "on_break", "review_field", "break_reasons", "exception_reasons",
-    "bar_moving_reasons", "pool_limit", "cited_precedents",
+    "bar_moving_reasons", "pool_limit", "cited_precedents", "counterparty_id",
 )
+
+COUNTERPARTY_KEY = "counterparty_id"
 
 
 # ---------------------------------------------------------------------------
@@ -208,6 +220,12 @@ def profile_violations(profile: Any) -> List[str]:
     for key in ("outcome_field", "review_field"):
         if not isinstance(profile[key], str) or not profile[key].strip():
             found.append(f"{key} must be a non-empty string")
+    counterparty = profile[COUNTERPARTY_KEY]
+    if (not isinstance(counterparty, str) or not counterparty.strip()
+            or counterparty != counterparty.strip()
+            or ":" in counterparty or "/" in counterparty):
+        found.append(f"{COUNTERPARTY_KEY} must be a non-empty, trimmed string without ':' or "
+                     f"'/': it is part of the lens identity")
     for key in ("pool_limit", "cited_precedents"):
         value = profile[key]
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
@@ -239,6 +257,29 @@ def profile_violations(profile: Any) -> List[str]:
             elif any(isinstance(b, bool) or not isinstance(b, int) for b in point.values()):
                 found.append(f"baseline_bar[{i}] bands must be integers")
     return found
+
+
+def scoped_name(name: str, profile: Mapping[str, Any]) -> str:
+    """The lens name as it appears in the identity: <counterparty_id>/<name>.
+
+    Raises ValueError when the profile names no usable counterparty, so an
+    unscoped identity is never formed.
+    """
+    counterparty = profile.get(COUNTERPARTY_KEY) if isinstance(profile, Mapping) else None
+    if (not isinstance(counterparty, str) or not counterparty.strip()
+            or counterparty != counterparty.strip()
+            or ":" in counterparty or "/" in counterparty):
+        raise ValueError(f"profile names no usable {COUNTERPARTY_KEY}; "
+                         f"see profile_violations()")
+    return f"{counterparty}/{name}"
+
+
+def counterparty_of(identity: str) -> Optional[str]:
+    """The counterparty an identity names, or None for an unscoped one."""
+    parts = identity.split(":") if isinstance(identity, str) else []
+    if len(parts) != 3 or "/" not in parts[1]:
+        return None
+    return parts[1].split("/", 1)[0]
 
 
 # ---------------------------------------------------------------------------
@@ -707,7 +748,14 @@ def recheck_rows(rows: Iterable[Mapping[str, Any]], identity: str,
     the rule gives none there. An entry the rule could not have written
     (a band missing or out of range, an outcome that is neither) is
     reported and is not taken as precedent.
+
+    Raises ValueError when identity does not name the profile's
+    counterparty: replaying one counterparty's rule over another's pool
+    would answer a question nobody asked.
     """
+    if counterparty_of(identity) != profile.get(COUNTERPARTY_KEY):
+        raise ValueError(f"identity {identity!r} does not name the profile's "
+                         f"{COUNTERPARTY_KEY} {profile.get(COUNTERPARTY_KEY)!r}")
     pool: List[Dict[str, Any]] = []
     mismatches: List[Dict[str, Any]] = []
     revoked: set = set()
@@ -780,7 +828,8 @@ def recheck_rows(rows: Iterable[Mapping[str, Any]], identity: str,
 class BindingPrecedentLens(RegulatoryCassette):
     """One declared factor list, one pool of precedent.
 
-    name and version are the lens identity; the profile is its content.
+    name and version are the lens identity, with the profile's
+    counterparty_id ahead of the name; the profile is its content.
     The deck binds identity to content at insertion, so the factor list is
     sealed before the first decision is checked against it, and a changed
     list under the same version is refused there.
@@ -812,11 +861,18 @@ class BindingPrecedentLens(RegulatoryCassette):
 
     @property
     def identity(self) -> str:
-        return f"{self.IDENTITY_DOMAIN}:{self._name}:{self._version}"
+        try:
+            name = scoped_name(self._name, self._profile)
+        except ValueError:
+            # Only an invalid lens gets here: get_config() raises for the same
+            # profile, so validation refuses the lens and this unscoped
+            # identity can name an error report but never a pool.
+            name = self._name
+        return f"{self.IDENTITY_DOMAIN}:{name}:{self._version}"
 
     def get_config(self) -> RegulatoryCassetteConfig:
         return RegulatoryCassetteConfig(
-            name=self._name,
+            name=scoped_name(self._name, self._profile),
             version=self._version,
             description=("Binding Precedent: holds each decision to the earlier decisions "
                          "recorded under the same declared factor list"),

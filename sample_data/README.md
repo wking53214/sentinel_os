@@ -45,3 +45,20 @@ docstring for flags.
 
 Captured output from a SAGE-K interpretation-drift demo (the fair-lending
 regulatory-lens flow) — unrelated to the CSV above.
+
+## `FAIR_LENDING_TEST_DEMO_v1.md` / `.json`
+
+The output of `sentinel_os/fair_lending_test.py` run on
+`mortgage_cassette_synthetic_customers_v2.csv`, unsigned (no
+`SENTINEL_REPORT_SIGNING_KEY` was set):
+
+```
+cd sentinel_os
+python3 fair_lending_test.py ../sample_data/mortgage_cassette_synthetic_customers_v2.csv \
+    --out-prefix ../sample_data/FAIR_LENDING_TEST_DEMO_v1
+python3 fair_lending_test.py --verify ../sample_data/FAIR_LENDING_TEST_DEMO_v1.json
+```
+
+The synthetic file has no applicant race/ethnicity column, so that screen
+reports NOT EVALUATED and says what would close it. The `.json` is the sealed
+record; the `.md` is drawn from it.

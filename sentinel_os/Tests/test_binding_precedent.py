@@ -15,7 +15,10 @@ What is proved:
   - the lens reports each departure as a finding and stays silent otherwise;
   - recheck_rows recomputes every recorded entry and names any row that no
     longer follows from the rows before it;
-  - the lens is not registered for any worker to insert.
+  - the lens is not registered for any worker to insert;
+  - the pool, the identity and a reviewer's signature are scoped to the
+    profile's counterparty, so two counterparties sharing one ledger under
+    the same lens name and version hold two separate pools.
 
 Run: pytest Tests/test_binding_precedent.py -q
 """
@@ -52,6 +55,7 @@ PROFILE = {
     "bar_moving_reasons": ["policy_bar_lowered"],
     "pool_limit": 1000,
     "cited_precedents": 5,
+    "counterparty_id": "acme_lending",
 }
 
 STRONG = {"credit_score": 760, "dti": 20, "ltv": 70}
@@ -104,7 +108,7 @@ def test_reference_profile_is_valid_and_hashable():
     snapshot = validate_regulatory_cassette(book.lens)
     assert snapshot["profile"] == PROFILE
     assert snapshot["checks"] == [bp.CHECK_NAME]
-    assert book.lens.identity == "regulatory:mortgage_precedent:1.0"
+    assert book.lens.identity == "regulatory:acme_lending/mortgage_precedent:1.0"
     json.dumps(snapshot, sort_keys=True)
 
 
@@ -311,6 +315,55 @@ def test_pool_is_scoped_to_the_lens_identity():
     v2.rows = v1.rows                       # v2 reads the same ledger rows
     assert v2.decide(STRONG, "deny")["status"] == bp.STATUS_CONSISTENT
     assert v1.decide(STRONG, "deny")["status"] == bp.STATUS_BREAK_UNEXPLAINED
+
+
+def _other_counterparty(profile=None):
+    return dict(copy.deepcopy(profile or PROFILE), counterparty_id="other_bank")
+
+
+def test_pool_is_scoped_to_the_counterparty():
+    acme, other = Book(), Book(_other_counterparty())
+    assert acme.lens.identity != other.lens.identity
+    assert bp.counterparty_of(other.lens.identity) == "other_bank"
+    acme.decide(MIDDLE, "approve")
+    other.rows = acme.rows                  # one ledger, same lens name and version
+    assert other.decide(STRONG, "deny")["status"] == bp.STATUS_CONSISTENT
+    assert acme.decide(STRONG, "deny")["status"] == bp.STATUS_BREAK_UNEXPLAINED
+    assert [p["hash"] for p in bp.precedents_from_rows(acme.rows, acme.lens.identity)] == [
+        "h0", "h2"]
+    assert [p["hash"] for p in bp.precedents_from_rows(acme.rows, other.lens.identity)] == [
+        "h1"]
+
+
+@pytest.mark.parametrize("value", [None, "", " acme", "acme:x", "acme/x", 7])
+def test_profile_must_name_a_usable_counterparty(value):
+    profile = copy.deepcopy(PROFILE)
+    if value is None:
+        del profile["counterparty_id"]
+    else:
+        profile["counterparty_id"] = value
+    assert any("counterparty_id" in v for v in bp.profile_violations(profile))
+    with pytest.raises(RegulatoryValidationError):
+        validate_regulatory_cassette(Book(profile).lens)
+    assert bp.counterparty_of(Book(profile).lens.identity) is None
+
+
+def test_a_review_signed_for_one_counterparty_is_refused_by_another(roster):
+    profile, private = roster
+    acme, other = Book(profile), Book(_other_counterparty(profile))
+    other.decide(MIDDLE, "approve")
+    entry = other.decide(STRONG, "deny", _signed(acme, private))
+    assert entry["status"] == bp.STATUS_BREAK_UNEXPLAINED
+    assert entry["review_refused"] == bp.REJECTED_SIGNATURE
+
+
+def test_recheck_refuses_an_identity_that_is_not_the_profiles_counterparty():
+    book = Book()
+    book.decide(MIDDLE, "approve")
+    for identity in (Book(_other_counterparty()).lens.identity, "regulatory:mortgage_precedent:1.0"):
+        with pytest.raises(ValueError, match="counterparty_id"):
+            bp.recheck_rows(book.rows, identity, PROFILE)
+    assert bp.recheck_rows(book.rows, book.lens.identity, PROFILE)["ok"] is True
 
 
 def test_lens_is_silent_on_consistent_and_not_comparable_decisions():

@@ -272,6 +272,20 @@ def test_registries_refuse_each_others_citizens():
         reg_registry.register(BankingCassette())
 
 
+def test_registry_refuses_a_second_lens_under_a_registered_identity():
+    """A registered identity is not overwritten: the first lens stays, a
+    different lens claiming the same identity is refused, and registering
+    the same lens object again is harmless."""
+    reg_registry = RegulatoryCassetteRegistry()
+    first = _fresh_lens()
+    identity = reg_registry.register(first)
+    assert reg_registry.register(first) == identity
+    impostor = _fresh_lens(version=first.get_config().version)
+    with pytest.raises(ValueError, match="already registered"):
+        reg_registry.register(impostor)
+    assert reg_registry.get(identity) is first
+
+
 def test_material_from_episode_excludes_actor_report():
     ep = make_episode(
         "EP-MAT", "banking",
