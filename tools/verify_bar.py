@@ -14,10 +14,14 @@ the signer's public key, pinned by the caller, and answers:
                does every commitment cover each case at least as strong as one
                it covers (BAR_NOT_UPWARD_CLOSED)
     ledger     (optional, with --export) is the chain exactly the bar rows
-               the ledger holds for that counterparty, and does each of
-               those rows' hashes recompute
+               the ledger holds for that counterparty, does each of those
+               rows' hashes recompute, and does every decision row a lens
+               of the counterparty screened carry, as its bar head, the
+               last bar row recorded before it
     slip       (optional, with --slip) one person's slip: CLEAN, or the
-               finding (BREAK, OMITTED, BAR_RAISED_WITHOUT_NOTICE, VOID)
+               finding (BREAK, OMITTED, BAR_RAISED_WITHOUT_NOTICE, VOID);
+               with --export, held to the person's own decision row as its
+               receipt
 
 It prints one line per question and ends with exactly one of
 
@@ -66,6 +70,7 @@ import bar_proofs as bpf  # noqa: E402
 import precedent_transparency as pt  # noqa: E402
 import twin_custody as tc  # noqa: E402
 from canonical_fields import BAR_RECORD_KINDS  # noqa: E402
+from regulatory_cassettes.binding_precedent import counterparty_of  # noqa: E402
 from verify_receipts import load_export  # noqa: E402
 
 CONSISTENT = "CONSISTENT"
@@ -82,6 +87,38 @@ def ledger_chain(rows: List[Dict[str, Any]], counterparty: str) -> List[Dict[str
     """The bar rows of one counterparty, in ledger order."""
     return [row for row in rows if row.get("record_kind") in BAR_KINDS
             and _data(row).get("bar_counterparty") == counterparty]
+
+
+def _output(row: Dict[str, Any]) -> Dict[str, Any]:
+    out = row.get("decision_output")
+    return json.loads(out) if isinstance(out, str) else (out or {})
+
+
+def receipt_of(row: Dict[str, Any]) -> Dict[str, Any]:
+    """A decision row as the receipt bar_proofs.check_slip holds a slip to."""
+    return {"id": int(row["id"]), "current_hash": row.get("current_hash"), "output": _output(row)}
+
+
+def head_findings(rows: List[Dict[str, Any]], counterparty: str) -> List[str]:
+    """Every decision row screened by a lens of `counterparty` whose stamped
+    bar head is not the last bar row of that counterparty before it."""
+    last, found = None, []
+    for row in rows:
+        if row.get("record_kind") in BAR_KINDS:
+            data = _data(row)
+            if data.get("bar_counterparty") == counterparty:
+                entry = data.get("entry") or {}
+                last = {"seq": entry.get("seq"), "digest": entry.get("digest")}
+        elif row.get("record_kind") == "governance_decision":
+            output = _output(row)
+            lenses = output.get("live_lenses")
+            if not isinstance(lenses, dict) or counterparty not in {counterparty_of(i) for i in lenses}:
+                continue
+            named = (output.get("bar_heads") or {}).get(counterparty)
+            if named != last:
+                found.append(f"ledger: decision row {row.get('id')} names bar head {named}, "
+                             f"the ledger's head then was {last}")
+    return found
 
 
 def check(bundle: Dict[str, Any], pins: Dict[str, str],
@@ -143,9 +180,19 @@ def check(bundle: Dict[str, Any], pins: Dict[str, str],
                 fail(f"ledger: bar row {bad} does not recompute to its recorded hash")
             else:
                 lines.append(f"ledger: ok, the chain is the export's {len(held)} bar rows")
+        heads = head_findings(rows, pins["counterparty"])
+        for found in heads:
+            fail(found)
+        if not heads:
+            lines.append("ledger: ok, every screened decision names the bar head it was made against")
 
     if slip is not None:
-        result = bpf.check_slip(slip, chain, pins)
+        receipt = None
+        if rows is not None:
+            mine = [row for row in rows if row.get("record_kind") == "governance_decision"
+                    and row.get("current_hash") == (slip or {}).get("decision_row_hash")]
+            receipt = receipt_of(mine[0]) if mine else {"id": None}
+        result = bpf.check_slip(slip, chain, pins, receipt)
         if result.get("verdict") == bpf.VERDICT_CLEAN:
             lines.append("slip: CLEAN")
         else:

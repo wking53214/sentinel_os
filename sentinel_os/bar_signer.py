@@ -224,12 +224,20 @@ class BarSigner:
                 roster = dict(entry["roster"])
         return roster
 
+    def _own_lens(self, identity: str) -> None:
+        """The ledger stamps a decision's bar head for the counterparty its
+        lens identity names, so this signer seals only that counterparty's
+        lenses."""
+        if bp.counterparty_of(identity) != self.counterparty:
+            raise ValueError(f"bar signer: {identity!r} is not a lens of {self.counterparty!r}")
+
     def commit(self, identity: str, roster: Optional[Mapping[str, str]] = None
                ) -> Dict[str, Any]:
         """Seal the bar the rows hold. The first commitment names the genesis
         roster; later ones carry the roster in force, which `roster`, if
         given, must equal: a roster changes only by prepare_roster_change and
         record_roster_change."""
+        self._own_lens(identity)
         in_force = self.roster_in_force()
         if in_force is None:
             if roster is None:
@@ -259,6 +267,8 @@ class BarSigner:
                        ) -> Dict[str, Any]:
         """The terms reviewers sign. By default every cell the last
         commitment covers is retracted."""
+        self._own_lens(from_identity)
+        self._own_lens(to_identity)
         chain = self.chain()
         cells = list(bpf.grid_cells(self.grid["sizes"]))
         if retracted_cells is None:
@@ -331,18 +341,24 @@ class BarSigner:
         entry = bp.entry_of_row(row, identity)
         if entry is None or entry.get("status") == bp.STATUS_NOT_COMPARABLE:
             raise ValueError("bar signer: this row has no comparable entry for that lens")
+        # The bar head the ledger stamped into the row when it was written
+        # fixes which commitments the slip may use (RT-1).
+        head = ((row.get("output") or {}).get("bar_heads") or {}).get(self.counterparty)
+        if not isinstance(head, Mapping):
+            raise ValueError("bar signer: this row carries no bar head; it was decided before "
+                             "the counterparty's first commitment")
         chain = self.chain()
-        commits = [(e["seq"], self._openings(e["seq"])["last_row_id"])
-                   for e in chain if e["schema"] == bpf.COMMITMENT_SCHEMA]
-        befores = [seq for seq, last in commits if last < row["id"]]
-        afters = [seq for seq, last in commits if last >= row["id"]]
-        if not befores or not afters:
+        if not (0 <= head["seq"] < len(chain)) or chain[head["seq"]]["digest"] != head["digest"]:
+            raise SignerContinuityError("bar signer: the row's bar head is not an entry of the chain")
+        positions = bpf.decision_positions(chain, head["seq"], row["id"])
+        if positions is None:
             raise ValueError("bar signer: no commitment yet on both sides of this decision")
-        return self._slip(entry["bands"], entry["outcome"], befores[-1], afters[0],
-                          row.get("current_hash"))
+        return self._slip(entry["bands"], entry["outcome"], positions[0], positions[1],
+                          row.get("current_hash"), dict(head), row["id"])
 
     def _slip(self, bands: Mapping[str, int], outcome: str, before: int, after: int,
-              row_hash: Optional[str]) -> Dict[str, Any]:
+              row_hash: Optional[str], bar_head: Mapping[str, Any],
+              row_id: int) -> Dict[str, Any]:
         cells = list(bpf.grid_cells(self.grid["sizes"]))
         cell = pt.cell_of(bands, self.profile)
         index = bpf.cell_index(cell, self.grid["sizes"])
@@ -357,8 +373,9 @@ class BarSigner:
                                 "path": bpf.path_for(levels, index)}
         names = self.grid["factors"]
         return {"counterparty": self.counterparty, "bands": {n: int(bands[n]) for n in names},
-                "outcome": outcome, "decision_row_hash": row_hash,
-                "before_seq": before, "after_seq": after, "proofs": proofs}
+                "outcome": outcome, "decision_row_hash": row_hash, "decision_row_id": row_id,
+                "bar_head": dict(bar_head), "before_seq": before, "after_seq": after,
+                "proofs": proofs}
 
     def witness_bundle(self) -> Dict[str, Any]:
         chain = self.chain()

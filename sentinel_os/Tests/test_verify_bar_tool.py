@@ -48,9 +48,9 @@ def sealed(marked_ledger, tmp_path, monkeypatch):  # noqa: F811  (the imported f
     signer.commit(IDENTITY, ROSTER)
     refused = _decide(marked_ledger, 2, {"x": 2, "y": 0}, "adverse")
     signer.commit(IDENTITY, ROSTER)
-    terms = signer.prepare_notice(IDENTITY, "acme/precedent:2.0", "tightening")
+    terms = signer.prepare_notice(IDENTITY, "binding_precedent:acme/precedent:2.0", "tightening")
     signer.record_notice({"r1": bpf.sign(terms, R1[0]), "r2": bpf.sign(terms, R2[0])})
-    signer.commit("acme/precedent:2.0", ROSTER)
+    signer.commit("binding_precedent:acme/precedent:2.0", ROSTER)
     conn = psycopg2.connect(connect_timeout=2, **RAW_PG_CONFIG)
     try:
         export = json.loads(json.dumps(export_ledger.export_rows(conn), default=str))
@@ -80,7 +80,8 @@ def _write(tmp_path, name, value):
 def test_an_honest_bundle_is_consistent_with_its_ledger(sealed):
     out = vb.check(sealed["bundle"], sealed["signer"].pins, sealed["rows"], sealed["clean_slip"])
     assert out["verdict"] == vb.CONSISTENT, out["reasons"]
-    assert [line.split(":")[0] for line in out["lines"]] == ["chain", "openings", "bar", "ledger", "slip"]
+    assert [line.split(":")[0] for line in out["lines"]] == ["chain", "openings", "bar", "ledger", "ledger",
+                                                             "slip"]
 
 
 def test_a_broken_promise_on_a_slip_is_reported(sealed):
@@ -190,3 +191,22 @@ def test_the_twins_key_is_pinned_never_taken_from_the_bundle(sealed):
     assert out["reasons"][0] == "chain: the bundle names a witness key other than the pinned one"
     out = vb.check(dict(sealed["bundle"], witness_public_key=other), dict(pins, witness=other))
     assert out["reasons"] == ["chain: NOT_WITNESSED at seq 0"]
+
+
+def test_a_decision_row_naming_another_bar_head_is_inconsistent(sealed):
+    rows = copy.deepcopy(sealed["rows"])
+    row = next(r for r in rows if r["current_hash"] == sealed["clean_slip"]["decision_row_hash"])
+    output = row["decision_output"] if isinstance(row["decision_output"], dict) else json.loads(row["decision_output"])
+    assert output["bar_heads"]["acme"] == sealed["clean_slip"]["bar_head"]
+    other = next(e for e in sealed["bundle"]["chain"] if e["seq"] != output["bar_heads"]["acme"]["seq"])
+    output["bar_heads"]["acme"] = {"seq": other["seq"], "digest": other["digest"]}
+    row["decision_output"] = output
+    out = vb.check(sealed["bundle"], sealed["signer"].pins, rows)
+    assert out["verdict"] == vb.INCONSISTENT
+    assert any(r.startswith(f"ledger: decision row {row['id']} names bar head") for r in out["reasons"])
+
+
+def test_a_slip_is_held_to_its_own_decision_row_in_the_export(sealed):
+    slip = dict(sealed["clean_slip"], decision_row_hash="0" * 64)
+    out = vb.check(sealed["bundle"], sealed["signer"].pins, sealed["rows"], slip)
+    assert out["reasons"] == ["slip: VOID the slip does not match my receipt"]

@@ -17,7 +17,7 @@ from bar_witness import BarWitness, WitnessRefusal
 from governance.ledger_postgres import BAR_PINNED_KEYS_ENV, GovernanceDecisionRecord
 from Tests.test_floor_policy import marked_ledger  # noqa: F401  (fixture)
 
-IDENTITY = "acme/precedent:1.0"
+IDENTITY = "binding_precedent:acme/precedent:1.0"
 PROFILE = {"factors": {"x": {"direction": "higher", "bands": [10, 20]},
                        "y": {"direction": "lower", "bands": [5, 50]}}}
 R1, R2 = bpf.generate_keypair(), bpf.generate_keypair()
@@ -137,11 +137,11 @@ def test_a_notice_needs_a_quorum_of_the_roster_in_force(ledger, tmp_path):
     signer = _signer(ledger, tmp_path)
     _decide(ledger, 1, {"x": 1, "y": 1}, "favourable")
     signer.commit(IDENTITY, ROSTER)
-    terms = signer.prepare_notice(IDENTITY, "acme/precedent:2.0", "tightening")
+    terms = signer.prepare_notice(IDENTITY, "binding_precedent:acme/precedent:2.0", "tightening")
     with pytest.raises(ValueError, match="quorum"):
         signer.record_notice({"r1": bpf.sign(terms, R1[0])})
     signer.record_notice({"r1": bpf.sign(terms, R1[0]), "r2": bpf.sign(terms, R2[0])})
-    signer.commit("acme/precedent:2.0", ROSTER)
+    signer.commit("binding_precedent:acme/precedent:2.0", ROSTER)
     bundle = signer.witness_bundle()
     assert [e["schema"] for e in bundle["chain"]] == [bpf.COMMITMENT_SCHEMA, bpf.NOTICE_SCHEMA,
                                                      bpf.COMMITMENT_SCHEMA]
@@ -152,7 +152,7 @@ def test_without_a_notice_the_witness_sees_the_raise(ledger, tmp_path):
     signer = _signer(ledger, tmp_path)
     _decide(ledger, 1, {"x": 1, "y": 1}, "favourable")
     signer.commit(IDENTITY, ROSTER)
-    signer.commit("acme/precedent:2.0", ROSTER)
+    signer.commit("binding_precedent:acme/precedent:2.0", ROSTER)
     bundle = signer.witness_bundle()
     assert len(pt.raised_cells(bundle["chain"], bundle["openings"])) == 4
 
@@ -180,7 +180,7 @@ def test_a_notice_signed_for_one_place_cannot_be_recorded_at_another(ledger, tmp
     signer = _signer(ledger, tmp_path)
     _decide(ledger, 1, {"x": 1, "y": 1}, "favourable")
     signer.commit(IDENTITY, ROSTER)
-    terms = signer.prepare_notice(IDENTITY, "acme/precedent:2.0", "tightening")
+    terms = signer.prepare_notice(IDENTITY, "binding_precedent:acme/precedent:2.0", "tightening")
     assert (terms["seq"], terms["prev_digest"]) == (1, ledger.bar_chain("acme")[0]["digest"])
     sigs = {"r1": bpf.sign(terms, R1[0]), "r2": bpf.sign(terms, R2[0])}
     signer.commit(IDENTITY, ROSTER)              # the chain moves on
@@ -229,11 +229,11 @@ def test_the_roster_changes_only_by_the_quorum_of_the_roster_in_force(ledger, tm
                                             bpf.COMMITMENT_SCHEMA]
     assert bpf.check_chain(chain, signer.pins) is None and chain[2]["roster"] == mine
     # a notice now needs the new roster
-    terms = signer.prepare_notice(IDENTITY, "acme/precedent:2.0", "tightening")
+    terms = signer.prepare_notice(IDENTITY, "binding_precedent:acme/precedent:2.0", "tightening")
     with pytest.raises(ValueError, match="quorum"):
         signer.record_notice({"r1": bpf.sign(terms, R1[0]), "r2": bpf.sign(terms, R2[0])})
     signer.record_notice({"r3": bpf.sign(terms, r3[0]), "r4": bpf.sign(terms, r4[0])})
-    signer.commit("acme/precedent:2.0")
+    signer.commit("binding_precedent:acme/precedent:2.0")
     bundle = signer.witness_bundle()
     assert bundle["openings"][1] == []
     assert pt.raised_cells(bundle["chain"], bundle["openings"]) == []
@@ -293,3 +293,55 @@ def test_an_entry_the_twin_countersigned_is_retried_not_replaced(ledger, tmp_pat
 def test_refuses_to_start_without_a_witness(ledger, tmp_path):
     with pytest.raises(RuntimeError, match="no witness"):
         BarSigner(ledger, PROFILE, "acme", bpf.generate_keypair()[0], str(tmp_path / "s"), None)
+
+
+def test_the_ledger_stamps_the_bar_head_each_decision_was_made_against(ledger, tmp_path):
+    """RT-1: the head rides in the hashed output, read under the append lock."""
+    assert "bar_heads" not in _decide(ledger, 0, {"x": 1, "y": 1}, "favourable")["output"]
+    signer = _signer(ledger, tmp_path)
+    signer.commit(IDENTITY, ROSTER)
+    head = signer.chain()[-1]
+    row = _decide(ledger, 1, {"x": 1, "y": 1}, "favourable")
+    assert row["output"]["bar_heads"] == {"acme": {"seq": head["seq"], "digest": head["digest"]}}
+    with pytest.raises(ValueError, match="bar_heads"):
+        ledger.append_decision(GovernanceDecisionRecord(
+            action_type="governance_decision", node="mortgage", cassette_version="mortgage:t:1",
+            input_data={"episode_id": "E9"}, policy_parameters={"governance_trigger": 1},
+            reasoning="test", output={"approved": True, "bar_heads": {"acme": {"seq": 0}}}))
+
+
+def test_a_slip_must_use_the_commitments_the_decision_falls_between(ledger, tmp_path):
+    """RT-1: the signer cannot pick an older commitment, from before an
+    approval, to hide a refusal the bar at decision time covered."""
+    signer = _signer(ledger, tmp_path)
+    signer.commit(IDENTITY, ROSTER)
+    _decide(ledger, 1, {"x": 1, "y": 1}, "favourable")
+    signer.commit(IDENTITY, ROSTER)
+    refused = _decide(ledger, 2, {"x": 2, "y": 0}, "adverse")
+    signer.commit(IDENTITY, ROSTER)
+    chain, pins = ledger.bar_chain("acme"), signer.pins
+    honest = signer.slip(refused, IDENTITY)
+    assert (honest["before_seq"], honest["after_seq"]) == (1, 2)
+    assert bpf.check_slip(honest, chain, pins)["findings"][0].startswith("BREAK")
+    older = signer._slip({"x": 2, "y": 0}, "adverse", 0, 2, refused["current_hash"],
+                         honest["bar_head"], refused["id"])
+    out = bpf.check_slip(older, chain, pins)
+    assert out == {"verdict": "VOID", "findings": [
+        "slip names commitments other than the ones my decision falls between"]}
+    stale = signer._slip({"x": 2, "y": 0}, "adverse", 0, 2, refused["current_hash"],
+                         {"seq": 0, "digest": chain[0]["digest"]}, refused["id"])
+    # Recorded gap: without the person's receipt, a head the signer names
+    # falsely goes unseen. The receipt (below) and the witness's export
+    # check (verify_bar) are what hold it to the row.
+    assert bpf.check_slip(stale, chain, pins)["verdict"] == "CLEAN"
+    receipt = {"id": refused["id"], "current_hash": refused["current_hash"], "output": refused["output"]}
+    assert bpf.check_slip(honest, chain, pins, receipt)["findings"][0].startswith("BREAK")
+    assert bpf.check_slip(stale, chain, pins, receipt)["findings"] == ["the slip does not match my receipt"]
+
+
+def test_refuses_a_lens_of_another_counterparty(ledger, tmp_path):
+    signer = _signer(ledger, tmp_path)
+    with pytest.raises(ValueError, match="not a lens of 'acme'"):
+        signer.commit("binding_precedent:zenith/precedent:1.0", ROSTER)
+    with pytest.raises(ValueError, match="not a lens of 'acme'"):
+        signer.commit("acme/precedent:1.0", ROSTER)

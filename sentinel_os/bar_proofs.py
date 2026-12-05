@@ -13,9 +13,16 @@ numbered chain per counterparty that runs across lens versions. A bar notice
 is the only legitimate way to lower coverage: a chain entry carrying a salted
 map of the cells it retracts, signed by a quorum of the roster in force.
 
-What a person holds. A slip: their bands, their outcome, the chain positions
-before and after their decision, and, for every chain entry up to the one
-after, the opening of their own cell with its Merkle path.
+What a person holds. A slip: their bands, their outcome, the bar head the
+ledger stamped into their decision row when it was written (the last chain
+entry then), the row's id and hash, the chain positions before and after their
+decision, and, for every chain entry up to the one after, the opening of their
+own cell with its Merkle path. The positions are not the signer's choice: the
+one before is the last commitment at or below the bar head, the one after is
+the first commitment sealed from rows including the decision
+(decision_positions). Given the person's receipt (their own decision row, as
+the ledger recorded it), the check also holds the slip's head, row id and row
+hash to it.
 
 What the check says, from the slip, the public chain and the pins alone (the
 counterparty and the signer's public key, held on the person's own authority):
@@ -26,7 +33,7 @@ counterparty and the signer's public key, held on the person's own authority):
   VOID                       the chain or a proof does not verify
 
 This file imports only the standard library and `cryptography`, so it can be
-copied out and run on its own: `python bar_proofs.py SLIP CHAIN PINS`.
+copied out and run on its own: `python bar_proofs.py SLIP CHAIN PINS [RECEIPT]`.
 It does not show that the recorded facts were true, that every adverse
 decision was recorded, or that the factor list is fair.
 """
@@ -422,25 +429,59 @@ def _void(why: str) -> Dict[str, Any]:
     return {"verdict": VERDICT_VOID, "findings": [why]}
 
 
+def decision_positions(chain: Sequence[Mapping[str, Any]], head_seq: int,
+                       decision_row_id: int) -> Optional[List[int]]:
+    """[before, after] for a decision whose row carries bar head `head_seq`
+    and has id `decision_row_id`: the last commitment at or below the head,
+    and the first commitment sealed from rows that include the decision
+    (its last_row_id at least the decision's). None when either is missing,
+    or when the one before was sealed from rows that include the decision."""
+    commits = [e for e in chain if e.get("schema") == COMMITMENT_SCHEMA
+               and isinstance(e.get("last_row_id"), int) and not isinstance(e["last_row_id"], bool)]
+    befores = [e for e in commits if e["seq"] <= head_seq]
+    afters = [e for e in commits if e["seq"] > head_seq and e["last_row_id"] >= decision_row_id]
+    if not befores or not afters or befores[-1]["last_row_id"] >= decision_row_id:
+        return None
+    return [befores[-1]["seq"], afters[0]["seq"]]
+
+
 def check_slip(slip: Mapping[str, Any], chain: Sequence[Mapping[str, Any]],
-               pins: Mapping[str, Any]) -> Dict[str, Any]:
+               pins: Mapping[str, Any],
+               receipt: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
     """The verdict on one slip. Needs no database and no other person's data.
     `pins` is what the person holds on their own authority: the counterparty
-    that decided their case and the signer's public key. Input that cannot
-    be read, in any part, is VOID: the check never raises."""
+    that decided their case and the signer's and twin's public keys.
+    `receipt`, when given, is the person's own decision row ({"id",
+    "current_hash", "output"}); the slip must name that row and the bar head
+    its output carries. Input that cannot be read, in any part, is VOID: the
+    check never raises."""
     try:
-        return _check_slip(slip, chain, pins)
+        return _check_slip(slip, chain, pins, receipt)
     except Exception as exc:  # any malformed input is a VOID verdict, never a crash
         return _void(f"malformed input ({type(exc).__name__})")
 
 
 def _check_slip(slip: Mapping[str, Any], chain: Sequence[Mapping[str, Any]],
-                pins: Mapping[str, Any]) -> Dict[str, Any]:
+                pins: Mapping[str, Any],
+                receipt: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
     broken = check_chain(chain, pins)
     if broken:
         return _void(broken)
     if not isinstance(slip, Mapping) or slip.get("counterparty") != pins["counterparty"]:
         return _void("the slip is not for the pinned counterparty")
+    head, row_id = slip.get("bar_head"), slip.get("decision_row_id")
+    if (not isinstance(head, Mapping) or not isinstance(head.get("seq"), int)
+            or isinstance(head.get("seq"), bool) or not isinstance(row_id, int)
+            or isinstance(row_id, bool)):
+        return _void("the slip carries no bar head and decision row from the time of the decision")
+    if not (0 <= head["seq"] < len(chain)) or chain[head["seq"]]["digest"] != head.get("digest"):
+        return _void("the slip's bar head is not an entry of this chain")
+    if receipt is not None:
+        heads = (receipt.get("output") or {}).get("bar_heads") or {}
+        if (receipt.get("id") != row_id
+                or receipt.get("current_hash") != slip.get("decision_row_hash")
+                or heads.get(pins["counterparty"]) != dict(head)):
+            return _void("the slip does not match my receipt")
     grid = chain[0]["grid"]
     try:
         names, sizes = grid["factors"], grid["sizes"]
@@ -455,6 +496,8 @@ def _check_slip(slip: Mapping[str, Any], chain: Sequence[Mapping[str, Any]],
         return _void("slip names no outcome this check knows")
     if not (0 <= before < after < len(chain)):
         return _void("slip names chain positions the chain does not hold")
+    if [before, after] != decision_positions(chain, head["seq"], row_id):
+        return _void("slip names commitments other than the ones my decision falls between")
     if (chain[before]["schema"] != COMMITMENT_SCHEMA
             or chain[after]["schema"] != COMMITMENT_SCHEMA):
         return _void("slip names a notice where a commitment belongs")
@@ -489,16 +532,14 @@ def _check_slip(slip: Mapping[str, Any], chain: Sequence[Mapping[str, Any]],
 
 
 def main(argv: Sequence[str]) -> int:
-    if len(argv) != 4:
-        print("usage: bar_proofs.py SLIP.json CHAIN.json PINS.json", file=sys.stderr)
+    if len(argv) not in (4, 5):
+        print("usage: bar_proofs.py SLIP.json CHAIN.json PINS.json [RECEIPT.json]", file=sys.stderr)
         return 2
-    with open(argv[1]) as fh:
-        slip = json.load(fh)
-    with open(argv[2]) as fh:
-        chain = json.load(fh)
-    with open(argv[3]) as fh:
-        pins = json.load(fh)
-    result = check_slip(slip, chain, pins)
+    loaded = []
+    for path in argv[1:]:
+        with open(path) as fh:
+            loaded.append(json.load(fh))
+    result = check_slip(*loaded)
     print(json.dumps(result))
     return 0 if result["verdict"] == VERDICT_CLEAN else 1
 

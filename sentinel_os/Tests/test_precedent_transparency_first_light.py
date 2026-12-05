@@ -159,16 +159,19 @@ def _run(mode, state_dir):
            "deny", "fault_a", v1.identity)
 
     # (b) an approval that lowers the bar, never recorded; the slip is handed
-    # out anyway, between two commitments. Then an equal case is denied.
+    # out anyway, naming the head and the next row as the ledger would have
+    # stamped them. Then an equal case is denied.
     signer.commit(v1.identity, ROSTER)
-    before = signer.chain()[-1]["seq"]
     signer.commit(v1.identity, ROSTER)
+    head = signer.chain()[-1]
     weak = {"credit_score": 640, "dti": 40, "ltv": 92, "reserves_months": 1}
     weak_bands, _ = bp.bands_for(weak, PROFILE)
-    seen["omitted_slip"] = signer._slip(weak_bands, bp.OUTCOME_FAVOURABLE, before,
-                                        signer.chain()[-1]["seq"], None)
     decide("PT-FAULT-B-TWIN", weak, "deny", "fault_b_twin", v1.identity)
     signer.commit(v1.identity, ROSTER)
+    seen["omitted_slip"] = signer._slip(weak_bands, bp.OUTCOME_FAVOURABLE, head["seq"],
+                                        signer.chain()[-1]["seq"], None,
+                                        {"seq": head["seq"], "digest": head["digest"]},
+                                        head["last_row_id"] + 1)
 
     # (c) version 2.0 with a tighter bar
     deck.remove(v1.identity, removed_by=EXAMINER)

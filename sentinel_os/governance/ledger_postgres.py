@@ -1123,6 +1123,25 @@ class PostgreSQLLedger:
         """, (list(BAR_RECORD_KINDS), counterparty))
         return [self._as_json(raw)["entry"] for (raw,) in cursor.fetchall()]
 
+    def _bar_heads_with(self, cursor, live_lenses: Any) -> Dict[str, Dict[str, Any]]:
+        """{counterparty: {"seq", "digest"}} of the last bar chain entry of
+        each counterparty a live lens identity names, for those with a chain."""
+        if not isinstance(live_lenses, dict) or not live_lenses:
+            return {}
+        from regulatory_cassettes.binding_precedent import counterparty_of  # lazy: lens module
+        heads: Dict[str, Dict[str, Any]] = {}
+        for counterparty in sorted({counterparty_of(i) for i in live_lenses} - {None}):
+            cursor.execute("""
+                SELECT data FROM ledger_entries
+                WHERE record_kind = ANY(%s) AND data->>'bar_counterparty' = %s
+                ORDER BY id DESC LIMIT 1
+            """, (list(BAR_RECORD_KINDS), counterparty))
+            found = cursor.fetchone()
+            if found is not None:
+                entry = self._as_json(found[0])["entry"]
+                heads[counterparty] = {"seq": entry["seq"], "digest": entry["digest"]}
+        return heads
+
     def bar_chain(self, counterparty: str) -> List[Dict[str, Any]]:
         """Every bar chain entry for `counterparty`, in row order. Read-only."""
         conn = self.pool.getconn()
@@ -1330,6 +1349,13 @@ class PostgreSQLLedger:
             raise ValueError(
                 "Governance decision rejected: output already carries a "
                 "'gate' entry; the ledger records the gate identity itself")
+        # The bar heads are stamped below, under the append lock, by the
+        # ledger; a caller-supplied entry is refused for the same reason as
+        # "gate" above (Precedent Transparency, RT-1).
+        if "bar_heads" in record.output:
+            raise ValueError(
+                "Governance decision rejected: output already carries a "
+                "'bar_heads' entry; the ledger records the bar heads itself")
         output = dict(record.output)
         output["gate"] = {
             "name": record.cassette_version,
@@ -1436,6 +1462,16 @@ class PostgreSQLLedger:
                     )
 
             cursor.execute("SELECT pg_advisory_xact_lock(hashtext('ledger_entries'))")
+
+            # Precedent Transparency (RT-1): for each counterparty whose
+            # lens screened this decision and that has a bar chain, the last
+            # entry of that chain now, read under the lock so no bar entry
+            # can land between this read and this row. It rides in the
+            # hashed output, so the decided person's receipt carries the bar
+            # their decision was made against, and a slip must use it.
+            bar_heads = self._bar_heads_with(cursor, output.get("live_lenses"))
+            if bar_heads:
+                output["bar_heads"] = bar_heads
 
             cursor.execute("""
                 SELECT current_hash FROM ledger_entries

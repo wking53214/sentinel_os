@@ -62,8 +62,9 @@ class Chain:
 
     def commit(self, covered, identity="lens:1.0", roster=None):
         bits = [tuple(c) in covered for c in CELLS]
+        # Each commitment is sealed from ten more decision rows than the last.
         self._seal({"schema": bpf.COMMITMENT_SCHEMA, "lens_identity": identity,
-                    "roster": dict(roster or ROSTER)}, bits)
+                    "roster": dict(roster or ROSTER), "last_row_id": 10 * len(self.entries)}, bits)
 
     def notice(self, retracted, signers):
         bits = [tuple(c) in retracted for c in CELLS]
@@ -82,8 +83,14 @@ class Chain:
                                       for c, (b, s) in zip(CELLS, opening)])
             bit, salt = opening[i]
             proofs[str(seq)] = {"bit": bit, "salt": salt, "path": bpf.path_for(levels, i)}
+        # A decision recorded just after `before` was sealed, while the head
+        # was the entry just before `after`, as the ledger would stamp it.
+        head = self.entries[min(max(after - 1, 0), len(self.entries) - 1)]
+        row_id = self.entries[before].get("last_row_id", 0) + 1
         return {"counterparty": "acme", "factors": FACTORS, "cut_points": CUTS,
                 "bands": dict(zip(FACTORS, cell)), "outcome": outcome,
+                "bar_head": {"seq": head["seq"], "digest": head["digest"]},
+                "decision_row_id": row_id,
                 "before_seq": before, "after_seq": after, "proofs": proofs}
 
 
