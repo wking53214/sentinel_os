@@ -140,7 +140,10 @@ class BarSigner:
 
     # ---- sealing -------------------------------------------------------
     def _seal(self, body: Dict[str, Any], bits: Sequence[bool],
-              opening: Optional[List[List[Any]]] = None) -> Dict[str, Any]:
+              opening: Optional[List[List[Any]]] = None,
+              private: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+        """Sign and record one entry. `private` is kept with the openings in
+        the state directory and never published."""
         chain = self.chain()
         if chain and chain[-1]["grid"] != self.grid:
             raise ValueError("bar signer: this profile's grid is not the grid the chain commits to; "
@@ -158,7 +161,7 @@ class BarSigner:
         entry["digest"] = bpf.entry_digest(entry)
         entry["signer_sig"] = bpf.sign(bpf.entry_body(entry), self._priv)
         self._write(f"openings_{entry['seq']}.json",
-                    {"opening": opening, "last_row_id": body.get("last_row_id")})
+                    dict(private or {}, opening=opening, last_row_id=body.get("last_row_id")))
         self.ledger.record_bar_entry(entry, authorized_by=self.name)
         self._write("head.json", {"seq": entry["seq"], "digest": entry["digest"]})
         return entry
@@ -176,10 +179,13 @@ class BarSigner:
             raise ValueError(f"bar signer: {problem}")
         rows = self._rows()
         bar = pt.bar_bits(rows, identity, self.profile)
+        # How many approvals set the bar is kept, never published: with one's
+        # own slip it can give away other cells (a bar set by one approval is
+        # the closure of that approval's cell).
         return self._seal({"schema": bpf.COMMITMENT_SCHEMA, "lens_identity": identity,
-                           "roster": dict(roster), "frontier_size": bar["frontier_size"],
+                           "roster": dict(roster),
                            "last_row_id": max((r["id"] for r in rows), default=0)},
-                          bar["bits"])
+                          bar["bits"], private={"frontier_size": bar["frontier_size"]})
 
     def prepare_notice(self, from_identity: str, to_identity: str, reason: str,
                        retracted_cells: Optional[Iterable[Sequence[int]]] = None

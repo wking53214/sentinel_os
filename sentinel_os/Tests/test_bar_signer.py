@@ -169,3 +169,12 @@ def test_refuses_a_roster_that_lists_one_key_twice(ledger, tmp_path):
     with pytest.raises(ValueError, match="one key under two names"):
         _signer(ledger, tmp_path).commit(IDENTITY, {"r1": R1[1], "r2": R1[1]})
     assert ledger.bar_chain("acme") == []
+
+
+def test_a_commitment_publishes_no_count_of_the_approvals_behind_it(ledger, tmp_path):
+    signer = _signer(ledger, tmp_path)
+    _decide(ledger, 1, {"x": 1, "y": 1}, "favourable")
+    entry = signer.commit(IDENTITY, ROSTER)
+    published = ledger.bar_chain("acme")[0]
+    assert "frontier_size" not in published and "frontier_size" not in entry
+    assert signer._openings(0)["frontier_size"] == 1    # kept by the signer only
