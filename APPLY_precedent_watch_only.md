@@ -45,6 +45,9 @@ stops the decision, as it stops every write.
 | 68 | Each recorded governance decision seals `episode_digest`, a full SHA-256 over the episode it judged, in its hashed output; no column is added. The helper step 69 depends on, committed first. |
 | 69 | Owner decision (resubmissions, option C): a job whose episode id is recorded with another digest returns `episode_conflict`, which the worker dead-letters (non-retryable, naming the id) instead of acking it as a duplicate; the same content is still acked as already done; a failed digest read is retried. |
 | 70 | Known limit 11, `COMPLIANCE.md`, the runbook and this record. |
+| 71 | Retest 8, D1 (medium): `POST /submit-decision` enqueues with job id equal to episode id and enqueue deduplicates on it, so while the queue held the id a changed resubmission got 202 "done" and never reached the worker. On a deduped enqueue the intake compares payloads: the same content is echoed as before, other content is 409 `episode_conflict`. |
+| 72 | Retest 8, D4: the digest made a library caller's `Decimal`, `date` or `set` attribute fail the write; it now renders such a value as text. |
+| 73 | Retest 8, D2, D3, D5 as known limits 16 to 18; known limit 11, the runbook, the worker's outcome table, `COMPLIANCE.md` and this record. |
 
 Step 57 depends on step 56, step 63 on step 62, and step 69 on step 68, each committed first. No step depends on a helper a later step introduces.
 
@@ -87,10 +90,10 @@ undone.
    (`AUDIT_PLAYBOOK.md` 7.2 and 7.5). The ledger grows by one decision row per screened decision (5,000 to 25,000 a
    year at the stated volume), plus that decision's observed-event rows on the worker path, where events are required.
 11. Dedup is by episode id, so once a decision is recorded, a later submission under the same id (say, the same
-    application resubmitted with a cut) is never governed. Since step 69 a submission whose content differs from what
-    that id's decision sealed is refused as `episode_conflict` and dead-lettered, not acked as a duplicate, so the loss
-    is visible; a row written before step 68 sealed no digest, so a changed resubmission against it still reads as a
-    duplicate. A changed decision still needs a new episode id; nothing links it to the first.
+    application resubmitted with a cut) is never governed. Since steps 69 and 71 it is refused out loud: while the
+    queue holds that id, `POST /submit-decision` answers 409 `episode_conflict`; after that, the worker dead-letters
+    it as `episode_conflict`. A row written before step 68 sealed no digest, so a changed resubmission against it
+    still reads as a duplicate. A changed decision still needs a new episode id; nothing links it to the first.
 12. For a decision recorded without a governor the worker's job result says `governance_approved` false (no governor
     approved it), while its row seals `approved` true and the gate outcome pass (the gate let it through). Both are
     true; read `governed` false on the row to tell them apart.
@@ -103,6 +106,17 @@ undone.
 15. The floor ties a below-trigger row's obligation to the horizon its sealed policy seals (`outcome_horizon_days`),
     not to its kind, which no policy seals: `other_kind@3y` on a mortgage row is still exempt. A cassette that seals
     no horizon is checked only for a readable declaration.
+16. The episode digest covers the judged episode, not every byte of its events: a resubmission whose events differ
+    only in what the episode does not keep (`observed_at`, versions, a field a later event overwrites) is a
+    duplicate, and only the first stream's events are recorded. The judged episode, and so the decision, is the same
+    (retest 8, D2, low).
+17. Two workers handed different content under the same new episode id at once (only possible under different job
+    ids, since the queue deduplicates on job id) can both record it: there is no unique index on episode id (retest
+    8, D3, low; true before step 69).
+18. The digest is over the episode as written, so the same decision spelled differently (300000 and 300000.0, or
+    other Unicode forms) is a conflict, not a duplicate, and the digest carries no version: a change to what it
+    covers would make a redelivery across that deploy a false conflict, dead-lettered with nothing lost or written
+    twice (retest 8, D5, low).
 2. Factors must arrive as numbers in the payload's `attributes` or `requested` (`credit_score`, `dti_ratio`,
    `ltv_ratio`). A value
    sent as text, or a missing one, is not comparable and is flagged as `missing_factor:<name>`. The sample population
@@ -177,3 +191,15 @@ the worker inserts them, placeholder rulebook, two placeholder reviewers, in a s
 factors sent as numbers. 5,715 recorded without a governor and 4,285 governed; 7,160 consistent, 1,591 unexplained
 breaks (966 denials, 625 cuts), 1,249 unexplained exceptions, none not comparable; every decision owes its 3-year
 outcome; the chain verifies. The data is synthetic, so the counts measure review load, not fairness.
+
+## Independent check of steps 68 and 69
+
+Retested by a verifier that did not write them (15 attack tests, on a real ledger and a real Redis queue, through the
+production wiring with the precedent deck and required events): D1 (medium, the intake answered "done" to a changed
+resubmission, so the worker's check never ran) is fixed in step 71; D4 (low, a library caller's non-JSON attribute
+failed the write) in step 72; D2, D3 and D5 (low) are known limits 16 to 18. It held, by test: a redelivery, including
+across a crash between commit and ack on a real queue, is a duplicate with one row; the digest survives the queue's
+JSON round trip for awkward values; a changed amount, attribute or event source is a conflict; the digest is hashed
+and an edit to it is caught as tampering; the replay, witness, floors, conservation boundary and cassette labels pass
+on rows that carry it. After step 72 its file gives 11 passed and 4 failed: its D1 and D4 gap tests, because those
+gaps are gone. Steps 71 to 73 have no other independent check.

@@ -61,6 +61,11 @@ distinction this project has been burned by twice:
                               ledger's own sid dedup caught it. Acking
                               here is what makes that promise true
                               rather than aspirational.
+  episode_conflict         -> FAIL, data_corruption, non-retryable. The
+                              episode id is recorded with other content:
+                              a changed decision under a used id. It
+                              needs a new episode id; acking it would
+                              drop the change silently.
   parse failure            -> FAIL, data_corruption, non-retryable.
                               Bad input won't heal by retrying it.
   ledger_write_failed=True -> FAIL, retryable. THIS IS THE F-2 SHAPE:
