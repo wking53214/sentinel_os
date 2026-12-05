@@ -53,10 +53,10 @@ class Chain:
         self.entries.append(body)
         self.openings.append(opening)
 
-    def commit(self, covered, identity="lens:1.0"):
+    def commit(self, covered, identity="lens:1.0", roster=None):
         bits = [tuple(c) in covered for c in CELLS]
         self._seal({"schema": bpf.COMMITMENT_SCHEMA, "lens_identity": identity,
-                    "roster": dict(ROSTER)}, bits)
+                    "roster": dict(roster or ROSTER)}, bits)
 
     def notice(self, retracted, signers):
         bits = [tuple(c) in retracted for c in CELLS]
@@ -69,6 +69,8 @@ class Chain:
         proofs = {}
         for seq in range(after + 1):
             opening = self.openings[seq]
+            if not opening:
+                continue                 # a roster change commits to no cells
             levels = bpf.tree_levels([bpf.leaf_hash(c, b, s)
                                       for c, (b, s) in zip(CELLS, opening)])
             bit, salt = opening[i]
@@ -351,3 +353,45 @@ def test_a_bar_that_covers_a_case_but_not_a_stronger_one_has_a_closure_gap():
     assert sorted(tuple(g[0]) for g in gaps) == [(1, 2), (2, 1), (2, 2)]
     assert bpf.closure_gaps([tuple(c) in UP_FROM_11 for c in CELLS], GRID) == []
     assert bpf.closure_gaps([False] * len(CELLS), GRID) == []
+
+
+R3, R4 = bpf.generate_keypair(), bpf.generate_keypair()
+NEW_ROSTER = {"r3": R3[1], "r4": R4[1]}
+
+
+def _roster_change(ch, roster, signers):
+    """Append a roster change signed by `signers` (names to private keys)."""
+    body = {"schema": bpf.ROSTER_SCHEMA, "seq": len(ch.entries), "counterparty": "acme",
+            "grid": GRID, "roster": dict(roster), "prev_digest": ch.entries[-1]["digest"]}
+    body["reviewer_sigs"] = {n: bpf.sign(bpf.roster_terms(body), k) for n, k in signers.items()}
+    body["digest"] = bpf.entry_digest(body)
+    body["signer_sig"] = bpf.sign(bpf.entry_body(body), ch.priv)
+    ch.entries.append(body)
+    ch.openings.append([])
+
+
+@pytest.mark.parametrize("notice_by", ["new_roster", "old_roster"])
+def test_the_roster_changes_only_by_a_quorum_of_the_roster_it_replaces(notice_by):
+    ch = _base()
+    _roster_change(ch, NEW_ROSTER, {"r1": R1[0], "r2": R2[0]})
+    signers = {"r3": R3[0], "r4": R4[0]} if notice_by == "new_roster" else {"r1": R1[0], "r2": R2[0]}
+    ch.notice(UP_FROM_11, signers)
+    ch.commit(set(), identity="lens:2.0", roster=NEW_ROSTER)
+    ch.commit(set(), identity="lens:2.0", roster=NEW_ROSTER)
+    assert bpf.check_chain(ch.entries, PINS) is None
+    out = bpf.check_slip(ch.slip([1, 1], "adverse", 5, 6), ch.entries, PINS)
+    # after the change only the new roster's quorum clears a raise
+    assert _tags(out) == ([] if notice_by == "new_roster" else ["BAR_RAISED_WITHOUT_NOTICE"])
+
+
+@pytest.mark.parametrize("how", ["commitment_names_it", "one_old_reviewer", "new_reviewers_sign"])
+def test_the_operator_cannot_install_its_own_roster(how):
+    ch = _base()
+    if how == "commitment_names_it":
+        body = {"schema": bpf.COMMITMENT_SCHEMA, "lens_identity": "lens:1.0", "roster": NEW_ROSTER}
+        ch._seal(body, [tuple(c) in UP_FROM_11 for c in CELLS])
+    else:
+        signers = {"r1": R1[0]} if how == "one_old_reviewer" else {"r3": R3[0], "r4": R4[0]}
+        _roster_change(ch, NEW_ROSTER, signers)
+    assert bpf.check_chain(ch.entries, PINS) == "ROSTER_CHANGED_WITHOUT_QUORUM at seq 3"
+    assert bpf.check_slip(ch.slip([2, 2], "adverse", 1, 2), ch.entries, PINS)["verdict"] == "VOID"

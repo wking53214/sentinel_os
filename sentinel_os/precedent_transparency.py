@@ -94,6 +94,10 @@ def raised_cells(chain: Sequence[Mapping[str, Any]],
     for seq, entry in enumerate(chain):
         sizes = entry["grid"]["sizes"]
         cells = list(bpf.grid_cells(sizes))
+        if entry["schema"] == bpf.ROSTER_SCHEMA:
+            if openings[seq]:
+                raise ValueError(f"seq {seq}: a roster change commits to no cells")
+            continue
         if len(openings[seq]) != len(cells):
             raise ValueError(f"seq {seq}: openings do not cover the grid")
         leaves = [bpf.leaf_hash(c, o["bit"], o["salt"]) for c, o in zip(cells, openings[seq])]
@@ -101,7 +105,8 @@ def raised_cells(chain: Sequence[Mapping[str, Any]],
             raise ValueError(f"seq {seq}: openings do not match the committed root")
     found = []
     for i, cell in enumerate(cells):
-        bits = {seq: bool(openings[seq][i]["bit"]) for seq in range(len(chain))}
+        bits = {seq: bool(openings[seq][i]["bit"]) for seq in range(len(chain))
+                if chain[seq]["schema"] != bpf.ROSTER_SCHEMA}
         raised = bpf.coverage_raised(bits, chain, len(chain) - 1)
         if raised:
             found.append({"cell": cell, "finding": f"{bpf.FINDING_RAISED}: {raised}"})

@@ -64,12 +64,12 @@ for _path in (_KERNEL, _HERE):
 import bar_proofs as bpf  # noqa: E402
 import precedent_transparency as pt  # noqa: E402
 import twin_custody as tc  # noqa: E402
-from canonical_fields import BAR_COMMITMENT_RECORD_KIND, BAR_NOTICE_RECORD_KIND  # noqa: E402
+from canonical_fields import BAR_RECORD_KINDS  # noqa: E402
 from verify_receipts import load_export  # noqa: E402
 
 CONSISTENT = "CONSISTENT"
 INCONSISTENT = "INCONSISTENT"
-BAR_KINDS = (BAR_COMMITMENT_RECORD_KIND, BAR_NOTICE_RECORD_KIND)
+BAR_KINDS = BAR_RECORD_KINDS
 
 
 def _data(row: Dict[str, Any]) -> Dict[str, Any]:

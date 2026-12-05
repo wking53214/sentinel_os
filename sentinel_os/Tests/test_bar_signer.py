@@ -178,3 +178,44 @@ def test_a_commitment_publishes_no_count_of_the_approvals_behind_it(ledger, tmp_
     published = ledger.bar_chain("acme")[0]
     assert "frontier_size" not in published and "frontier_size" not in entry
     assert signer._openings(0)["frontier_size"] == 1    # kept by the signer only
+
+
+def test_the_roster_changes_only_by_the_quorum_of_the_roster_in_force(ledger, tmp_path):
+    signer = _signer(ledger, tmp_path)
+    _decide(ledger, 1, {"x": 1, "y": 1}, "favourable")
+    signer.commit(IDENTITY, ROSTER)
+    r3, r4 = bpf.generate_keypair(), bpf.generate_keypair()
+    mine = {"r3": r3[1], "r4": r4[1]}
+    # the operator's own roster, named on a commitment: refused
+    with pytest.raises(ValueError, match="not the roster in force"):
+        signer.commit(IDENTITY, mine)
+    # a change signed by the new reviewers, or by one old one: refused
+    terms = signer.prepare_roster_change(mine)
+    for sigs in ({"r3": bpf.sign(terms, r3[0]), "r4": bpf.sign(terms, r4[0])},
+                 {"r1": bpf.sign(terms, R1[0])}):
+        with pytest.raises(ValueError, match="quorum"):
+            signer.record_roster_change(sigs)
+    assert signer.roster_in_force() == ROSTER
+    # signed by the old roster's quorum: recorded, and in force from there
+    signer.record_roster_change({"r1": bpf.sign(terms, R1[0]), "r2": bpf.sign(terms, R2[0])})
+    assert signer.roster_in_force() == mine
+    signer.commit(IDENTITY)
+    chain = ledger.bar_chain("acme")
+    assert [e["schema"] for e in chain] == [bpf.COMMITMENT_SCHEMA, bpf.ROSTER_SCHEMA,
+                                            bpf.COMMITMENT_SCHEMA]
+    assert bpf.check_chain(chain, signer.pins) is None and chain[2]["roster"] == mine
+    # a notice now needs the new roster
+    terms = signer.prepare_notice(IDENTITY, "acme/precedent:2.0", "tightening")
+    with pytest.raises(ValueError, match="quorum"):
+        signer.record_notice({"r1": bpf.sign(terms, R1[0]), "r2": bpf.sign(terms, R2[0])})
+    signer.record_notice({"r3": bpf.sign(terms, r3[0]), "r4": bpf.sign(terms, r4[0])})
+    signer.commit("acme/precedent:2.0")
+    bundle = signer.witness_bundle()
+    assert bundle["openings"][1] == []
+    assert pt.raised_cells(bundle["chain"], bundle["openings"]) == []
+    assert ledger.verify_chain()["ok"] is True
+
+
+def test_the_first_commitment_must_name_the_genesis_roster(ledger, tmp_path):
+    with pytest.raises(ValueError, match="genesis roster"):
+        _signer(ledger, tmp_path).commit(IDENTITY)

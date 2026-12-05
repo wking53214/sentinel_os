@@ -17,6 +17,8 @@ from canonical_fields import (CONTRACT_CANONICAL_FIELDS,
                               REVIEWER_REVOCATION_RECORD_KIND,
                               BAR_COMMITMENT_RECORD_KIND,
                               BAR_NOTICE_RECORD_KIND,
+                              BAR_RECORD_KINDS,
+                              BAR_ROSTER_RECORD_KIND,
                               attestation_policy_canonical)
 from cns.gate import GateOutcome, GatePosition, subject_digest as cns_subject_digest
 import os as _os_for_anchor  # noqa: E402  (aliased below; see _head_anchor_path)
@@ -1038,7 +1040,8 @@ class PostgreSQLLedger:
 
     def record_bar_entry(self, entry: Dict[str, Any], authorized_by: str) -> Dict[str, Any]:
         """Append one signed entry of a counterparty's bar chain
-        (Precedent Transparency, bar_proofs.py): a commitment or a notice.
+        (Precedent Transparency, bar_proofs.py): a commitment, a notice or a
+        roster change.
 
         The entry is stored whole and hashed through the shared fixed form
         in canonical_fields, so verify_chain and the twin recompute it with
@@ -1049,12 +1052,13 @@ class PostgreSQLLedger:
         check and the witness do. `authorized_by` names the signer service.
         """
         from bar_proofs import (COMMITMENT_SCHEMA, GENESIS, NOTICE_SCHEMA,  # lazy: cold path
-                                entry_digest)
+                                ROSTER_SCHEMA, entry_digest)
         if not isinstance(authorized_by, str) or not authorized_by.strip():
             raise ValueError("record_bar_entry requires authorized_by")
-        if not isinstance(entry, dict) or entry.get("schema") not in (COMMITMENT_SCHEMA,
-                                                                       NOTICE_SCHEMA):
-            raise ValueError("record_bar_entry: not a bar commitment or notice")
+        kinds = {COMMITMENT_SCHEMA: BAR_COMMITMENT_RECORD_KIND,
+                 NOTICE_SCHEMA: BAR_NOTICE_RECORD_KIND, ROSTER_SCHEMA: BAR_ROSTER_RECORD_KIND}
+        if not isinstance(entry, dict) or entry.get("schema") not in kinds:
+            raise ValueError("record_bar_entry: not a bar commitment, notice or roster change")
         counterparty, seq = entry.get("counterparty"), entry.get("seq")
         if not isinstance(counterparty, str) or not counterparty.strip():
             raise ValueError("record_bar_entry: the entry names no counterparty")
@@ -1067,8 +1071,7 @@ class PostgreSQLLedger:
             raise ValueError(
                 f"record_bar_entry: not the next entry of {counterparty}'s bar chain "
                 f"(expected seq {expected_seq} after {expected_prev[:16]})")
-        kind = (BAR_COMMITMENT_RECORD_KIND if entry["schema"] == COMMITMENT_SCHEMA
-                else BAR_NOTICE_RECORD_KIND)
+        kind = kinds[entry["schema"]]
         identity = entry.get("lens_identity") or entry.get("to_identity") or counterparty
         return self._append_contract_row(
             record_kind=kind, cassette_version=str(identity),
@@ -1086,7 +1089,7 @@ class PostgreSQLLedger:
                 SELECT data FROM ledger_entries
                 WHERE record_kind = ANY(%s) AND data->>'bar_counterparty' = %s
                 ORDER BY id ASC
-            """, ([BAR_COMMITMENT_RECORD_KIND, BAR_NOTICE_RECORD_KIND], counterparty))
+            """, (list(BAR_RECORD_KINDS), counterparty))
             found = cursor.fetchall()
             conn.rollback()
         finally:

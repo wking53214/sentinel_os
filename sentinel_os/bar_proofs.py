@@ -43,6 +43,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (Ed25519PrivateKey
 
 COMMITMENT_SCHEMA = "bar_commitment/1"
 NOTICE_SCHEMA = "bar_notice/1"
+ROSTER_SCHEMA = "bar_roster/1"
+SCHEMAS = (COMMITMENT_SCHEMA, NOTICE_SCHEMA, ROSTER_SCHEMA)
 NOTICE_QUORUM = 2
 GENESIS = "genesis"
 
@@ -60,6 +62,9 @@ FINDING_NOT_CLOSED = "BAR_NOT_UPWARD_CLOSED"
 #: for that one position and cannot be replayed to retract coverage again.
 NOTICE_TERMS = ("counterparty", "from_identity", "to_identity", "reason",
                 "retracted_root", "grid", "seq", "prev_digest")
+#: The fields of a roster change that the reviewers of the roster before it
+#: sign: the new roster and the change's place in the chain.
+ROSTER_TERMS = ("counterparty", "roster", "seq", "prev_digest")
 #: Fields of a chain entry that are not part of its signed body.
 UNSIGNED_FIELDS = ("digest", "signer_sig")
 
@@ -269,19 +274,25 @@ def roster_problem(roster: Any) -> Optional[str]:
     return None
 
 
-def notice_valid(notice: Mapping[str, Any], roster: Mapping[str, str]) -> bool:
-    """A notice counts only with signatures over its terms from NOTICE_QUORUM
-    distinct reviewer keys of the roster in force. Keys are counted, not
-    names, and a roster that lists one key twice counts for nothing."""
-    if roster_problem(roster):
-        return False
-    terms = notice_terms(notice)
-    sigs = notice.get("reviewer_sigs")
-    if not isinstance(sigs, dict):
+def quorum_signed(terms: Any, sigs: Any, roster: Mapping[str, str]) -> bool:
+    """True when NOTICE_QUORUM distinct reviewer keys of `roster` signed
+    `terms`. Keys are counted, not names, and a roster that lists one key
+    twice counts for nothing."""
+    if roster_problem(roster) or not isinstance(sigs, dict):
         return False
     good = {roster[name] for name, sig in sigs.items()
             if isinstance(name, str) and name in roster and verify(terms, sig, roster[name])}
     return len(good) >= NOTICE_QUORUM
+
+
+def notice_valid(notice: Mapping[str, Any], roster: Mapping[str, str]) -> bool:
+    """A notice counts only with a quorum of the roster in force signing its
+    terms (quorum_signed)."""
+    return quorum_signed(notice_terms(notice), notice.get("reviewer_sigs"), roster)
+
+
+def roster_terms(entry: Mapping[str, Any]) -> Dict[str, Any]:
+    return {k: entry.get(k) for k in ROSTER_TERMS}
 
 
 def pins_problem(pins: Any) -> Optional[str]:
@@ -300,18 +311,25 @@ def pins_problem(pins: Any) -> Optional[str]:
 
 def check_chain(chain: Sequence[Mapping[str, Any]], pins: Mapping[str, Any]) -> Optional[str]:
     """None when every entry is numbered in order, linked to the one before,
-    carries an honest digest and verifies under the pinned signer key;
-    otherwise the first problem."""
+    carries an honest digest and verifies under the pinned signer key, and the
+    roster never changes except by a roster entry its predecessor's quorum
+    signed; otherwise the first problem.
+
+    The first entry is a commitment naming the genesis roster. Every later
+    commitment that names a roster names the one in force. A roster entry
+    (ROSTER_SCHEMA) replaces it only when a quorum of the roster it replaces
+    signed its terms, so the operator cannot install reviewers of its own."""
     problem = pins_problem(pins)
     if problem:
         return f"BAD_PINS: {problem}"
     signer_pub = pins["signer"]
     prev = GENESIS
     grid = None
+    roster: Optional[Mapping[str, str]] = None
     for position, entry in enumerate(chain):
         if not isinstance(entry, Mapping):
             return f"BROKEN_CHAIN at position {position}"
-        if entry.get("schema") not in (COMMITMENT_SCHEMA, NOTICE_SCHEMA):
+        if entry.get("schema") not in SCHEMAS:
             return f"UNKNOWN_ENTRY at seq {position}"
         if entry.get("seq") != position or entry.get("prev_digest") != prev:
             return f"BROKEN_CHAIN at seq {position}"
@@ -332,8 +350,26 @@ def check_chain(chain: Sequence[Mapping[str, Any]], pins: Mapping[str, Any]) -> 
             return f"BAD_DIGEST at seq {position}"
         if not verify(entry_body(entry), entry.get("signer_sig"), signer_pub):
             return f"BAD_SIGNATURE at seq {position}"
+        if position == 0 and entry.get("schema") != COMMITMENT_SCHEMA:
+            return "CHAIN_DOES_NOT_START_WITH_A_COMMITMENT"
+        named = entry.get("roster")
+        if entry["schema"] == COMMITMENT_SCHEMA:
+            if roster is None:
+                problem = roster_problem(named)
+                if problem:
+                    return f"BAD_ROSTER at seq {position}: {problem}"
+                roster = named
+            elif named is not None and named != roster:
+                return f"ROSTER_CHANGED_WITHOUT_QUORUM at seq {position}"
+        elif entry["schema"] == ROSTER_SCHEMA:
+            problem = roster_problem(named)
+            if problem:
+                return f"BAD_ROSTER at seq {position}: {problem}"
+            if not quorum_signed(roster_terms(entry), entry.get("reviewer_sigs"), roster):
+                return f"ROSTER_CHANGED_WITHOUT_QUORUM at seq {position}"
+            roster = named
         prev = entry["digest"]
-    if not chain or chain[0].get("schema") != COMMITMENT_SCHEMA:
+    if not chain:
         return "CHAIN_DOES_NOT_START_WITH_A_COMMITMENT"
     return None
 
@@ -349,11 +385,14 @@ def coverage_raised(bits: Mapping[int, bool], chain: Sequence[Mapping[str, Any]]
     roster: Mapping[str, str] = {}
     for seq in range(upto + 1):
         entry = chain[seq]
+        if entry["schema"] == ROSTER_SCHEMA:
+            roster = entry.get("roster") or {}
+            continue
         if entry["schema"] == NOTICE_SCHEMA:
             if bits[seq] and notice_valid(entry, roster):
                 retracted = True
             continue
-        roster = entry.get("roster") or {}
+        roster = entry.get("roster") or roster
         if bits[seq]:
             covered_at, retracted = seq, False
         elif covered_at is not None and not retracted:
@@ -408,6 +447,8 @@ def _check_slip(slip: Mapping[str, Any], chain: Sequence[Mapping[str, Any]],
     bits: Dict[int, bool] = {}
     for seq in range(after + 1):
         entry = chain[seq]
+        if entry["schema"] == ROSTER_SCHEMA:
+            continue                     # a roster change commits to no cells
         proof = proofs.get(str(seq)) if isinstance(proofs, Mapping) else None
         if not isinstance(proof, Mapping):
             return _void(f"no opening of my cell at seq {seq}")

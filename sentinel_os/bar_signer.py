@@ -84,6 +84,7 @@ class BarSigner:
         self._dir = os.path.join(state_dir, counterparty)
         os.makedirs(self._dir, mode=0o700, exist_ok=True)
         self._pending_notice: Optional[Dict[str, Any]] = None
+        self._pending_roster: Optional[Dict[str, Any]] = None
 
     @property
     def pins(self) -> Dict[str, str]:
@@ -148,16 +149,20 @@ class BarSigner:
         if chain and chain[-1]["grid"] != self.grid:
             raise ValueError("bar signer: this profile's grid is not the grid the chain commits to; "
                              "a counterparty's chain keeps one grid")
-        cells = list(bpf.grid_cells(self.grid["sizes"]))
-        if opening is None:
-            opening = [[bool(b), secrets.token_hex(16)] for b in bits]
-        root = bpf.tree_levels([bpf.leaf_hash(c, b, s) for c, (b, s) in zip(cells, opening)])[-1][0]
-        root_key = "map_root" if body["schema"] == bpf.COMMITMENT_SCHEMA else "retracted_root"
-        if body.get(root_key) not in (None, root):
-            raise ValueError("bar signer: the sealed root does not match the openings")
         entry = dict(body, counterparty=self.counterparty, grid=self.grid,
                      seq=len(chain), prev_digest=chain[-1]["digest"] if chain else bpf.GENESIS)
-        entry[root_key] = root
+        if body["schema"] == bpf.ROSTER_SCHEMA:
+            opening = []                 # a roster change commits to no cells
+        else:
+            cells = list(bpf.grid_cells(self.grid["sizes"]))
+            if opening is None:
+                opening = [[bool(b), secrets.token_hex(16)] for b in bits]
+            root = bpf.tree_levels([bpf.leaf_hash(c, b, s)
+                                    for c, (b, s) in zip(cells, opening)])[-1][0]
+            root_key = "map_root" if body["schema"] == bpf.COMMITMENT_SCHEMA else "retracted_root"
+            if body.get(root_key) not in (None, root):
+                raise ValueError("bar signer: the sealed root does not match the openings")
+            entry[root_key] = root
         entry["digest"] = bpf.entry_digest(entry)
         entry["signer_sig"] = bpf.sign(bpf.entry_body(entry), self._priv)
         self._write(f"openings_{entry['seq']}.json",
@@ -173,10 +178,34 @@ class BarSigner:
                                "refusing to commit to part of it")
         return rows
 
-    def commit(self, identity: str, roster: Mapping[str, str]) -> Dict[str, Any]:
-        problem = bpf.roster_problem(roster)
-        if problem:
-            raise ValueError(f"bar signer: {problem}")
+    def roster_in_force(self, chain: Optional[List[Dict[str, Any]]] = None
+                        ) -> Optional[Dict[str, str]]:
+        """The genesis roster, as replaced by every roster change since; None
+        before the first commitment."""
+        roster = None
+        for entry in self.chain() if chain is None else chain:
+            if entry["schema"] == bpf.ROSTER_SCHEMA or (
+                    entry["schema"] == bpf.COMMITMENT_SCHEMA and roster is None):
+                roster = dict(entry["roster"])
+        return roster
+
+    def commit(self, identity: str, roster: Optional[Mapping[str, str]] = None
+               ) -> Dict[str, Any]:
+        """Seal the bar the rows hold. The first commitment names the genesis
+        roster; later ones carry the roster in force, which `roster`, if
+        given, must equal: a roster changes only by prepare_roster_change and
+        record_roster_change."""
+        in_force = self.roster_in_force()
+        if in_force is None:
+            if roster is None:
+                raise ValueError("bar signer: the first commitment names the genesis roster")
+            problem = bpf.roster_problem(roster)
+            if problem:
+                raise ValueError(f"bar signer: {problem}")
+            in_force = dict(roster)
+        elif roster is not None and dict(roster) != in_force:
+            raise ValueError("bar signer: that is not the roster in force; a roster changes only "
+                             "by a roster change its quorum signs")
         rows = self._rows()
         bar = pt.bar_bits(rows, identity, self.profile)
         if bpf.closure_gaps(bar["bits"], self.grid):
@@ -186,7 +215,7 @@ class BarSigner:
         # own slip it can give away other cells (a bar set by one approval is
         # the closure of that approval's cell).
         return self._seal({"schema": bpf.COMMITMENT_SCHEMA, "lens_identity": identity,
-                           "roster": dict(roster),
+                           "roster": in_force,
                            "last_row_id": max((r["id"] for r in rows), default=0)},
                           bar["bits"], private={"frontier_size": bar["frontier_size"]})
 
@@ -214,7 +243,7 @@ class BarSigner:
 
     def record_notice(self, reviewer_sigs: Mapping[str, str]) -> Dict[str, Any]:
         """Record the prepared notice. Refused unless a quorum of the roster in
-        force (that of the last commitment) signed exactly its terms."""
+        force signed exactly its terms."""
         if self._pending_notice is None:
             raise ValueError("bar signer: no notice prepared")
         chain = self.chain()
@@ -222,13 +251,43 @@ class BarSigner:
         if terms["seq"] != len(chain):
             raise ValueError("bar signer: the chain has moved since the notice was prepared; "
                              "prepare it again and have it signed for its new place")
-        roster = [e for e in chain if e["schema"] == bpf.COMMITMENT_SCHEMA][-1].get("roster") or {}
+        roster = self.roster_in_force(chain) or {}
         notice = dict(terms, reviewer_sigs=dict(reviewer_sigs))
         if not bpf.notice_valid(notice, roster):
             raise ValueError("bar signer: the notice lacks a quorum of the roster in force")
         body = dict(notice, schema=bpf.NOTICE_SCHEMA)
         entry = self._seal(body, [], opening=self._pending_notice["opening"])
         self._pending_notice = None
+        return entry
+
+    def prepare_roster_change(self, roster: Mapping[str, str]) -> Dict[str, Any]:
+        """The terms a quorum of the roster in force signs to replace it."""
+        problem = bpf.roster_problem(roster)
+        if problem:
+            raise ValueError(f"bar signer: {problem}")
+        chain = self.chain()
+        if self.roster_in_force(chain) is None:
+            raise ValueError("bar signer: no genesis roster yet; the first commitment names it")
+        terms = {"counterparty": self.counterparty, "roster": dict(roster), "seq": len(chain),
+                 "prev_digest": chain[-1]["digest"]}
+        self._pending_roster = terms
+        return dict(terms)
+
+    def record_roster_change(self, reviewer_sigs: Mapping[str, str]) -> Dict[str, Any]:
+        """Record the prepared roster change. Refused unless a quorum of the
+        roster it replaces signed exactly its terms."""
+        terms = self._pending_roster
+        if terms is None:
+            raise ValueError("bar signer: no roster change prepared")
+        chain = self.chain()
+        if terms["seq"] != len(chain):
+            raise ValueError("bar signer: the chain has moved since the roster change was "
+                             "prepared; prepare it again and have it signed for its new place")
+        if not bpf.quorum_signed(terms, dict(reviewer_sigs), self.roster_in_force(chain)):
+            raise ValueError("bar signer: the roster change lacks a quorum of the roster in force")
+        entry = self._seal(dict(terms, reviewer_sigs=dict(reviewer_sigs),
+                                schema=bpf.ROSTER_SCHEMA), [])
+        self._pending_roster = None
         return entry
 
     # ---- slips and the witness ------------------------------------------
@@ -255,6 +314,8 @@ class BarSigner:
         proofs = {}
         for seq in range(after + 1):
             opening = self._openings(seq)["opening"]
+            if not opening:
+                continue                 # a roster change commits to no cells
             levels = bpf.tree_levels([bpf.leaf_hash(c, b, s) for c, (b, s) in zip(cells, opening)])
             bit, salt = opening[index]
             proofs[str(seq)] = {"bit": bool(bit), "salt": salt,
