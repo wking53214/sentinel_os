@@ -131,3 +131,13 @@ def test_without_a_notice_the_witness_sees_the_raise(ledger, tmp_path):
     signer.commit("acme/precedent:2.0", ROSTER)
     bundle = signer.witness_bundle()
     assert len(pt.raised_cells(bundle["chain"], bundle["openings"])) == 4
+
+
+def test_refuses_to_seal_a_different_grid_onto_the_chain(ledger, tmp_path):
+    priv = bpf.generate_keypair()[0]
+    _signer(ledger, tmp_path, key=priv).commit(IDENTITY, ROSTER)
+    wider = {"factors": dict(PROFILE["factors"], z={"direction": "higher", "bands": [1]})}
+    signer = BarSigner(ledger, wider, "acme", priv, str(tmp_path / "state"))
+    with pytest.raises(ValueError, match="one grid"):
+        signer.commit(IDENTITY, ROSTER)
+    assert len(ledger.bar_chain("acme")) == 1

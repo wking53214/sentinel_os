@@ -230,3 +230,14 @@ def test_the_file_runs_on_its_own_with_no_environment(tmp_path):
                          capture_output=True, text=True, env={}, check=False)
     assert run.returncode == 1
     assert json.loads(run.stdout)["findings"][0].startswith("BREAK")
+
+
+def test_a_chain_whose_grid_changes_is_refused():
+    ch = _base()
+    chain = copy.deepcopy(ch.entries)
+    chain[2]["grid"] = {"factors": FACTORS, "sizes": [3, 4]}
+    chain[2]["digest"] = bpf.entry_digest(chain[2])
+    chain[2]["signer_sig"] = bpf.sign(bpf.entry_body(chain[2]), SIGNER_PRIV)
+    assert bpf.check_chain(chain, SIGNER_PUB) == "GRID_CHANGED at seq 2"
+    out = bpf.check_slip(ch.slip([2, 2], "favourable", 0, 1), chain, SIGNER_PUB)
+    assert out == {"verdict": "VOID", "findings": ["GRID_CHANGED at seq 2"]}

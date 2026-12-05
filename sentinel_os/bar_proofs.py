@@ -213,6 +213,7 @@ def check_chain(chain: Sequence[Mapping[str, Any]], signer_pub: str) -> Optional
     otherwise the first problem."""
     prev = GENESIS
     counterparty = None
+    grid = None
     for position, entry in enumerate(chain):
         if not isinstance(entry, Mapping):
             return f"BROKEN_CHAIN at position {position}"
@@ -224,6 +225,13 @@ def check_chain(chain: Sequence[Mapping[str, Any]], signer_pub: str) -> Optional
             counterparty = entry.get("counterparty")
         elif entry.get("counterparty") != counterparty:
             return f"MIXED_COUNTERPARTY at seq {position}"
+        # A cell is compared across entries by its position, so the grid may
+        # never change along one chain. Moving to a new grid would need a
+        # signed mapping between the two, which this check does not read.
+        if grid is None:
+            grid = entry.get("grid")
+        elif entry.get("grid") != grid:
+            return f"GRID_CHANGED at seq {position}"
         if entry_digest(entry) != entry.get("digest"):
             return f"BAD_DIGEST at seq {position}"
         if not verify(entry_body(entry), entry.get("signer_sig"), signer_pub):

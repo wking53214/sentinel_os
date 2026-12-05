@@ -137,6 +137,9 @@ class BarSigner:
     def _seal(self, body: Dict[str, Any], bits: Sequence[bool],
               opening: Optional[List[List[Any]]] = None) -> Dict[str, Any]:
         chain = self.chain()
+        if chain and chain[-1]["grid"] != self.grid:
+            raise ValueError("bar signer: this profile's grid is not the grid the chain commits to; "
+                             "a counterparty's chain keeps one grid")
         cells = list(bpf.grid_cells(self.grid["sizes"]))
         if opening is None:
             opening = [[bool(b), secrets.token_hex(16)] for b in bits]
