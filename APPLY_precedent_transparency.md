@@ -184,6 +184,10 @@ All are in files this work created. No assertion was weakened; each edit supplie
 
 After each of Steps 9 to 23: the six bar test files (130 passed after Step 22) and every test that imports a changed
 module (586 passed), with PostgreSQL and Redis up and any skip counted as a failure; `ruff check . ../tools` clean;
-`bandit -r . -c bandit.yaml` exit 0. `tools/doc_freshness.py` is FRESH with this record's commit. The full suite
-result for this round is recorded in a follow-up commit.
+`bandit -r . -c bandit.yaml` exit 0. `tools/doc_freshness.py` is FRESH with this record's commit.
+
+Full suite (`pytest . ../tools`, as CI runs it, with PostgreSQL and Redis up) after Step 24: 1869 passed, 0 failed,
+18 errors, 22 skipped. The 18 errors are `test_twin_live.py`, which needs `/usr/local/bin/twin_ensure_services` from
+the CI image, as after Step 6. The 22 skips are the existing skip sites, the same count as after Step 6; the six bar
+test files run with no skip.
 
