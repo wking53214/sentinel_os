@@ -36,8 +36,11 @@ stops the decision, as it stops every write.
 | 59 | Retest 6, D1: the floor trusted the trigger in the row's own input. The exemption now also needs that trigger to equal the sealed policy's, no model identity and no outcome obligation. |
 | 61 | After merging `main` with sentinel_os #168 (which pins each cassette's label to its code hash): steps 53 and 57 changed two shared code-hash surface files, so every kernel cassette's code hash moved. Mortgage 1.0.2 -> 1.0.3, banking 2.0.6 -> 2.0.7, IVR 2.0.9 -> 2.0.10 (none used before in this repo or GSA-815), with the reason in each cassette's version comments and the new hashes in `Tests/test_cassette_version_labels.py`. Behaviour unchanged. |
 | 60 | Retest 6, D2, D3, D4, D7: `AUDIT_PLAYBOOK.md` 7.2 and 7.5 and its scope note, `COMPLIANCE.md`'s transparent-logging entry and the lens docstring no longer say a below-trigger decision never leaves a row; D5 and D6 are known limits 11 and 12. |
+| 62 | The strictness floor exemption accepts an outcome obligation on a row recorded without a governor when its sealed policy enables the `outcome_obligation` capability and the obligation is a readable maturation declaration; any other obligation still holds the row to the floor. The helper step 63 depends on, committed first. |
+| 63 | Owner decision: track every approval. A decision recorded without a governor opens the outcome obligation its cassette declares (`loan_performance@3y` for mortgage), as a governed decision does, so it is owed a 36-month outcome and reaches the cohort sweep. Supersedes the "no outcome obligation" in steps 57 and 59. |
+| 64 | This record, `COMPLIANCE.md`, `AUDIT_PLAYBOOK.md` and the runbook. |
 
-Step 57 depends on step 56, which was committed first. No step depends on a helper a later step introduces.
+Step 57 depends on step 56, and step 63 on step 62, each committed first. No step depends on a helper a later step introduces.
 
 ## Changes to the owner's rulebook as pasted
 
@@ -51,7 +54,7 @@ Step 57 depends on step 56, which was committed first. No step depends on a help
 
 ## Pre-existing tests edited (rule 6)
 
-All four by step 61, each only the version label or the recorded hash the step changes:
+Four by step 61, each only the version label or the recorded hash the step changes, and one by step 63:
 
 - `Tests/test_cassette_version_labels.py`, `RECORDED_CODE_HASHES`: the three labels and their code hashes.
 - `Tests/test_mortgage_cassette.py::test_config_identity`: `mortgage:mortgage-v1:1.0.2` -> `1.0.3`.
@@ -59,6 +62,8 @@ All four by step 61, each only the version label or the recorded hash the step c
   `mortgage:mortgage-v1:1.0.2` -> `1.0.3`.
 - `Tests/test_rl_out_of_kernel.py`: `test_ivr_version_label_is_new` `2.0.9` -> `2.0.10`, and
   `test_banking_version_label_is_new` `2.0.6` -> `2.0.7`.
+- `Tests/test_precedent_records_every_decision.py::test_a_full_approval_is_recorded_as_not_governed_and_becomes_precedent`
+  (step 63): the stored `outcome_obligation` it asserts, `None` -> `loan_performance@3y`.
 
 No other pre-existing test was edited. New tests: `Tests/test_binding_precedent_on_cut.py` (step 47), `Tests/test_binding_precedent_shortfall.py`
 (step 48), `Tests/test_precedent_rulebook.py` (step 49), `Tests/test_worker_precedent_watch_only.py` (step 50, on a
@@ -69,8 +74,9 @@ undone.
 
 1. Resolved by owner decision in steps 56 and 57: while this lens is inserted every decision it screens is recorded,
    so a full approval joins the casebook. Such a row is marked `governed` false: no governor was consulted, its gate
-   outcome reads pass, and it opens no outcome obligation, so the 36-month loan-performance tracking and the cohort
-   sweep still see only governed decisions. A governance decision row no longer always means a governor was
+   outcome reads pass, and (step 63, owner decision) it opens the cassette's outcome obligation like a governed
+   decision, so the 36-month loan-performance tracking and the cohort sweep cover every recorded approval. Loan
+   results must be fed back for those loans too, or their obligations age into overdue. A governance decision row no longer always means a governor was
    consulted; counts of governed decisions, the approval rate and the trigger check must filter these out
    (`AUDIT_PLAYBOOK.md` 7.2 and 7.5). The ledger grows by one decision row per screened decision (5,000 to 25,000 a
    year at the stated volume), plus that decision's observed-event rows on the worker path, where events are required.
