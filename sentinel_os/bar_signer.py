@@ -195,7 +195,8 @@ class BarSigner:
         root = bpf.tree_levels([bpf.leaf_hash(c, b, s) for c, (b, s) in zip(cells, opening)])[-1][0]
         terms = {"counterparty": self.counterparty, "from_identity": from_identity,
                  "to_identity": to_identity, "reason": reason, "retracted_root": root,
-                 "grid": self.grid}
+                 "grid": self.grid, "seq": len(chain),
+                 "prev_digest": chain[-1]["digest"] if chain else bpf.GENESIS}
         self._pending_notice = {"terms": terms, "opening": opening}
         return dict(terms)
 
@@ -205,8 +206,12 @@ class BarSigner:
         if self._pending_notice is None:
             raise ValueError("bar signer: no notice prepared")
         chain = self.chain()
+        terms = self._pending_notice["terms"]
+        if terms["seq"] != len(chain):
+            raise ValueError("bar signer: the chain has moved since the notice was prepared; "
+                             "prepare it again and have it signed for its new place")
         roster = [e for e in chain if e["schema"] == bpf.COMMITMENT_SCHEMA][-1].get("roster") or {}
-        notice = dict(self._pending_notice["terms"], reviewer_sigs=dict(reviewer_sigs))
+        notice = dict(terms, reviewer_sigs=dict(reviewer_sigs))
         if not bpf.notice_valid(notice, roster):
             raise ValueError("bar signer: the notice lacks a quorum of the roster in force")
         body = dict(notice, schema=bpf.NOTICE_SCHEMA)

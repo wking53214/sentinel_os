@@ -150,3 +150,16 @@ def test_refuses_to_seal_moved_cut_points_under_the_same_identity(ledger, tmp_pa
     with pytest.raises(ValueError, match="one grid"):
         BarSigner(ledger, tighter, "acme", priv, str(tmp_path / "state")).commit(IDENTITY, ROSTER)
     assert len(ledger.bar_chain("acme")) == 1
+
+
+def test_a_notice_signed_for_one_place_cannot_be_recorded_at_another(ledger, tmp_path):
+    signer = _signer(ledger, tmp_path)
+    _decide(ledger, 1, {"x": 1, "y": 1}, "favourable")
+    signer.commit(IDENTITY, ROSTER)
+    terms = signer.prepare_notice(IDENTITY, "acme/precedent:2.0", "tightening")
+    assert (terms["seq"], terms["prev_digest"]) == (1, ledger.bar_chain("acme")[0]["digest"])
+    sigs = {"r1": bpf.sign(terms, R1[0]), "r2": bpf.sign(terms, R2[0])}
+    signer.commit(IDENTITY, ROSTER)              # the chain moves on
+    with pytest.raises(ValueError, match="moved"):
+        signer.record_notice(sigs)
+    assert [e["schema"] for e in ledger.bar_chain("acme")] == [bpf.COMMITMENT_SCHEMA] * 2

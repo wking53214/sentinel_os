@@ -54,9 +54,11 @@ FINDING_BREAK = "BREAK"
 FINDING_OMITTED = "OMITTED"
 FINDING_RAISED = "BAR_RAISED_WITHOUT_NOTICE"
 
-#: The fields of a notice that its reviewers sign.
+#: The fields of a notice that its reviewers sign. Its place in the chain
+#: (seq and the digest it follows) is among them, so a signed notice is good
+#: for that one position and cannot be replayed to retract coverage again.
 NOTICE_TERMS = ("counterparty", "from_identity", "to_identity", "reason",
-                "retracted_root", "grid")
+                "retracted_root", "grid", "seq", "prev_digest")
 #: Fields of a chain entry that are not part of its signed body.
 UNSIGNED_FIELDS = ("digest", "signer_sig")
 

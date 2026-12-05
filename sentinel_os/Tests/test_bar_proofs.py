@@ -285,3 +285,26 @@ def test_the_counterparty_is_pinned_by_the_person_never_read_from_the_chain():
     out = bpf.check_slip(slip, other.entries, dict(PINS, counterparty="zenith"))
     assert out == {"verdict": "VOID", "findings": ["the slip is not for the pinned counterparty"]}
     assert bpf.check_chain(ch.entries, {"signer": SIGNER_PUB}).startswith("BAD_PINS")
+
+
+def test_a_signed_notice_is_good_for_one_place_in_the_chain_only():
+    ch = Chain()
+    ch.commit(UP_FROM_11)
+    ch.notice(UP_FROM_11, {"r1": R1[0], "r2": R2[0]})
+    ch.commit(set())
+    ch.commit(UP_FROM_11)                       # the cells are covered again
+    # The operator records the reviewers' old signatures on a new notice.
+    replay = {k: v for k, v in ch.entries[1].items() if k not in bpf.UNSIGNED_FIELDS}
+    opening = ch.openings[1]
+    replay.update(seq=4, prev_digest=ch.entries[3]["digest"])
+    replay["digest"] = bpf.entry_digest(replay)
+    replay["signer_sig"] = bpf.sign(bpf.entry_body(replay), SIGNER_PRIV)
+    ch.entries.append(replay)
+    ch.openings.append(opening)
+    ch.commit(set())
+    ch.commit(set())
+    assert bpf.check_chain(ch.entries, PINS) is None
+    assert not bpf.notice_valid(replay, ROSTER)
+    # refused after the replay: the second retraction is not one the reviewers signed
+    out = bpf.check_slip(ch.slip([1, 1], "adverse", 5, 6), ch.entries, PINS)
+    assert _tags(out) == ["BAR_RAISED_WITHOUT_NOTICE"]
