@@ -42,8 +42,11 @@ stops the decision, as it stops every write.
 | 65 | Retest 7, D1: the exemption accepted any readable obligation, so a row could owe `loan_performance@1s` and pass an enforced floor; when the sealed policy seals `outcome_horizon_days`, the obligation's horizon must equal it. D2: an oversized horizon raised out of the floor; it is now held. |
 | 66 | Retest 7, D3 to D5: known limits 13 to 15, the runbook, `AUDIT_PLAYBOOK.md`'s scope note and this record. |
 | 67 | Owner decision: the sample population runner sends `credit_score`, `dti_ratio` and `ltv_ratio` as numbers (the CSV holds numbers; the CSV reader returns text), so the lens can band them. |
+| 68 | Each recorded governance decision seals `episode_digest`, a full SHA-256 over the episode it judged, in its hashed output; no column is added. The helper step 69 depends on, committed first. |
+| 69 | Owner decision (resubmissions, option C): a job whose episode id is recorded with another digest returns `episode_conflict`, which the worker dead-letters (non-retryable, naming the id) instead of acking it as a duplicate; the same content is still acked as already done; a failed digest read is retried. |
+| 70 | Known limit 11, `COMPLIANCE.md`, the runbook and this record. |
 
-Step 57 depends on step 56, and step 63 on step 62, each committed first. No step depends on a helper a later step introduces.
+Step 57 depends on step 56, step 63 on step 62, and step 69 on step 68, each committed first. No step depends on a helper a later step introduces.
 
 ## Changes to the owner's rulebook as pasted
 
@@ -83,9 +86,11 @@ undone.
    consulted; counts of governed decisions, the approval rate and the trigger check must filter these out
    (`AUDIT_PLAYBOOK.md` 7.2 and 7.5). The ledger grows by one decision row per screened decision (5,000 to 25,000 a
    year at the stated volume), plus that decision's observed-event rows on the worker path, where events are required.
-11. Dedup is by episode id, so once a below-trigger decision is recorded, a later submission under the same id (say,
-    the same application resubmitted with a cut) is refused as a duplicate and never governed. Before step 57 that
-    first decision left no row, so the resubmission was governed. A changed decision needs a new episode id.
+11. Dedup is by episode id, so once a decision is recorded, a later submission under the same id (say, the same
+    application resubmitted with a cut) is never governed. Since step 69 a submission whose content differs from what
+    that id's decision sealed is refused as `episode_conflict` and dead-lettered, not acked as a duplicate, so the loss
+    is visible; a row written before step 68 sealed no digest, so a changed resubmission against it still reads as a
+    duplicate. A changed decision still needs a new episode id; nothing links it to the first.
 12. For a decision recorded without a governor the worker's job result says `governance_approved` false (no governor
     approved it), while its row seals `approved` true and the gate outcome pass (the gate let it through). Both are
     true; read `governed` false on the row to tell them apart.
