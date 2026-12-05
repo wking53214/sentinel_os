@@ -48,7 +48,7 @@ from .authorized_by_attestation import (
 )
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from psycopg2.pool import SimpleConnectionPool
 
 #: The one way a governance decision may reach the ledger without the episode
@@ -1064,13 +1064,17 @@ class PostgreSQLLedger:
             raise ValueError("record_bar_entry: the entry names no counterparty")
         if entry_digest(entry) != entry.get("digest"):
             raise ValueError("record_bar_entry: the entry's digest does not match its body")
-        chain = self.bar_chain(counterparty)
-        expected_seq = len(chain)
-        expected_prev = chain[-1]["digest"] if chain else GENESIS
-        if seq != expected_seq or entry.get("prev_digest") != expected_prev:
-            raise ValueError(
-                f"record_bar_entry: not the next entry of {counterparty}'s bar chain "
-                f"(expected seq {expected_seq} after {expected_prev[:16]})")
+
+        def next_entry_check(cursor) -> None:
+            # Runs under the ledger's append lock, so two writers cannot both
+            # pass it for the same position (RT-12).
+            chain = self._bar_chain_with(cursor, counterparty)
+            expected_seq = len(chain)
+            expected_prev = chain[-1]["digest"] if chain else GENESIS
+            if seq != expected_seq or entry.get("prev_digest") != expected_prev:
+                raise ValueError(
+                    f"record_bar_entry: not the next entry of {counterparty}'s bar chain "
+                    f"(expected seq {expected_seq} after {expected_prev[:16]})")
         kind = kinds[entry["schema"]]
         identity = entry.get("lens_identity") or entry.get("to_identity") or counterparty
         return self._append_contract_row(
@@ -1078,23 +1082,26 @@ class PostgreSQLLedger:
             canonical_extra={"bar_counterparty": counterparty, "seq": seq, "entry": entry},
             finding=None, node="bar_signer",
             reason=f"{kind} {seq} for {counterparty}",
-            cassette_hash=None, authorized_by=authorized_by)
+            cassette_hash=None, authorized_by=authorized_by,
+            precheck=next_entry_check)
+
+    def _bar_chain_with(self, cursor, counterparty: str) -> List[Dict[str, Any]]:
+        cursor.execute("""
+            SELECT data FROM ledger_entries
+            WHERE record_kind = ANY(%s) AND data->>'bar_counterparty' = %s
+            ORDER BY id ASC
+        """, (list(BAR_RECORD_KINDS), counterparty))
+        return [self._as_json(raw)["entry"] for (raw,) in cursor.fetchall()]
 
     def bar_chain(self, counterparty: str) -> List[Dict[str, Any]]:
         """Every bar chain entry for `counterparty`, in row order. Read-only."""
         conn = self.pool.getconn()
         try:
-            cursor = conn.cursor()
-            cursor.execute("""
-                SELECT data FROM ledger_entries
-                WHERE record_kind = ANY(%s) AND data->>'bar_counterparty' = %s
-                ORDER BY id ASC
-            """, (list(BAR_RECORD_KINDS), counterparty))
-            found = cursor.fetchall()
+            chain = self._bar_chain_with(conn.cursor(), counterparty)
             conn.rollback()
         finally:
             self.pool.putconn(conn)
-        return [self._as_json(raw)["entry"] for (raw,) in found]
+        return chain
 
     def floor_enforced_since(self, floor: str) -> Optional[int]:
         """The id of the floor_policy row from which `floor` is enforced on
@@ -2661,7 +2668,8 @@ class PostgreSQLLedger:
                              finding: Optional[Dict[str, Any]],
                              node: str, reason: str,
                              cassette_hash: Optional[str],
-                             authorized_by: Optional[str]) -> Dict[str, Any]:
+                             authorized_by: Optional[str],
+                             precheck: Optional[Callable[[Any], None]] = None) -> Dict[str, Any]:
         """Shared append path for the four contract record kinds.
 
         One function rather than four near-identical bodies, because
@@ -2676,11 +2684,17 @@ class PostgreSQLLedger:
         are stored verbatim in the data JSONB under the same names, so
         both other recompute sites rebuild them by copying keys out of
         data with no per-kind mapping table to get wrong.
+
+        `precheck`, when given, is called with the cursor once the append
+        lock is held and before anything is read or written; raising from it
+        refuses the row.
         """
         conn = self.pool.getconn()
         try:
             cursor = conn.cursor()
             cursor.execute("SELECT pg_advisory_xact_lock(hashtext('ledger_entries'))")
+            if precheck is not None:
+                precheck(cursor)
             cursor.execute("""
                 SELECT current_hash FROM ledger_entries ORDER BY id DESC LIMIT 1
             """)

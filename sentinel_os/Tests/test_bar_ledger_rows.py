@@ -5,6 +5,9 @@ verify_chain and the twin recompute it with no per-kind code; the ledger
 refuses an entry that is not the next one of its counterparty's chain; and
 the rows never read as contract rows.
 """
+import threading
+import time
+
 import psycopg2
 import pytest
 
@@ -83,6 +86,51 @@ def test_an_entry_that_is_not_the_next_one_is_refused_and_nothing_is_written(led
     with pytest.raises(ValueError):
         ledger.record_bar_entry(entry, authorized_by="" if bad == "no_signer" else SIGNER)
     assert len(ledger.bar_chain("acme")) == 1
+
+
+def test_two_writers_racing_for_one_position_cannot_both_win(ledger):
+    """RT-12: the next-entry check runs under the append lock. A third
+    connection holds that lock until both writers are queued on it; a check
+    made before the lock would let both rivals through."""
+    from governance.ledger_postgres import PostgreSQLLedger
+    first = _entry("acme", 0, bpf.GENESIS)
+    ledger.record_bar_entry(first, authorized_by=SIGNER)
+    rivals = [dict(_entry("acme", 1, first["digest"]), lens_identity=f"acme/p:{n}.0")
+              for n in (2, 3)]
+    for rival in rivals:
+        rival["digest"] = bpf.entry_digest(rival)
+        rival["signer_sig"] = bpf.sign(bpf.entry_body(rival), SIGNER_PRIV)
+    writers = [PostgreSQLLedger(**RAW_PG_CONFIG) for _ in rivals]
+    outcomes = []
+    holder = psycopg2.connect(connect_timeout=2, **RAW_PG_CONFIG)
+    holder.autocommit = True
+    try:
+        holder.cursor().execute("SELECT pg_advisory_lock(hashtext('ledger_entries'))")
+
+        def write(writer, rival):
+            try:
+                writer.record_bar_entry(rival, authorized_by=SIGNER)
+                outcomes.append("recorded")
+            except ValueError:
+                outcomes.append("refused")
+        threads = [threading.Thread(target=write, args=pair) for pair in zip(writers, rivals)]
+        for thread in threads:
+            thread.start()
+        watch = holder.cursor()
+        for _ in range(200):
+            watch.execute("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted")
+            if watch.fetchone()[0] >= len(rivals):
+                break
+            time.sleep(0.05)
+        holder.cursor().execute("SELECT pg_advisory_unlock(hashtext('ledger_entries'))")
+        for thread in threads:
+            thread.join(timeout=30)
+    finally:
+        holder.close()
+        for writer in writers:
+            writer.close()
+    assert sorted(outcomes) == ["recorded", "refused"]
+    assert [e["seq"] for e in ledger.bar_chain("acme")] == [0, 1]
 
 
 def test_counterparties_keep_separate_chains(ledger):
