@@ -163,3 +163,9 @@ def test_a_notice_signed_for_one_place_cannot_be_recorded_at_another(ledger, tmp
     with pytest.raises(ValueError, match="moved"):
         signer.record_notice(sigs)
     assert [e["schema"] for e in ledger.bar_chain("acme")] == [bpf.COMMITMENT_SCHEMA] * 2
+
+
+def test_refuses_a_roster_that_lists_one_key_twice(ledger, tmp_path):
+    with pytest.raises(ValueError, match="one key under two names"):
+        _signer(ledger, tmp_path).commit(IDENTITY, {"r1": R1[1], "r2": R1[1]})
+    assert ledger.bar_chain("acme") == []

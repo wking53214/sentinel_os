@@ -308,3 +308,17 @@ def test_a_signed_notice_is_good_for_one_place_in_the_chain_only():
     # refused after the replay: the second retraction is not one the reviewers signed
     out = bpf.check_slip(ch.slip([1, 1], "adverse", 5, 6), ch.entries, PINS)
     assert _tags(out) == ["BAR_RAISED_WITHOUT_NOTICE"]
+
+
+def test_one_key_under_two_names_is_not_a_quorum():
+    ch = Chain()
+    ch.commit(UP_FROM_11)
+    ch.notice(UP_FROM_11, {"r1": R1[0], "r2": R2[0]})
+    notice = ch.entries[1]
+    assert bpf.notice_valid(notice, ROSTER)
+    doubled = {"r1": R1[1], "r1-again": R1[1]}
+    sigs = {"r1": notice["reviewer_sigs"]["r1"], "r1-again": notice["reviewer_sigs"]["r1"]}
+    assert not bpf.notice_valid(dict(notice, reviewer_sigs=sigs), doubled)
+    assert bpf.roster_problem(doubled) == "the roster lists one key under two names"
+    assert bpf.roster_problem({"r1": R1[1]}) is not None
+    assert bpf.roster_problem(["r1", "r2"]) is not None

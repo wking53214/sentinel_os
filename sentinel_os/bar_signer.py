@@ -171,6 +171,9 @@ class BarSigner:
         return rows
 
     def commit(self, identity: str, roster: Mapping[str, str]) -> Dict[str, Any]:
+        problem = bpf.roster_problem(roster)
+        if problem:
+            raise ValueError(f"bar signer: {problem}")
         rows = self._rows()
         bar = pt.bar_bits(rows, identity, self.profile)
         return self._seal({"schema": bpf.COMMITMENT_SCHEMA, "lens_identity": identity,

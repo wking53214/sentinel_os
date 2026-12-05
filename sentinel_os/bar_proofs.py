@@ -227,16 +227,33 @@ def notice_terms(notice: Mapping[str, Any]) -> Dict[str, Any]:
     return {k: notice.get(k) for k in NOTICE_TERMS}
 
 
+def roster_problem(roster: Any) -> Optional[str]:
+    """None when `roster` maps at least NOTICE_QUORUM reviewer names to
+    public keys, each key under one name only."""
+    if not isinstance(roster, Mapping):
+        return "the roster is not a mapping"
+    if not all(isinstance(n, str) and n.strip() and isinstance(k, str) and k
+               for n, k in roster.items()):
+        return "the roster has a nameless reviewer or a missing key"
+    if len(set(roster.values())) != len(roster):
+        return "the roster lists one key under two names"
+    if len(roster) < NOTICE_QUORUM:
+        return f"the roster has fewer than {NOTICE_QUORUM} reviewers"
+    return None
+
+
 def notice_valid(notice: Mapping[str, Any], roster: Mapping[str, str]) -> bool:
-    """A notice counts only with NOTICE_QUORUM distinct roster reviewers whose
-    signatures over its terms verify. `roster` is the one in force: that of
-    the last commitment before the notice."""
+    """A notice counts only with signatures over its terms from NOTICE_QUORUM
+    distinct reviewer keys of the roster in force. Keys are counted, not
+    names, and a roster that lists one key twice counts for nothing."""
+    if roster_problem(roster):
+        return False
     terms = notice_terms(notice)
     sigs = notice.get("reviewer_sigs")
     if not isinstance(sigs, dict):
         return False
-    good = {name for name, sig in sigs.items()
-            if name in roster and verify(terms, sig, roster[name])}
+    good = {roster[name] for name, sig in sigs.items()
+            if isinstance(name, str) and name in roster and verify(terms, sig, roster[name])}
     return len(good) >= NOTICE_QUORUM
 
 
