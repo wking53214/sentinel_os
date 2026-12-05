@@ -179,6 +179,9 @@ class BarSigner:
             raise ValueError(f"bar signer: {problem}")
         rows = self._rows()
         bar = pt.bar_bits(rows, identity, self.profile)
+        if bpf.closure_gaps(bar["bits"], self.grid):
+            raise ValueError("bar signer: the bar read from the rows is not upward closed; "
+                             "refusing to commit it")
         # How many approvals set the bar is kept, never published: with one's
         # own slip it can give away other cells (a bar set by one approval is
         # the closure of that approval's cell).

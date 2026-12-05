@@ -109,3 +109,14 @@ def test_witness_refuses_openings_the_chain_does_not_commit_to():
         pt.raised_cells(ch.entries, forged)
     with pytest.raises(ValueError, match="one set"):
         pt.raised_cells(ch.entries, [])
+
+
+def test_witness_reports_a_commitment_that_is_not_upward_closed():
+    ch = _Chain()
+    ch.add(bpf.COMMITMENT_SCHEMA, UP)
+    ch.add(bpf.COMMITMENT_SCHEMA, {(1, 1)})          # covers (1, 1) but not the stronger (2, 0)
+    assert pt.raised_cells(ch.entries, ch.openings) != []
+    found = pt.closure_findings(ch.entries, ch.openings)
+    assert [f["seq"] for f in found] == [1]
+    assert found[0]["finding"].startswith("BAR_NOT_UPWARD_CLOSED: 3 cells")
+    assert pt.closure_findings(ch.entries[:1], ch.openings[:1]) == []

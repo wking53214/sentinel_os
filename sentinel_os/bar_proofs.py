@@ -53,6 +53,7 @@ VERDICT_VOID = "VOID"
 FINDING_BREAK = "BREAK"
 FINDING_OMITTED = "OMITTED"
 FINDING_RAISED = "BAR_RAISED_WITHOUT_NOTICE"
+FINDING_NOT_CLOSED = "BAR_NOT_UPWARD_CLOSED"
 
 #: The fields of a notice that its reviewers sign. Its place in the chain
 #: (seq and the digest it follows) is among them, so a signed notice is good
@@ -150,6 +151,32 @@ def grid_problem(grid: Any) -> Optional[str]:
     if grid.get("sizes") != [len(cuts[n]) + 1 for n in names]:
         return "the grid's sizes do not follow from its cut points"
     return None
+
+
+def _strength(cell: Sequence[int], grid: Mapping[str, Any]) -> List[int]:
+    """A cell as a vector in which a larger number is always stronger."""
+    return [v if grid["directions"][n] == "higher" else -v
+            for n, v in zip(grid["factors"], cell)]
+
+
+def closure_gaps(bits: Sequence[bool], grid: Mapping[str, Any]) -> List[List[List[int]]]:
+    """Every [uncovered cell, covered cell it is at least as strong as]: a
+    committed bar must cover every case at least as strong on every factor as
+    one it covers, or a refusal of the stronger case would read as no break.
+    Empty when the bar is upward closed. Needs every bit, so it is the
+    witness's check (and the signer's), not the person's."""
+    cells = list(grid_cells(grid["sizes"]))
+    strengths = [_strength(c, grid) for c in cells]
+    covered = [i for i, b in enumerate(bits) if b]
+    gaps = []
+    for j, bit in enumerate(bits):
+        if bit:
+            continue
+        under = next((i for i in covered
+                      if all(x >= y for x, y in zip(strengths[j], strengths[i]))), None)
+        if under is not None:
+            gaps.append([cells[j], cells[under]])
+    return gaps
 
 
 def cell_index(cell: Sequence[int], sizes: Sequence[int]) -> int:

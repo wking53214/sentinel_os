@@ -10,7 +10,9 @@ the signer's public key, pinned by the caller, and answers:
                zero, linked to the one before, and for one counterparty
     openings   do the openings match the roots the chain commits to
     bar        did coverage of any cell fall without a notice signed by a
-               quorum of the roster in force (BAR_RAISED_WITHOUT_NOTICE)
+               quorum of the roster in force (BAR_RAISED_WITHOUT_NOTICE), and
+               does every commitment cover each case at least as strong as one
+               it covers (BAR_NOT_UPWARD_CLOSED)
     ledger     (optional, with --export) is the chain exactly the bar rows
                the ledger holds for that counterparty, and does each of
                those rows' hashes recompute
@@ -121,6 +123,8 @@ def check(bundle: Dict[str, Any], pins: Dict[str, str],
                     fail(f"bar: cell {found['cell']} {found['finding']}")
             else:
                 lines.append("bar: ok, no cell's coverage fell without a quorum notice")
+            for found in pt.closure_findings(chain, bundle["openings"]):
+                fail(f"bar: seq {found['seq']} {found['finding']}")
 
     if rows is not None:
         held = ledger_chain(rows, pins["counterparty"])

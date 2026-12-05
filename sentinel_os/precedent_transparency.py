@@ -63,6 +63,24 @@ def bar_bits(rows: Iterable[Mapping[str, Any]], identity: str,
     return {"bits": bits, "frontier_size": len(index._favourable), "grid": grid}
 
 
+def closure_findings(chain: Sequence[Mapping[str, Any]],
+                     openings: Sequence[Sequence[Mapping[str, Any]]]) -> List[Dict[str, Any]]:
+    """For every commitment whose bar is not upward closed, one finding with
+    the number of uncovered cells and the first of them. Call after
+    raised_cells, which checks the openings against the roots."""
+    found = []
+    for seq, entry in enumerate(chain):
+        if entry["schema"] != bpf.COMMITMENT_SCHEMA:
+            continue
+        gaps = bpf.closure_gaps([bool(o["bit"]) for o in openings[seq]], entry["grid"])
+        if gaps:
+            stronger, covered = gaps[0]
+            found.append({"seq": seq, "finding": (
+                f"{bpf.FINDING_NOT_CLOSED}: {len(gaps)} cells uncovered though at least as "
+                f"strong as a covered one, first {stronger} (covered: {covered})")})
+    return found
+
+
 def raised_cells(chain: Sequence[Mapping[str, Any]],
                  openings: Sequence[Sequence[Mapping[str, Any]]]) -> List[Dict[str, Any]]:
     """Every cell whose coverage fell without a valid notice, with the first

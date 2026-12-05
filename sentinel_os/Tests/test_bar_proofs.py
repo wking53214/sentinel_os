@@ -342,3 +342,12 @@ def test_malformed_input_is_void_and_never_raises(damage):
     else:
         pins = ["acme", SIGNER_PUB]
     assert bpf.check_slip(slip, chain, pins)["verdict"] == "VOID"
+
+
+def test_a_bar_that_covers_a_case_but_not_a_stronger_one_has_a_closure_gap():
+    # Directions are both "higher": (2, 2) is stronger than (1, 1).
+    only_11 = [tuple(c) == (1, 1) for c in CELLS]
+    gaps = bpf.closure_gaps(only_11, GRID)
+    assert sorted(tuple(g[0]) for g in gaps) == [(1, 2), (2, 1), (2, 2)]
+    assert bpf.closure_gaps([tuple(c) in UP_FROM_11 for c in CELLS], GRID) == []
+    assert bpf.closure_gaps([False] * len(CELLS), GRID) == []

@@ -148,3 +148,25 @@ def test_malformed_openings_are_inconsistent_never_a_crash(sealed):
     out = vb.check(bundle, sealed["signer"].pins)
     assert out["verdict"] == vb.INCONSISTENT
     assert out["reasons"] == ["openings: malformed (TypeError)"]
+
+
+def test_a_commitment_that_is_not_upward_closed_is_inconsistent(sealed):
+    # The operator commits coverage of the approved cell only, under a key it holds.
+    priv, pub = bpf.generate_keypair()
+    bundle = copy.deepcopy(sealed["bundle"])
+    last = max(e["seq"] for e in bundle["chain"] if e["schema"] == bpf.COMMITMENT_SCHEMA)
+    grid = bundle["chain"][last]["grid"]
+    cells = list(bpf.grid_cells(grid["sizes"]))
+    bundle["openings"][last] = [{"bit": c == [1, 1], "salt": "00" * 16} for c in cells]
+    prev = bpf.GENESIS
+    for seq, entry in enumerate(bundle["chain"]):
+        if seq == last:
+            entry["map_root"] = bpf.tree_levels([bpf.leaf_hash(c, o["bit"], o["salt"])
+                                                 for c, o in zip(cells, bundle["openings"][seq])])[-1][0]
+        entry["prev_digest"] = prev
+        entry["digest"] = prev = bpf.entry_digest(entry)
+        entry["signer_sig"] = bpf.sign(bpf.entry_body(entry), priv)
+    bundle["signer_public_key"] = pub
+    out = vb.check(bundle, {"counterparty": "acme", "signer": pub})
+    assert out["verdict"] == vb.INCONSISTENT
+    assert any(r.startswith(f"bar: seq {last} BAR_NOT_UPWARD_CLOSED") for r in out["reasons"])
