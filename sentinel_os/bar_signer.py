@@ -37,10 +37,12 @@ import base64
 import json
 import os
 import secrets
+import stat
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
 
 import bar_proofs as bpf
 import precedent_transparency as pt
+from bar_witness import private_dir, write_private
 from governance.authorized_by_attestation import key_fingerprint
 from regulatory_cassettes import binding_precedent as bp
 
@@ -57,7 +59,11 @@ class SignerContinuityError(RuntimeError):
 def _key_from_env(env: Mapping[str, str]) -> str:
     path = env.get(KEY_FILE_ENV)
     if path:
-        with open(path) as fh:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(fd) as fh:
+            if stat.S_IMODE(os.fstat(fh.fileno()).st_mode) & 0o077:
+                raise RuntimeError(f"bar signer: {KEY_FILE_ENV} is readable by others; "
+                                   f"make it owner-only (chmod 600)")
             return fh.read().strip()
     value = env.get(KEY_ENV)
     if value:
@@ -71,8 +77,9 @@ class BarSigner:
         """`witness` is the customer's twin (bar_witness.BarWitness, or a
         client with its countersign() and public_key): every entry is
         countersigned by it before it is recorded. There is no default."""
-        if not isinstance(counterparty, str) or not counterparty.strip():
-            raise ValueError("bar signer: a counterparty is required")
+        problem = bpf.counterparty_problem(counterparty)
+        if problem:
+            raise ValueError(f"bar signer: {problem}")
         if not private_key_b64:
             raise RuntimeError("bar signer: no key")
         if not state_dir:
@@ -87,8 +94,7 @@ class BarSigner:
         self.public_key = bpf.public_key_of(private_key_b64)
         self.name = "bar-signer:" + key_fingerprint(base64.b64decode(self.public_key))
         self.grid = pt.grid_of(profile)
-        self._dir = os.path.join(state_dir, counterparty)
-        os.makedirs(self._dir, mode=0o700, exist_ok=True)
+        self._dir = private_dir(os.path.join(state_dir, counterparty))
         self._pending_notice: Optional[Dict[str, Any]] = None
         self._pending_roster: Optional[Dict[str, Any]] = None
 
@@ -110,11 +116,7 @@ class BarSigner:
         return os.path.join(self._dir, name)
 
     def _write(self, name: str, obj: Any) -> None:
-        tmp = self._path(name + ".tmp")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as fh:
-            json.dump(obj, fh)
-        os.replace(tmp, self._path(name))
+        write_private(self._path(name), obj)
 
     def _read(self, name: str, default: Any = None) -> Any:
         try:

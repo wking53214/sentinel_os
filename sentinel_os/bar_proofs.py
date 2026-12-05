@@ -274,6 +274,20 @@ def notice_terms(notice: Mapping[str, Any]) -> Dict[str, Any]:
     return {k: notice.get(k) for k in NOTICE_TERMS}
 
 
+_COUNTERPARTY_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-")
+
+
+def counterparty_problem(name: Any) -> Optional[str]:
+    """None when `name` can name a counterparty: 1 to 120 letters, digits,
+    '_', '.' or '-', starting with a letter or digit. A name is also a
+    directory name on the signer's and the twin's disks, so nothing that
+    could step out of a directory (a separator, '..', a leading dot) passes."""
+    if (not isinstance(name, str) or not 0 < len(name) <= 120
+            or not name[0].isalnum() or not set(name) <= _COUNTERPARTY_CHARS):
+        return f"{name!r} is not a counterparty name"
+    return None
+
+
 def roster_problem(roster: Any) -> Optional[str]:
     """None when `roster` maps at least NOTICE_QUORUM reviewer names to
     public keys, each key under one name only."""

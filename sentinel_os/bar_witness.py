@@ -22,9 +22,37 @@ This runs on the twin's side, with the twin's key. How the signer reaches it
 """
 import json
 import os
+import stat
 from typing import Any, Dict, List, Mapping
 
 import bar_proofs as bpf
+
+
+def private_dir(path: str) -> str:
+    """`path`, created if need be, owned by this user and open to no one else;
+    refused if it cannot be made so."""
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    os.chmod(path, 0o700)
+    found = os.lstat(path)
+    if (not stat.S_ISDIR(found.st_mode) or stat.S_IMODE(found.st_mode) != 0o700
+            or found.st_uid != os.getuid()):
+        raise RuntimeError(f"bar state: {path} is not a directory only this user can open")
+    return path
+
+
+def write_private(path: str, obj: Any) -> None:
+    """Write JSON to `path` through a fresh owner-only temporary file: a stale
+    or planted temporary file is removed first, and the new one is created
+    exclusively, never through a link."""
+    tmp = path + ".tmp"
+    try:
+        os.unlink(tmp)
+    except FileNotFoundError:
+        pass
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    with os.fdopen(fd, "w") as fh:
+        json.dump(obj, fh)
+    os.replace(tmp, path)
 
 
 class WitnessRefusal(RuntimeError):
@@ -34,8 +62,9 @@ class WitnessRefusal(RuntimeError):
 class BarWitness:
     def __init__(self, counterparty: str, signer_public_key: str,
                  private_key_b64: str, state_dir: str):
-        if not isinstance(counterparty, str) or not counterparty.strip():
-            raise ValueError("bar witness: a counterparty is required")
+        problem = bpf.counterparty_problem(counterparty)
+        if problem:
+            raise ValueError(f"bar witness: {problem}")
         if not private_key_b64:
             raise RuntimeError("bar witness: no key")
         if not state_dir:
@@ -44,8 +73,7 @@ class BarWitness:
         self.public_key = bpf.public_key_of(private_key_b64)
         self.pins = {"counterparty": counterparty, "signer": signer_public_key,
                      "witness": self.public_key}
-        self._dir = os.path.join(state_dir, counterparty)
-        os.makedirs(self._dir, mode=0o700, exist_ok=True)
+        self._dir = private_dir(os.path.join(state_dir, counterparty))
 
     def _path(self) -> str:
         return os.path.join(self._dir, "chain.json")
@@ -59,11 +87,7 @@ class BarWitness:
             return []
 
     def _save(self, chain: List[Dict[str, Any]]) -> None:
-        tmp = self._path() + ".tmp"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as fh:
-            json.dump(chain, fh)
-        os.replace(tmp, self._path())
+        write_private(self._path(), chain)
 
     def countersign(self, entry: Mapping[str, Any]) -> str:
         """The twin's countersignature for `entry`, or WitnessRefusal."""

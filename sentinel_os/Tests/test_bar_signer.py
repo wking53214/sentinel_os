@@ -76,6 +76,7 @@ def test_refuses_to_start_without_a_key_or_a_state_directory(ledger, tmp_path):
 def test_key_comes_from_a_file_and_the_name_is_its_fingerprint(ledger, tmp_path):
     priv, pub = bpf.generate_keypair()
     (tmp_path / "key").write_text(priv)
+    (tmp_path / "key").chmod(0o600)
     signer = BarSigner.from_env(ledger, PROFILE, "acme", _twin(tmp_path, priv), env={
         "ICEBERG_BAR_SIGNER_KEY_FILE": str(tmp_path / "key"),
         "ICEBERG_BAR_SIGNER_STATE_DIR": str(tmp_path / "s")})
@@ -345,3 +346,41 @@ def test_refuses_a_lens_of_another_counterparty(ledger, tmp_path):
         signer.commit("binding_precedent:zenith/precedent:1.0", ROSTER)
     with pytest.raises(ValueError, match="not a lens of 'acme'"):
         signer.commit("acme/precedent:1.0", ROSTER)
+
+
+@pytest.mark.parametrize("name", ["", " acme", "../acme", "a/b", "a\\b", ".hidden", "/abs", "..", 7])
+def test_a_counterparty_that_could_name_another_directory_is_refused(ledger, tmp_path, name):
+    """RT-14: the name is a directory name on the signer's and twin's disks."""
+    priv = bpf.generate_keypair()[0]
+    with pytest.raises(ValueError, match="not a counterparty name"):
+        BarSigner(ledger, PROFILE, name, priv, str(tmp_path / "s"), _twin(tmp_path, priv))
+    with pytest.raises(ValueError, match="not a counterparty name"):
+        BarWitness(name, bpf.public_key_of(priv), TWIN_PRIV, str(tmp_path / "t"))
+    entry = {"schema": bpf.COMMITMENT_SCHEMA, "counterparty": name, "seq": 0}
+    entry["digest"] = bpf.entry_digest(entry)
+    with pytest.raises(ValueError, match="not a counterparty name"):
+        ledger.record_bar_entry(entry, authorized_by="bar-signer:test")
+    assert not (tmp_path / "s").exists() and not (tmp_path / "t").exists()
+
+
+def test_a_key_file_others_can_read_is_refused(ledger, tmp_path):
+    (tmp_path / "key").write_text(bpf.generate_keypair()[0])
+    (tmp_path / "key").chmod(0o640)
+    with pytest.raises(RuntimeError, match="readable by others"):
+        BarSigner.from_env(ledger, PROFILE, "acme", _twin(tmp_path, TWIN_PRIV), env={
+            "ICEBERG_BAR_SIGNER_KEY_FILE": str(tmp_path / "key"),
+            "ICEBERG_BAR_SIGNER_STATE_DIR": str(tmp_path / "s")})
+
+
+def test_state_left_open_is_closed_and_a_planted_link_is_never_followed(ledger, tmp_path):
+    (tmp_path / "state" / "acme").mkdir(parents=True)
+    (tmp_path / "state" / "acme").chmod(0o755)
+    outside = tmp_path / "outside.json"
+    outside.write_text("untouched")
+    (tmp_path / "state" / "acme" / "head.json.tmp").symlink_to(outside)
+    signer = _signer(ledger, tmp_path)
+    assert stat.S_IMODE(os.stat(tmp_path / "state" / "acme").st_mode) == 0o700
+    signer.commit(IDENTITY, ROSTER)
+    assert outside.read_text() == "untouched"
+    assert not os.path.lexists(tmp_path / "state" / "acme" / "head.json.tmp")
+    assert json.loads((tmp_path / "state" / "acme" / "head.json").read_text())["seq"] == 0

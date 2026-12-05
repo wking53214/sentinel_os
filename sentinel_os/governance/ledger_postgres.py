@@ -1078,7 +1078,7 @@ class PostgreSQLLedger:
         `authorized_by` names the signer service.
         """
         from bar_proofs import (COMMITMENT_SCHEMA, GENESIS, NOTICE_SCHEMA,  # lazy: cold path
-                                ROSTER_SCHEMA, check_chain, entry_digest)
+                                ROSTER_SCHEMA, check_chain, counterparty_problem, entry_digest)
         if not isinstance(authorized_by, str) or not authorized_by.strip():
             raise ValueError("record_bar_entry requires authorized_by")
         kinds = {COMMITMENT_SCHEMA: BAR_COMMITMENT_RECORD_KIND,
@@ -1086,8 +1086,8 @@ class PostgreSQLLedger:
         if not isinstance(entry, dict) or entry.get("schema") not in kinds:
             raise ValueError("record_bar_entry: not a bar commitment, notice or roster change")
         counterparty, seq = entry.get("counterparty"), entry.get("seq")
-        if not isinstance(counterparty, str) or not counterparty.strip():
-            raise ValueError("record_bar_entry: the entry names no counterparty")
+        if counterparty_problem(counterparty):
+            raise ValueError(f"record_bar_entry: {counterparty_problem(counterparty)}")
         if entry_digest(entry) != entry.get("digest"):
             raise ValueError("record_bar_entry: the entry's digest does not match its body")
         pins = dict(bar_pinned_keys(counterparty), counterparty=counterparty)
