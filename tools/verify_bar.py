@@ -108,8 +108,11 @@ def check(bundle: Dict[str, Any], pins: Dict[str, str],
     if not broken:
         try:
             raised = pt.raised_cells(chain, bundle.get("openings") or [])
-        except (ValueError, KeyError, TypeError) as exc:
+        except ValueError as exc:
             fail(f"openings: {exc}")
+            raised = None
+        except Exception as exc:  # malformed openings are a finding, never a crash
+            fail(f"openings: malformed ({type(exc).__name__})")
             raised = None
         if raised is not None:
             lines.append("openings: ok, every entry's openings match its root")

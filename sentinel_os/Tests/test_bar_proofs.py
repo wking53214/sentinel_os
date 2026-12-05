@@ -322,3 +322,23 @@ def test_one_key_under_two_names_is_not_a_quorum():
     assert bpf.roster_problem(doubled) == "the roster lists one key under two names"
     assert bpf.roster_problem({"r1": R1[1]}) is not None
     assert bpf.roster_problem(["r1", "r2"]) is not None
+
+
+@pytest.mark.parametrize("damage", ["int_in_path", "path_not_a_list", "proofs_a_list", "slip_a_list",
+                                    "chain_entry_a_list", "pins_a_list"])
+def test_malformed_input_is_void_and_never_raises(damage):
+    ch = _base()
+    slip, chain, pins = ch.slip([2, 2], "adverse", 1, 2), copy.deepcopy(ch.entries), dict(PINS)
+    if damage == "int_in_path":
+        slip["proofs"]["1"]["path"][0] = 7
+    elif damage == "path_not_a_list":
+        slip["proofs"]["1"]["path"] = "x"
+    elif damage == "proofs_a_list":
+        slip["proofs"] = [1, 2]
+    elif damage == "slip_a_list":
+        slip = [slip]
+    elif damage == "chain_entry_a_list":
+        chain[1] = [chain[1]]
+    else:
+        pins = ["acme", SIGNER_PUB]
+    assert bpf.check_slip(slip, chain, pins)["verdict"] == "VOID"

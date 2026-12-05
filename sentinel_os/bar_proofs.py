@@ -346,7 +346,16 @@ def check_slip(slip: Mapping[str, Any], chain: Sequence[Mapping[str, Any]],
                pins: Mapping[str, Any]) -> Dict[str, Any]:
     """The verdict on one slip. Needs no database and no other person's data.
     `pins` is what the person holds on their own authority: the counterparty
-    that decided their case and the signer's public key."""
+    that decided their case and the signer's public key. Input that cannot
+    be read, in any part, is VOID: the check never raises."""
+    try:
+        return _check_slip(slip, chain, pins)
+    except Exception as exc:  # any malformed input is a VOID verdict, never a crash
+        return _void(f"malformed input ({type(exc).__name__})")
+
+
+def _check_slip(slip: Mapping[str, Any], chain: Sequence[Mapping[str, Any]],
+                pins: Mapping[str, Any]) -> Dict[str, Any]:
     broken = check_chain(chain, pins)
     if broken:
         return _void(broken)
@@ -376,7 +385,8 @@ def check_slip(slip: Mapping[str, Any], chain: Sequence[Mapping[str, Any]],
         if not isinstance(proof, Mapping):
             return _void(f"no opening of my cell at seq {seq}")
         bit, salt, path = proof.get("bit"), proof.get("salt"), proof.get("path")
-        if not isinstance(bit, bool) or not isinstance(salt, str) or not isinstance(path, list):
+        if (not isinstance(bit, bool) or not isinstance(salt, str) or not isinstance(path, list)
+                or not all(isinstance(h, str) and len(h) == 64 for h in path)):
             return _void(f"malformed opening at seq {seq}")
         if root_from(leaf_hash(cell, bit, salt), index, path) != entry_root(entry):
             return _void(f"opening of my cell fails at seq {seq}")

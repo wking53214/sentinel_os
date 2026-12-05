@@ -140,3 +140,11 @@ def test_the_tool_runs_as_a_command_and_exits_zero_only_when_consistent(sealed, 
                           capture_output=True, text=True, timeout=120)
     assert done.returncode == 1
     assert done.stdout.strip().splitlines()[-1].startswith(vb.INCONSISTENT + "   slip: FINDINGS BREAK")
+
+
+def test_malformed_openings_are_inconsistent_never_a_crash(sealed):
+    bundle = copy.deepcopy(sealed["bundle"])
+    bundle["openings"][1] = [None] * len(bundle["openings"][1])
+    out = vb.check(bundle, sealed["signer"].pins)
+    assert out["verdict"] == vb.INCONSISTENT
+    assert out["reasons"] == ["openings: malformed (TypeError)"]
