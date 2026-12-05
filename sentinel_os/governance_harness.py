@@ -52,6 +52,9 @@ built silently.
 
 from __future__ import annotations
 
+import dataclasses
+import hashlib
+import json
 import os
 from typing import Any, Dict, Optional
 
@@ -79,6 +82,28 @@ logger = logging.getLogger("sentinel_os.governance_harness")
 
 UNGOVERNED_REASONING = ("below_governance_trigger: recorded without a governor because a "
                         "live lens records every decision it screens")
+
+
+EPISODE_DIGEST_KEY = "episode_digest"
+
+
+def episode_digest(episode: Episode) -> str:
+    """SHA-256 over everything the episode says (id, domain, requested,
+    actual, actor report, timeline, reasons, attributes), as canonical JSON.
+    A redelivered job gives the same digest; a changed resubmission under
+    the same episode id does not."""
+    body = {
+        "episode_id": episode.episode_id,
+        "domain": episode.domain,
+        "requested": episode.requested,
+        "actual": episode.actual,
+        "actor_report": episode.actor_report,
+        "timeline": [dataclasses.asdict(event) for event in episode.timeline],
+        "outcome_reasons": list(episode.outcome_reasons),
+        "attributes": episode.attributes,
+    }
+    text = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 class GovernanceHarness:
@@ -419,6 +444,9 @@ class GovernanceHarness:
         from governance.ledger_postgres import GovernanceDecisionRecord
         from epistemic.dit_gate import integrity_summary
         output = {"approved": bool(decision.get("safe"))}
+        # What this decision judged, by content: lets a resubmission under the
+        # same episode id be told apart from a redelivery. Hashed in output.
+        output[EPISODE_DIGEST_KEY] = episode_digest(episode)
         if not governed:
             # Below the trigger, recorded without a governor. It rides in the
             # hashed output, and the strictness floor reads it together with
