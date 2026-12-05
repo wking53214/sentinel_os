@@ -37,8 +37,8 @@ floors. Nothing here stops a row from being written.
 
 A decision recorded below its governance trigger with no governor consulted
 (output "governed": False, its hashed input showing an issue count under
-the trigger its sealed policy declares, no model named and no outcome
-obligation) had no reasoning judged, so like a fail-closed refusal it is
+the trigger its sealed policy declares, no model named, and no outcome
+obligation unless that policy declares one) had no reasoning judged, so like a fail-closed refusal it is
 neither reported nor allowed to lower the floor.
 
 Pure function: no database, no clock.
@@ -109,9 +109,13 @@ def recorded_without_governor(row: Mapping[str, Any]) -> bool:
     return _obligation_allowed(row.get("outcome_obligation"), policy)
 
 
+HORIZON_DAYS_KEY = "outcome_horizon_days"
+
+
 def _obligation_allowed(obligation: Any, policy: Any) -> bool:
     """None always; otherwise a readable maturation declaration on a row
-    whose sealed policy enables the outcome_obligation capability."""
+    whose sealed policy enables the outcome_obligation capability, with the
+    horizon that policy seals when it seals one (outcome_horizon_days)."""
     if obligation is None:
         return True
     capabilities = policy.get("capabilities") if isinstance(policy, dict) else None
@@ -120,10 +124,15 @@ def _obligation_allowed(obligation: Any, policy: Any) -> bool:
             and isinstance(obligation, str)):
         return False
     try:
-        MaturationRule.parse(obligation)
-    except ValueError:
+        rule = MaturationRule.parse(obligation)
+    except (ValueError, OverflowError):
         return False
-    return True
+    params = policy.get("parameters")
+    spec = params.get(HORIZON_DAYS_KEY) if isinstance(params, dict) else None
+    if spec is None:
+        return True
+    days = spec.get("value") if isinstance(spec, dict) else None
+    return type(days) is int and rule.horizon_seconds == days * 86400.0
 
 
 def strictness_floor_findings(rows: Iterable[Mapping[str, Any]]

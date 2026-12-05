@@ -93,3 +93,27 @@ def test_step_62_a_row_may_owe_the_outcome_its_sealed_policy_declares():
 def test_step_62_any_other_obligation_holds_the_row_to_the_floor(row):
     assert not recorded_without_governor(row)
     assert found([decision(1, "strict"), row]) == [2]
+
+
+def _sealing(obligation, days):
+    row = _owing(obligation)
+    row["policy_parameters"]["parameters"]["outcome_horizon_days"] = {"value": days}
+    return row
+
+
+def test_step_65_an_obligation_with_the_sealed_horizon_is_exempt():
+    assert recorded_without_governor(_sealing("loan_performance@3y", 1095))
+    assert recorded_without_governor(_sealing("loan_performance@1095d", 1095))
+
+
+@pytest.mark.parametrize("row", [
+    _sealing("loan_performance@1s", 1095),          # retest 7, D1: horizon the policy contradicts
+    _sealing("loan_performance@100y", 1095),
+    _sealing("anything_else@1d", 1095),
+    _sealing("loan_performance@3y", "1095"),         # sealed horizon not an int
+    _sealing("loan_performance@3y", None),
+    _owing("a@" + "9" * 400 + "y"),                  # retest 7, D2: overflow, held not raised
+])
+def test_step_65_an_obligation_the_sealed_policy_contradicts_is_held(row):
+    assert not recorded_without_governor(row)
+    assert found([decision(1, "strict"), row]) == [2]
