@@ -31,7 +31,13 @@ What each must show, from the slips alone and with no database:
   7. a commitment with an edited bar is VOID;
   8. verify_chain stays ok and every row, bar rows included, recomputes for
      the twin; the witness bundle is exactly the ledger's bar rows;
-  9. the slip checker runs isolated, with an empty environment.
+  9. the slip checker runs isolated, with an empty environment;
+ 10. every slip checked against the person's own decision row (the receipt,
+     whose hashed output carries the bar head the ledger stamped) gives the
+     same verdict, and against another person's row it is VOID;
+ 11. a roster change signed outside the roster in force is refused by the
+     signer, by the twin and by the ledger; one signed by its quorum is
+     recorded, and the next commitment carries the new roster.
 
 A pass shows the mechanism holds once on Sentinel's real write path. It does
 not show that the bands are the right ones, that it scales, or that a slip is
@@ -54,7 +60,7 @@ import pytest
 import bar_proofs as bpf
 import twin_custody as tc
 from bar_signer import BarSigner
-from bar_witness import BarWitness
+from bar_witness import BarWitness, WitnessRefusal
 from cassettes.mortgage_cassette import MortgageCassette
 from governance.ledger_postgres import BAR_PINNED_KEYS_ENV, PostgreSQLLedger
 from governance_harness import GovernanceHarness
@@ -201,13 +207,16 @@ def _run(mode, state_dir):
     # What a person fetches: the public chain. What each person is handed: a slip.
     chain = harness.ledger.bar_chain(COUNTERPARTY)
     seen["chain"], seen["pins"] = chain, signer.pins
-    seen["verdicts"], seen["slips"] = {}, {}
+    seen["verdicts"], seen["slips"], seen["receipts"], seen["receipt_verdicts"] = {}, {}, {}, {}
     for row in harness.ledger.get_decisions(limit=10_000):
         eid = (row["input_data"] or {}).get("episode_id")
         if eid in seen["cases"]:
             slip = signer.slip(row, seen["cases"][eid]["identity"])
             seen["slips"][eid] = slip
             seen["verdicts"][eid] = bpf.check_slip(slip, chain, signer.pins)
+            receipt = {"id": row["id"], "current_hash": row["current_hash"], "output": row["output"]}
+            seen["receipts"][eid] = receipt
+            seen["receipt_verdicts"][eid] = bpf.check_slip(slip, chain, signer.pins, receipt)
     seen["omitted_verdict"] = bpf.check_slip(seen["omitted_slip"], chain, signer.pins)
     seen["bundle"] = signer.witness_bundle()
     conn = psycopg2.connect(connect_timeout=2, **RAW_PG_CONFIG)
@@ -218,6 +227,33 @@ def _run(mode, state_dir):
     seen["witness"] = vb.check(seen["bundle"], signer.pins, export["rows"])
     seen["verify_chain"] = harness.ledger.verify_chain()
     seen["rows"] = _chain()
+
+    # A roster change signed outside the roster in force, forced at each
+    # layer in turn; then the same change signed by its quorum.
+    successor = {name: bpf.generate_keypair()[1] for name in ("underwriter:c", "credit-risk:d")}
+    refused = {}
+    terms = signer.prepare_roster_change(successor)
+    outsiders = {name: bpf.sign(terms, priv) for name, (priv, _) in OUTSIDER_KEYS.items()}
+    try:
+        signer.record_roster_change(outsiders)
+    except ValueError as exc:
+        refused["signer"] = str(exc)
+    forced = dict(terms, reviewer_sigs=outsiders, schema=bpf.ROSTER_SCHEMA, grid=signer.grid)
+    forced["digest"] = bpf.entry_digest(forced)
+    forced["signer_sig"] = bpf.sign(bpf.entry_body(forced), signer_priv)
+    try:
+        twin.countersign(forced)
+    except WitnessRefusal as exc:
+        refused["twin"] = str(exc)
+    try:
+        harness.ledger.record_bar_entry(forced, authorized_by=signer.name)
+    except ValueError as exc:
+        refused["ledger"] = str(exc)
+    signer.record_roster_change({name: bpf.sign(terms, priv) for name, (priv, _) in ROSTER_KEYS.items()})
+    signer.commit(v2.identity)
+    seen["roster_change"] = {"refused": refused, "successor": successor,
+                             "chain": harness.ledger.bar_chain(COUNTERPARTY),
+                             "verify_chain": harness.ledger.verify_chain()}
     harness.shutdown()
     return seen
 
@@ -341,3 +377,37 @@ def test_9_the_slip_checker_runs_isolated_with_an_empty_environment(light, tmp_p
                               capture_output=True, text=True, timeout=60, env={}, cwd=str(tmp_path))
         assert done.returncode == code, done.stdout + done.stderr
         assert json.loads(done.stdout)["verdict"] == (bpf.VERDICT_CLEAN if code == 0 else bpf.VERDICT_FINDINGS)
+
+
+def test_10_a_slip_is_held_to_the_persons_own_decision_row(light, tmp_path):
+    for mode in MODES:
+        seen = light[mode]
+        assert seen["receipt_verdicts"] == seen["verdicts"], mode
+        for eid, receipt in seen["receipts"].items():
+            assert receipt["output"]["bar_heads"][COUNTERPARTY] == seen["slips"][eid]["bar_head"]
+    seen = light["roster"]
+    other = seen["receipts"]["PT-000"]
+    verdict = bpf.check_slip(seen["slips"]["PT-FAULT-A"], seen["chain"], seen["pins"], other)
+    assert verdict == {"verdict": bpf.VERDICT_VOID, "findings": ["the slip does not match my receipt"]}
+    files = {}
+    for name, obj in (("slip", seen["slips"]["PT-FAULT-A"]), ("chain", seen["chain"]),
+                      ("pins", seen["pins"]), ("receipt", seen["receipts"]["PT-FAULT-A"])):
+        files[name] = tmp_path / f"{name}.json"
+        files[name].write_text(json.dumps(obj))
+    done = subprocess.run([sys.executable, "-I", CHECKER] + [str(files[n]) for n in  # nosec B603 -- fixed argument list, no shell
+                           ("slip", "chain", "pins", "receipt")],
+                          capture_output=True, text=True, timeout=60, env={}, cwd=str(tmp_path))
+    assert done.returncode == 1 and _findings(json.loads(done.stdout)) == [bpf.FINDING_BREAK]
+
+
+def test_11_a_roster_changes_only_by_its_own_quorum(light):
+    for mode in MODES:
+        change = light[mode]["roster_change"]
+        assert "quorum" in change["refused"]["signer"], mode
+        assert "ROSTER_CHANGED_WITHOUT_QUORUM" in change["refused"]["twin"], mode
+        assert "NOT_WITNESSED" in change["refused"]["ledger"], mode
+        chain = change["chain"]
+        assert [e["schema"] for e in chain[-2:]] == [bpf.ROSTER_SCHEMA, bpf.COMMITMENT_SCHEMA]
+        assert chain[-1]["roster"] == change["successor"]
+        assert bpf.check_chain(chain, light[mode]["pins"]) is None
+        assert change["verify_chain"]["ok"] is True
