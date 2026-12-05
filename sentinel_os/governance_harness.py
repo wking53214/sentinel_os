@@ -102,8 +102,18 @@ def episode_digest(episode: Episode) -> str:
         "outcome_reasons": list(episode.outcome_reasons),
         "attributes": episode.attributes,
     }
-    text = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    text = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                      default=_digest_text)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _digest_text(value: Any) -> Any:
+    """A value JSON has no form for (a Decimal or date from a library caller,
+    which the queue path never carries), in a form that is the same in every
+    process: a set as its sorted members' text, anything else as its text."""
+    if isinstance(value, (set, frozenset)):
+        return sorted(str(member) for member in value)
+    return str(value)
 
 
 class GovernanceHarness:

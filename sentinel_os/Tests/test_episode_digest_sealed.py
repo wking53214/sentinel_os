@@ -52,3 +52,13 @@ def test_a_recorded_decision_seals_the_digest_in_its_hashed_output(test_ledger):
         assert harness.ledger.verify_chain()["ok"]
     finally:
         harness.shutdown()
+
+
+@pytest.mark.parametrize("value", [__import__("decimal").Decimal("0.43"),
+                                   __import__("datetime").date(2026, 12, 5),
+                                   {"b", "a"}])
+def test_step_72_a_value_json_has_no_form_for_still_gets_a_digest(value):
+    """Retest 8, D4: a library caller's Decimal, date or set raised out of the write."""
+    first = episode_digest(_episode(attributes={"credit_score": 700, "extra": value}))
+    assert first == episode_digest(_episode(attributes={"credit_score": 700, "extra": value}))
+    assert len(first) == 64
