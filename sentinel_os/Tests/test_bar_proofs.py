@@ -37,6 +37,11 @@ def _witness(entry, priv=None):
     return entry
 
 
+def _sign_slip(slip, priv=SIGNER_PRIV):
+    slip["signer_sig"] = bpf.sign(bpf.slip_payload(slip), priv)
+    return slip
+
+
 class Chain:
     """A hand-built chain plus the openings a signer would keep."""
 
@@ -87,11 +92,11 @@ class Chain:
         # was the entry just before `after`, as the ledger would stamp it.
         head = self.entries[min(max(after - 1, 0), len(self.entries) - 1)]
         row_id = self.entries[before].get("last_row_id", 0) + 1
-        return {"counterparty": "acme", "factors": FACTORS, "cut_points": CUTS,
-                "bands": dict(zip(FACTORS, cell)), "outcome": outcome,
-                "bar_head": {"seq": head["seq"], "digest": head["digest"]},
-                "decision_row_id": row_id,
-                "before_seq": before, "after_seq": after, "proofs": proofs}
+        return _sign_slip({"counterparty": "acme", "factors": FACTORS, "cut_points": CUTS,
+                           "bands": dict(zip(FACTORS, cell)), "outcome": outcome,
+                           "bar_head": {"seq": head["seq"], "digest": head["digest"]},
+                           "decision_row_id": row_id,
+                           "before_seq": before, "after_seq": after, "proofs": proofs}, self.priv)
 
 
 # Cells covered once an approval at (1, 1) is on record: everything at least as strong.
@@ -271,7 +276,7 @@ def test_the_cut_points_are_signed_so_moving_one_is_a_grid_change():
     # the slip's own copy of the cut points is never read
     slip = ch.slip([2, 2], "favourable", 1, 2)
     slip["cut_points"] = {"a": [0], "b": [0]}
-    assert bpf.check_slip(slip, ch.entries, PINS)["verdict"] == "CLEAN"
+    assert bpf.check_slip(_sign_slip(slip), ch.entries, PINS)["verdict"] == "CLEAN"
 
 
 @pytest.mark.parametrize("bad", [
@@ -423,3 +428,18 @@ def test_a_chain_the_twin_did_not_countersign_is_void():
     _witness(fork[1], bpf.generate_keypair()[0])          # countersigned by a key not pinned
     assert bpf.check_chain(fork, PINS) == "NOT_WITNESSED at seq 1"
     assert bpf.check_chain(ch.entries, {"counterparty": "acme", "signer": SIGNER_PUB}).startswith("BAD_PINS")
+
+
+def test_a_slip_counts_only_when_signed_under_the_pinned_signer_key():
+    """RT-9: the person can show anyone what the lender issued them, and no
+    one else can issue a slip in the lender's name."""
+    ch = _base()
+    slip = ch.slip([2, 2], "adverse", 1, 2)
+    assert _tags(bpf.check_slip(slip, ch.entries, PINS)) == ["BREAK"]
+    edited = dict(slip, outcome="favourable")
+    unsigned = {k: v for k, v in slip.items() if k != "signer_sig"}
+    forged = _sign_slip(dict(unsigned), bpf.generate_keypair()[0])
+    as_entry = dict(unsigned, signer_sig=bpf.sign(unsigned, SIGNER_PRIV))
+    for bad in (edited, unsigned, forged, as_entry):
+        assert bpf.check_slip(bad, ch.entries, PINS) == {
+            "verdict": "VOID", "findings": ["the slip is not signed under the pinned signer key"]}

@@ -208,5 +208,6 @@ def test_a_decision_row_naming_another_bar_head_is_inconsistent(sealed):
 
 def test_a_slip_is_held_to_its_own_decision_row_in_the_export(sealed):
     slip = dict(sealed["clean_slip"], decision_row_hash="0" * 64)
+    slip["signer_sig"] = bpf.sign(bpf.slip_payload(slip), sealed["signer"]._priv)
     out = vb.check(sealed["bundle"], sealed["signer"].pins, sealed["rows"], slip)
     assert out["reasons"] == ["slip: VOID the slip does not match my receipt"]

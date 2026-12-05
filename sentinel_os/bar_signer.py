@@ -372,10 +372,12 @@ class BarSigner:
             proofs[str(seq)] = {"bit": bool(bit), "salt": salt,
                                 "path": bpf.path_for(levels, index)}
         names = self.grid["factors"]
-        return {"counterparty": self.counterparty, "bands": {n: int(bands[n]) for n in names},
+        slip = {"counterparty": self.counterparty, "bands": {n: int(bands[n]) for n in names},
                 "outcome": outcome, "decision_row_hash": row_hash, "decision_row_id": row_id,
                 "bar_head": dict(bar_head), "before_seq": before, "after_seq": after,
                 "proofs": proofs}
+        slip["signer_sig"] = bpf.sign(bpf.slip_payload(slip), self._priv)
+        return slip
 
     def witness_bundle(self) -> Dict[str, Any]:
         chain = self.chain()

@@ -22,7 +22,8 @@ one before is the last commitment at or below the bar head, the one after is
 the first commitment sealed from rows including the decision
 (decision_positions). Given the person's receipt (their own decision row, as
 the ledger recorded it), the check also holds the slip's head, row id and row
-hash to it.
+hash to it. The signer signs the slip (slip_payload), so the person can show
+anyone what the lender issued them, and no one else can issue one in its name.
 
 What the check says, from the slip, the public chain and the pins alone (the
 counterparty and the signer's public key, held on the person's own authority):
@@ -425,6 +426,12 @@ def coverage_raised(bits: Mapping[int, bool], chain: Sequence[Mapping[str, Any]]
 # ---------------------------------------------------------------------------
 # The person's check
 # ---------------------------------------------------------------------------
+def slip_payload(slip: Mapping[str, Any]) -> Dict[str, Any]:
+    """What the signer signs for a slip: every field but its signature,
+    under a name no chain entry or countersignature uses."""
+    return {"bar_slip": {k: v for k, v in slip.items() if k != "signer_sig"}}
+
+
 def _void(why: str) -> Dict[str, Any]:
     return {"verdict": VERDICT_VOID, "findings": [why]}
 
@@ -469,6 +476,8 @@ def _check_slip(slip: Mapping[str, Any], chain: Sequence[Mapping[str, Any]],
         return _void(broken)
     if not isinstance(slip, Mapping) or slip.get("counterparty") != pins["counterparty"]:
         return _void("the slip is not for the pinned counterparty")
+    if not verify(slip_payload(slip), slip.get("signer_sig"), pins["signer"]):
+        return _void("the slip is not signed under the pinned signer key")
     head, row_id = slip.get("bar_head"), slip.get("decision_row_id")
     if (not isinstance(head, Mapping) or not isinstance(head.get("seq"), int)
             or isinstance(head.get("seq"), bool) or not isinstance(row_id, int)
