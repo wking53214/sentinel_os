@@ -119,6 +119,37 @@ def grid_cells(sizes: Sequence[int]) -> Iterator[List[int]]:
             yield [head] + rest
 
 
+DIRECTIONS = ("higher", "lower")
+
+
+def grid_problem(grid: Any) -> Optional[str]:
+    """None when `grid` is a whole band grid: sorted, distinct factor names,
+    and for each its ascending cut points, its direction and its on-cut rule,
+    with sizes that follow from the cut points. Everything that decides which
+    cell a case falls in is part of the grid, so it is signed with every entry
+    and cannot change along a chain (check_chain)."""
+    if not isinstance(grid, Mapping):
+        return "the grid is not a mapping"
+    names = grid.get("factors")
+    if (not isinstance(names, list) or not names or not all(isinstance(n, str) for n in names)
+            or names != sorted(set(names))):
+        return "the grid's factors are not sorted, distinct names"
+    cuts, directions, on_cut = grid.get("cut_points"), grid.get("directions"), grid.get("on_cut")
+    if not all(isinstance(m, Mapping) and sorted(m) == names for m in (cuts, directions, on_cut)):
+        return "the grid does not give cut points, a direction and an on-cut rule for every factor"
+    for name in names:
+        points = cuts[name]
+        if (not isinstance(points, list) or not points
+                or not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in points)
+                or any(a >= b for a, b in zip(points, points[1:]))):
+            return f"the cut points of {name!r} are not ascending numbers"
+        if directions[name] not in DIRECTIONS:
+            return f"the direction of {name!r} is not one of {DIRECTIONS}"
+    if grid.get("sizes") != [len(cuts[n]) + 1 for n in names]:
+        return "the grid's sizes do not follow from its cut points"
+    return None
+
+
 def cell_index(cell: Sequence[int], sizes: Sequence[int]) -> int:
     if len(cell) != len(sizes):
         raise ValueError("cell and grid have different dimensions")
@@ -225,11 +256,15 @@ def check_chain(chain: Sequence[Mapping[str, Any]], signer_pub: str) -> Optional
             counterparty = entry.get("counterparty")
         elif entry.get("counterparty") != counterparty:
             return f"MIXED_COUNTERPARTY at seq {position}"
-        # A cell is compared across entries by its position, so the grid may
-        # never change along one chain. Moving to a new grid would need a
-        # signed mapping between the two, which this check does not read.
+        # A cell is compared across entries by its position, so the grid
+        # (factors, cut points, directions, on-cut rules) may never change
+        # along one chain. Moving to a new grid would need a signed mapping
+        # between the two, which this check does not read.
         if grid is None:
             grid = entry.get("grid")
+            problem = grid_problem(grid)
+            if problem:
+                return f"BAD_GRID at seq {position}: {problem}"
         elif entry.get("grid") != grid:
             return f"GRID_CHANGED at seq {position}"
         if entry_digest(entry) != entry.get("digest"):
@@ -279,9 +314,9 @@ def check_slip(slip: Mapping[str, Any], chain: Sequence[Mapping[str, Any]],
     broken = check_chain(chain, signer_pub)
     if broken:
         return _void(broken)
+    grid = chain[0]["grid"]
     try:
-        names = list(slip["factors"])
-        sizes = [len(slip["cut_points"][n]) + 1 for n in names]
+        names, sizes = grid["factors"], grid["sizes"]
         cell = [slip["bands"][n] for n in names]
         index = cell_index(cell, sizes)
         before, after = int(slip["before_seq"]), int(slip["after_seq"])
@@ -296,12 +331,9 @@ def check_slip(slip: Mapping[str, Any], chain: Sequence[Mapping[str, Any]],
     if (chain[before]["schema"] != COMMITMENT_SCHEMA
             or chain[after]["schema"] != COMMITMENT_SCHEMA):
         return _void("slip names a notice where a commitment belongs")
-    grid = {"factors": names, "sizes": sizes}
     bits: Dict[int, bool] = {}
     for seq in range(after + 1):
         entry = chain[seq]
-        if entry.get("grid") != grid:
-            return _void(f"seq {seq} commits to a different grid than the slip")
         proof = proofs.get(str(seq)) if isinstance(proofs, Mapping) else None
         if not isinstance(proof, Mapping):
             return _void(f"no opening of my cell at seq {seq}")

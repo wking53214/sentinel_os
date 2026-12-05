@@ -239,9 +239,7 @@ class BarSigner:
                                 "path": bpf.path_for(levels, index)}
         names = self.grid["factors"]
         return {"counterparty": self.counterparty, "bands": {n: int(bands[n]) for n in names},
-                "outcome": outcome, "decision_row_hash": row_hash, "factors": names,
-                "cut_points": {n: list(self.profile["factors"][n]["bands"]) for n in names},
-                "directions": {n: self.profile["factors"][n]["direction"] for n in names},
+                "outcome": outcome, "decision_row_hash": row_hash,
                 "before_seq": before, "after_seq": after, "proofs": proofs}
 
     def witness_bundle(self) -> Dict[str, Any]:

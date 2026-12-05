@@ -20,7 +20,8 @@ import bar_proofs as bpf
 FACTORS = ["a", "b"]
 CUTS = {"a": [10, 20], "b": [5, 50]}
 SIZES = [3, 3]
-GRID = {"factors": FACTORS, "sizes": SIZES}
+GRID = {"factors": FACTORS, "sizes": SIZES, "cut_points": CUTS,
+        "directions": {"a": "higher", "b": "higher"}, "on_cut": {"a": None, "b": None}}
 CELLS = list(bpf.grid_cells(SIZES))
 SIGNER_PRIV, SIGNER_PUB = bpf.generate_keypair()
 R1 = bpf.generate_keypair()
@@ -204,7 +205,7 @@ def test_a_wrong_opening_or_a_different_grid_is_void():
     slip["proofs"]["1"]["bit"] = False
     assert bpf.check_slip(slip, ch.entries, SIGNER_PUB)["verdict"] == "VOID"
     slip = ch.slip([2, 2], "favourable", 1, 2)
-    slip["cut_points"] = {"a": [10], "b": [5, 50]}
+    slip["bands"] = {"a": 3, "b": 2}
     assert bpf.check_slip(slip, ch.entries, SIGNER_PUB)["verdict"] == "VOID"
     slip = ch.slip([2, 2], "favourable", 1, 2)
     del slip["proofs"]["0"]
@@ -241,3 +242,24 @@ def test_a_chain_whose_grid_changes_is_refused():
     assert bpf.check_chain(chain, SIGNER_PUB) == "GRID_CHANGED at seq 2"
     out = bpf.check_slip(ch.slip([2, 2], "favourable", 0, 1), chain, SIGNER_PUB)
     assert out == {"verdict": "VOID", "findings": ["GRID_CHANGED at seq 2"]}
+
+
+def test_the_cut_points_are_signed_so_moving_one_is_a_grid_change():
+    ch = _base()
+    chain = copy.deepcopy(ch.entries)
+    chain[2]["grid"] = dict(GRID, cut_points={"a": [30, 40], "b": [5, 50]})
+    chain[2]["digest"] = bpf.entry_digest(chain[2])
+    chain[2]["signer_sig"] = bpf.sign(bpf.entry_body(chain[2]), SIGNER_PRIV)
+    assert bpf.check_chain(chain, SIGNER_PUB) == "GRID_CHANGED at seq 2"
+    # the slip's own copy of the cut points is never read
+    slip = ch.slip([2, 2], "favourable", 1, 2)
+    slip["cut_points"] = {"a": [0], "b": [0]}
+    assert bpf.check_slip(slip, ch.entries, SIGNER_PUB)["verdict"] == "CLEAN"
+
+
+@pytest.mark.parametrize("bad", [
+    {"factors": ["b", "a"]}, {"cut_points": {"a": [20, 10], "b": [5, 50]}},
+    {"directions": {"a": "up", "b": "higher"}}, {"sizes": [3, 4]}, {"on_cut": {"a": None}}])
+def test_an_incomplete_or_disordered_grid_is_refused(bad):
+    assert bpf.grid_problem(dict(GRID, **bad)) is not None
+    assert bpf.grid_problem(GRID) is None

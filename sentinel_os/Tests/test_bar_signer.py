@@ -141,3 +141,12 @@ def test_refuses_to_seal_a_different_grid_onto_the_chain(ledger, tmp_path):
     with pytest.raises(ValueError, match="one grid"):
         signer.commit(IDENTITY, ROSTER)
     assert len(ledger.bar_chain("acme")) == 1
+
+
+def test_refuses_to_seal_moved_cut_points_under_the_same_identity(ledger, tmp_path):
+    priv = bpf.generate_keypair()[0]
+    _signer(ledger, tmp_path, key=priv).commit(IDENTITY, ROSTER)
+    tighter = {"factors": dict(PROFILE["factors"], x={"direction": "higher", "bands": [30, 40]})}
+    with pytest.raises(ValueError, match="one grid"):
+        BarSigner(ledger, tighter, "acme", priv, str(tmp_path / "state")).commit(IDENTITY, ROSTER)
+    assert len(ledger.bar_chain("acme")) == 1

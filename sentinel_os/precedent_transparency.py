@@ -27,10 +27,17 @@ from regulatory_cassettes import binding_precedent as bp
 
 def grid_of(profile: Mapping[str, Any]) -> Dict[str, Any]:
     """The band grid a profile defines: factors in sorted order (the order
-    binding_precedent bands them in), and the number of bands of each."""
-    names = sorted(profile["factors"])
+    binding_precedent bands them in), the number of bands of each, and
+    everything that decides which band a value falls in (cut points,
+    direction, on-cut rule). All of it is signed with every chain entry, so
+    moving a cut point is a grid change the chain refuses."""
+    factors = profile["factors"]
+    names = sorted(factors)
     return {"factors": names,
-            "sizes": [len(profile["factors"][n]["bands"]) + 1 for n in names]}
+            "sizes": [len(factors[n]["bands"]) + 1 for n in names],
+            "cut_points": {n: list(factors[n]["bands"]) for n in names},
+            "directions": {n: factors[n]["direction"] for n in names},
+            "on_cut": {n: factors[n].get(bp.ON_CUT_KEY) for n in names}}
 
 
 def cell_of(bands: Mapping[str, int], profile: Mapping[str, Any]) -> List[int]:

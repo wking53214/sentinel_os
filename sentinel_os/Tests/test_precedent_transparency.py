@@ -26,7 +26,10 @@ def _covered(bits):
 
 
 def test_grid_follows_the_profile_in_sorted_factor_order():
-    assert pt.grid_of(PROFILE) == {"factors": ["x", "y"], "sizes": [3, 3]}
+    assert pt.grid_of(PROFILE) == {"factors": ["x", "y"], "sizes": [3, 3],
+                                   "cut_points": {"x": [10, 20], "y": [5, 50]},
+                                   "directions": {"x": "higher", "y": "lower"},
+                                   "on_cut": {"x": None, "y": None}}
     assert pt.cell_of({"y": 2, "x": 1}, PROFILE) == [1, 2]
 
 
@@ -62,7 +65,7 @@ class _Chain:
         root = bpf.tree_levels([bpf.leaf_hash(c, o["bit"], o["salt"])
                                 for c, o in zip(CELLS, opening)])[-1][0]
         body = {"schema": schema, "seq": len(self.entries), "counterparty": "acme",
-                "grid": {"factors": ["x", "y"], "sizes": [3, 3]},
+                "grid": pt.grid_of(PROFILE),
                 "prev_digest": self.entries[-1]["digest"] if self.entries else bpf.GENESIS}
         body.update(extra or {})
         if schema == bpf.COMMITMENT_SCHEMA:
