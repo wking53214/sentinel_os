@@ -1,0 +1,141 @@
+"""tools/verify_bar.py: the witness's offline check of one counterparty's bar.
+
+A signer service seals a real PostgreSQL ledger; its witness bundle and the
+ledger, exported the way scripts/export_ledger.py writes it, are handed to
+the tool with no database. Then the bundle and the export are altered the
+ways an operator could alter them.
+
+Run: pytest Tests/test_verify_bar_tool.py -q
+"""
+import copy
+import importlib.util
+import json
+import os
+import subprocess  # nosec B404 -- runs this repository's own tool with a fixed argument list
+import sys
+
+import psycopg2
+import pytest
+
+import bar_proofs as bpf
+from Tests.conftest import PG_CONFIG as RAW_PG_CONFIG
+from Tests.test_bar_signer import IDENTITY, R1, R2, ROSTER, _decide, _signer
+from Tests.test_floor_policy import marked_ledger  # noqa: F401  (fixture)
+
+_REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def _module(name, *parts):
+    spec = importlib.util.spec_from_file_location(name, os.path.join(_REPO, *parts))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+TOOL = os.path.join(_REPO, "tools", "verify_bar.py")
+vb = _module("verify_bar", "tools", "verify_bar.py")
+export_ledger = _module("export_ledger", "sentinel_os", "scripts", "export_ledger.py")
+
+
+@pytest.fixture
+def sealed(marked_ledger, tmp_path):  # noqa: F811  (the imported fixture, wiped afterwards)
+    """Three commitments and a quorum notice; one approval, one refusal it breaks."""
+    signer = _signer(marked_ledger, tmp_path)
+    signer.commit(IDENTITY, ROSTER)
+    approved = _decide(marked_ledger, 1, {"x": 1, "y": 1}, "favourable")
+    signer.commit(IDENTITY, ROSTER)
+    refused = _decide(marked_ledger, 2, {"x": 2, "y": 0}, "adverse")
+    signer.commit(IDENTITY, ROSTER)
+    terms = signer.prepare_notice(IDENTITY, "acme/precedent:2.0", "tightening")
+    signer.record_notice({"r1": bpf.sign(terms, R1[0]), "r2": bpf.sign(terms, R2[0])})
+    signer.commit("acme/precedent:2.0", ROSTER)
+    conn = psycopg2.connect(connect_timeout=2, **RAW_PG_CONFIG)
+    try:
+        export = json.loads(json.dumps(export_ledger.export_rows(conn), default=str))
+    finally:
+        conn.close()
+    return {"signer": signer, "bundle": signer.witness_bundle(), "export": export,
+            "rows": sorted(export["rows"], key=lambda r: int(r["id"])),
+            "clean_slip": signer.slip(approved, IDENTITY),
+            "break_slip": signer.slip(refused, IDENTITY)}
+
+
+def _write(tmp_path, name, value):
+    path = tmp_path / name
+    path.write_text(json.dumps(value), encoding="utf-8")
+    return str(path)
+
+
+def test_an_honest_bundle_is_consistent_with_its_ledger(sealed):
+    out = vb.check(sealed["bundle"], sealed["signer"].public_key, sealed["rows"], sealed["clean_slip"])
+    assert out["verdict"] == vb.CONSISTENT, out["reasons"]
+    assert [line.split(":")[0] for line in out["lines"]] == ["chain", "openings", "bar", "ledger", "slip"]
+
+
+def test_a_broken_promise_on_a_slip_is_reported(sealed):
+    out = vb.check(sealed["bundle"], sealed["signer"].public_key, slip=sealed["break_slip"])
+    assert out["verdict"] == vb.INCONSISTENT
+    assert out["reasons"][0].startswith("slip: FINDINGS BREAK")
+
+
+def test_the_key_is_pinned_never_taken_from_the_bundle(sealed):
+    other = bpf.generate_keypair()[1]
+    out = vb.check(sealed["bundle"], other)
+    assert out["verdict"] == vb.INCONSISTENT
+    assert out["reasons"][0].startswith("chain: the bundle names a signer key other")
+    out = vb.check(dict(sealed["bundle"], signer_public_key=other), other)
+    assert out["reasons"] == ["chain: BAD_SIGNATURE at seq 0"]
+
+
+def test_a_raised_bar_without_notice_is_found(sealed):
+    # The operator drops the notice and re-signs a chain under a key they hold.
+    priv, pub = bpf.generate_keypair()
+    chain, openings = [], []
+    for entry, opening in zip(sealed["bundle"]["chain"], sealed["bundle"]["openings"]):
+        if entry["schema"] == bpf.NOTICE_SCHEMA:
+            continue
+        e = {k: v for k, v in entry.items() if k not in bpf.UNSIGNED_FIELDS}
+        e.update(seq=len(chain), prev_digest=chain[-1]["digest"] if chain else bpf.GENESIS)
+        e["digest"] = bpf.entry_digest(e)
+        e["signer_sig"] = bpf.sign(bpf.entry_body(e), priv)
+        chain.append(e)
+        openings.append(opening)
+    out = vb.check({"chain": chain, "openings": openings, "signer_public_key": pub}, pub)
+    assert out["verdict"] == vb.INCONSISTENT
+    assert len(out["reasons"]) == 4
+    assert all(bpf.FINDING_RAISED in r for r in out["reasons"])
+
+
+def test_openings_the_chain_does_not_commit_to_are_refused(sealed):
+    bundle = copy.deepcopy(sealed["bundle"])
+    bundle["openings"][1][0]["bit"] = not bundle["openings"][1][0]["bit"]
+    out = vb.check(bundle, sealed["signer"].public_key)
+    assert out["reasons"] == ["openings: seq 1: openings do not match the committed root"]
+
+
+def test_a_bundle_that_is_not_the_ledgers_chain_is_refused(sealed):
+    pub = sealed["signer"].public_key
+    shorter = dict(sealed["bundle"], chain=sealed["bundle"]["chain"][:-1],
+                   openings=sealed["bundle"]["openings"][:-1])
+    out = vb.check(shorter, pub, sealed["rows"])
+    assert out["verdict"] == vb.INCONSISTENT and out["reasons"][0].startswith("ledger: the export holds 5")
+    rows = copy.deepcopy(sealed["rows"])
+    bar = next(r for r in rows if r["record_kind"] == "bar_commitment")
+    bar["reason"] = "edited"
+    bar["data"]["entry"]["frontier_size"] = 99
+    out = vb.check(sealed["bundle"], pub, rows)
+    assert out["reasons"][0].startswith("ledger: the export holds")
+
+
+def test_the_tool_runs_as_a_command_and_exits_zero_only_when_consistent(sealed, tmp_path):
+    pub = sealed["signer"].public_key
+    args = [sys.executable, TOOL, "--bundle", _write(tmp_path, "bundle.json", sealed["bundle"]),
+            "--signer-pub", pub, "--export", _write(tmp_path, "ledger.json", sealed["export"])]
+    done = subprocess.run(args + ["--slip", _write(tmp_path, "ok.json", sealed["clean_slip"])],  # nosec B603 -- fixed argument list, no shell
+                          capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert done.stdout.strip().splitlines()[-1] == vb.CONSISTENT
+    done = subprocess.run(args + ["--slip", _write(tmp_path, "bad.json", sealed["break_slip"])],  # nosec B603 -- fixed argument list, no shell
+                          capture_output=True, text=True, timeout=120)
+    assert done.returncode == 1
+    assert done.stdout.strip().splitlines()[-1].startswith(vb.INCONSISTENT + "   slip: FINDINGS BREAK")
