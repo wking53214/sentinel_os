@@ -1,0 +1,133 @@
+"""bar_signer: the commitment signer service, on a real PostgreSQL ledger.
+
+Decision rows are written through append_decision with a Binding Precedent
+entry in their hashed output, the shape the deck seals; the full harness and
+deck path is the first light (test_precedent_transparency_first_light.py).
+"""
+import os
+import stat
+
+import pytest
+
+import bar_proofs as bpf
+import precedent_transparency as pt
+from bar_signer import BarSigner, SignerContinuityError
+from governance.ledger_postgres import GovernanceDecisionRecord
+from Tests.test_floor_policy import marked_ledger  # noqa: F401  (fixture)
+
+IDENTITY = "acme/precedent:1.0"
+PROFILE = {"factors": {"x": {"direction": "higher", "bands": [10, 20]},
+                       "y": {"direction": "lower", "bands": [5, 50]}}}
+R1, R2 = bpf.generate_keypair(), bpf.generate_keypair()
+ROSTER = {"r1": R1[1], "r2": R2[1]}
+
+
+@pytest.fixture
+def ledger(marked_ledger):  # noqa: F811  (the imported fixture, wiped afterwards)
+    return marked_ledger
+
+
+def _decide(ledger, n, bands, outcome):
+    record = GovernanceDecisionRecord(
+        action_type="governance_decision", node="mortgage", cassette_version="mortgage:t:1",
+        input_data={"episode_id": f"E{n}"}, policy_parameters={"governance_trigger": 1},
+        reasoning="test", output={"approved": outcome == "favourable", "live_lenses": {IDENTITY: {
+            "bands": bands, "outcome": outcome, "binding": True, "status": "consistent"}}})
+    ledger.append_decision(record)
+    return ledger.get_decisions(limit=1)[0]
+
+
+def _signer(ledger, tmp_path, key=None, state="state"):
+    return BarSigner(ledger, PROFILE, "acme", key or bpf.generate_keypair()[0],
+                     str(tmp_path / state))
+
+
+def test_refuses_to_start_without_a_key_or_a_state_directory(ledger, tmp_path):
+    with pytest.raises(RuntimeError, match="no key configured"):
+        BarSigner.from_env(ledger, PROFILE, "acme", env={})
+    with pytest.raises(RuntimeError, match="no state directory"):
+        BarSigner.from_env(ledger, PROFILE, "acme", env={"ICEBERG_BAR_SIGNER_KEY": bpf.generate_keypair()[0]})
+
+
+def test_key_comes_from_a_file_and_the_name_is_its_fingerprint(ledger, tmp_path):
+    priv, pub = bpf.generate_keypair()
+    (tmp_path / "key").write_text(priv)
+    signer = BarSigner.from_env(ledger, PROFILE, "acme", env={
+        "ICEBERG_BAR_SIGNER_KEY_FILE": str(tmp_path / "key"),
+        "ICEBERG_BAR_SIGNER_STATE_DIR": str(tmp_path / "s")})
+    assert signer.public_key == pub
+    assert signer.name.startswith("bar-signer:") and len(signer.name) == len("bar-signer:") + 16
+
+
+def test_commitments_seal_what_the_rows_hold_and_slips_check(ledger, tmp_path):
+    signer = _signer(ledger, tmp_path)
+    signer.commit(IDENTITY, ROSTER)
+    approved = _decide(ledger, 1, {"x": 1, "y": 1}, "favourable")
+    signer.commit(IDENTITY, ROSTER)
+    refused = _decide(ledger, 2, {"x": 2, "y": 0}, "adverse")
+    clean_refusal = _decide(ledger, 3, {"x": 0, "y": 2}, "adverse")
+    signer.commit(IDENTITY, ROSTER)
+
+    bundle = signer.witness_bundle()
+    assert bpf.check_chain(bundle["chain"], signer.public_key) is None
+    covered = {tuple(c) for c, o in zip(bpf.grid_cells([3, 3]), bundle["openings"][2]) if o["bit"]}
+    assert covered == {(x, y) for x in (1, 2) for y in (0, 1)}
+    assert pt.raised_cells(bundle["chain"], bundle["openings"]) == []
+
+    chain = ledger.bar_chain("acme")
+    assert bpf.check_slip(signer.slip(approved, IDENTITY), chain, signer.public_key)["verdict"] == "CLEAN"
+    assert bpf.check_slip(signer.slip(clean_refusal, IDENTITY), chain, signer.public_key)["verdict"] == "CLEAN"
+    out = bpf.check_slip(signer.slip(refused, IDENTITY), chain, signer.public_key)
+    assert out["findings"][0].startswith("BREAK")
+    assert ledger.verify_chain()["ok"] is True
+
+
+def test_state_is_owner_only(ledger, tmp_path):
+    signer = _signer(ledger, tmp_path)
+    signer.commit(IDENTITY, ROSTER)
+    state = tmp_path / "state" / "acme"
+    assert stat.S_IMODE(os.stat(state).st_mode) == 0o700
+    for name in os.listdir(state):
+        assert stat.S_IMODE(os.stat(state / name).st_mode) == 0o600
+
+
+def test_refuses_to_sign_past_an_entry_another_key_wrote(ledger, tmp_path):
+    mine = _signer(ledger, tmp_path, state="mine")
+    mine.commit(IDENTITY, ROSTER)
+    intruder = _signer(ledger, tmp_path, state="intruder")
+    with pytest.raises(SignerContinuityError):   # the intruder cannot vouch for my entry
+        intruder.commit(IDENTITY, ROSTER)
+    assert len(ledger.bar_chain("acme")) == 1
+
+
+def test_refuses_when_the_ledger_head_is_not_the_one_it_last_sealed(ledger, tmp_path):
+    priv = bpf.generate_keypair()[0]
+    first = _signer(ledger, tmp_path, key=priv, state="a")
+    first.commit(IDENTITY, ROSTER)
+    restarted_without_state = _signer(ledger, tmp_path, key=priv, state="b")
+    with pytest.raises(SignerContinuityError, match="last sealed"):
+        restarted_without_state.commit(IDENTITY, ROSTER)
+
+
+def test_a_notice_needs_a_quorum_of_the_roster_in_force(ledger, tmp_path):
+    signer = _signer(ledger, tmp_path)
+    _decide(ledger, 1, {"x": 1, "y": 1}, "favourable")
+    signer.commit(IDENTITY, ROSTER)
+    terms = signer.prepare_notice(IDENTITY, "acme/precedent:2.0", "tightening")
+    with pytest.raises(ValueError, match="quorum"):
+        signer.record_notice({"r1": bpf.sign(terms, R1[0])})
+    signer.record_notice({"r1": bpf.sign(terms, R1[0]), "r2": bpf.sign(terms, R2[0])})
+    signer.commit("acme/precedent:2.0", ROSTER)
+    bundle = signer.witness_bundle()
+    assert [e["schema"] for e in bundle["chain"]] == [bpf.COMMITMENT_SCHEMA, bpf.NOTICE_SCHEMA,
+                                                     bpf.COMMITMENT_SCHEMA]
+    assert pt.raised_cells(bundle["chain"], bundle["openings"]) == []
+
+
+def test_without_a_notice_the_witness_sees_the_raise(ledger, tmp_path):
+    signer = _signer(ledger, tmp_path)
+    _decide(ledger, 1, {"x": 1, "y": 1}, "favourable")
+    signer.commit(IDENTITY, ROSTER)
+    signer.commit("acme/precedent:2.0", ROSTER)
+    bundle = signer.witness_bundle()
+    assert len(pt.raised_cells(bundle["chain"], bundle["openings"])) == 4

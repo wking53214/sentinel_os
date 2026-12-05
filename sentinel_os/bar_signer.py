@@ -1,0 +1,248 @@
+"""Precedent Transparency: the commitment signer, a service apart from the writer.
+
+Owner decision (2026-12-05): the signer is a separate service run by the
+lender's compliance function, and the customer's twin monitors it. The worker
+that writes decisions never holds this key. Report mode only: nothing here
+blocks or delays a decision.
+
+What it does, for one counterparty:
+  commit(identity, roster)   read the bar from ledger rows (precedent_transparency
+                             .bar_bits), seal it as a salted Merkle map, sign the
+                             chain entry and record it (record_bar_entry).
+  prepare_notice / record_notice
+                             the only legitimate way to lower coverage: the
+                             retracted cells are sealed, a quorum of the roster in
+                             force signs the terms, the signer records the entry.
+  slip(decision_row)         one decided person's slip: their bands and outcome,
+                             the commitments before and after their decision, and
+                             the opening of their own cell in every entry.
+  witness_bundle()           every opening, for the customer's twin or an examiner
+                             (precedent_transparency.raised_cells).
+
+Keys and state. The private key comes from ICEBERG_BAR_SIGNER_KEY_FILE (a file
+holding the base64 raw Ed25519 key) or ICEBERG_BAR_SIGNER_KEY; there is no
+default, and the signer refuses to start without one. The state directory
+(ICEBERG_BAR_SIGNER_STATE_DIR) holds the last entry the signer sealed for
+each counterparty and the openings (salts) it must keep to issue slips. The
+openings are what keep every other person's cell private: the directory is
+created owner-only and must be backed up with the same care as the key.
+
+Continuity. Before it seals anything the signer checks that the chain on the
+ledger is entirely its own (every entry verifies under its key) and ends
+exactly at the last entry it remembers sealing. A fork, a truncation or an
+entry written by anyone else stops it; it never signs past a chain it cannot
+vouch for.
+"""
+import base64
+import json
+import os
+import secrets
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
+
+import bar_proofs as bpf
+import precedent_transparency as pt
+from governance.authorized_by_attestation import key_fingerprint
+from regulatory_cassettes import binding_precedent as bp
+
+KEY_ENV = "ICEBERG_BAR_SIGNER_KEY"
+KEY_FILE_ENV = "ICEBERG_BAR_SIGNER_KEY_FILE"
+STATE_DIR_ENV = "ICEBERG_BAR_SIGNER_STATE_DIR"
+READ_LIMIT = 1_000_000
+
+
+class SignerContinuityError(RuntimeError):
+    """The chain on the ledger is not the one this signer last sealed."""
+
+
+def _key_from_env(env: Mapping[str, str]) -> str:
+    path = env.get(KEY_FILE_ENV)
+    if path:
+        with open(path) as fh:
+            return fh.read().strip()
+    value = env.get(KEY_ENV)
+    if value:
+        return value.strip()
+    raise RuntimeError(f"bar signer: no key configured; set {KEY_FILE_ENV} or {KEY_ENV}")
+
+
+class BarSigner:
+    def __init__(self, ledger, profile: Mapping[str, Any], counterparty: str,
+                 private_key_b64: str, state_dir: str):
+        if not isinstance(counterparty, str) or not counterparty.strip():
+            raise ValueError("bar signer: a counterparty is required")
+        if not private_key_b64:
+            raise RuntimeError("bar signer: no key")
+        if not state_dir:
+            raise RuntimeError(f"bar signer: no state directory; set {STATE_DIR_ENV}")
+        self.ledger = ledger
+        self.profile = profile
+        self.counterparty = counterparty
+        self._priv = private_key_b64
+        self.public_key = bpf.public_key_of(private_key_b64)
+        self.name = "bar-signer:" + key_fingerprint(base64.b64decode(self.public_key))
+        self.grid = pt.grid_of(profile)
+        self._dir = os.path.join(state_dir, counterparty)
+        os.makedirs(self._dir, mode=0o700, exist_ok=True)
+        self._pending_notice: Optional[Dict[str, Any]] = None
+
+    @classmethod
+    def from_env(cls, ledger, profile: Mapping[str, Any], counterparty: str,
+                 env: Optional[Mapping[str, str]] = None) -> "BarSigner":
+        env = os.environ if env is None else env
+        return cls(ledger, profile, counterparty, _key_from_env(env), env.get(STATE_DIR_ENV, ""))
+
+    # ---- state on disk -------------------------------------------------
+    def _path(self, name: str) -> str:
+        return os.path.join(self._dir, name)
+
+    def _write(self, name: str, obj: Any) -> None:
+        tmp = self._path(name + ".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as fh:
+            json.dump(obj, fh)
+        os.replace(tmp, self._path(name))
+
+    def _read(self, name: str, default: Any = None) -> Any:
+        try:
+            with open(self._path(name)) as fh:
+                return json.load(fh)
+        except FileNotFoundError:
+            return default
+
+    def _openings(self, seq: int) -> Dict[str, Any]:
+        found = self._read(f"openings_{seq}.json")
+        if found is None:
+            raise SignerContinuityError(f"no openings kept for seq {seq}")
+        return found
+
+    # ---- continuity ----------------------------------------------------
+    def chain(self) -> List[Dict[str, Any]]:
+        """The counterparty's chain as the ledger holds it, after checking it
+        is wholly this signer's and ends where this signer last left it."""
+        chain = self.ledger.bar_chain(self.counterparty)
+        head = self._read("head.json")
+        if chain:
+            broken = bpf.check_chain(chain, self.public_key)
+            if broken:
+                raise SignerContinuityError(f"chain on the ledger is not this signer's: {broken}")
+        remembered = (head or {}).get("digest", bpf.GENESIS)
+        actual = chain[-1]["digest"] if chain else bpf.GENESIS
+        if remembered != actual:
+            raise SignerContinuityError(
+                f"ledger head {actual[:16]} is not the entry this signer last sealed "
+                f"({remembered[:16]}); refusing to sign past it")
+        return chain
+
+    # ---- sealing -------------------------------------------------------
+    def _seal(self, body: Dict[str, Any], bits: Sequence[bool],
+              opening: Optional[List[List[Any]]] = None) -> Dict[str, Any]:
+        chain = self.chain()
+        cells = list(bpf.grid_cells(self.grid["sizes"]))
+        if opening is None:
+            opening = [[bool(b), secrets.token_hex(16)] for b in bits]
+        root = bpf.tree_levels([bpf.leaf_hash(c, b, s) for c, (b, s) in zip(cells, opening)])[-1][0]
+        root_key = "map_root" if body["schema"] == bpf.COMMITMENT_SCHEMA else "retracted_root"
+        if body.get(root_key) not in (None, root):
+            raise ValueError("bar signer: the sealed root does not match the openings")
+        entry = dict(body, counterparty=self.counterparty, grid=self.grid,
+                     seq=len(chain), prev_digest=chain[-1]["digest"] if chain else bpf.GENESIS)
+        entry[root_key] = root
+        entry["digest"] = bpf.entry_digest(entry)
+        entry["signer_sig"] = bpf.sign(bpf.entry_body(entry), self._priv)
+        self._write(f"openings_{entry['seq']}.json",
+                    {"opening": opening, "last_row_id": body.get("last_row_id")})
+        self.ledger.record_bar_entry(entry, authorized_by=self.name)
+        self._write("head.json", {"seq": entry["seq"], "digest": entry["digest"]})
+        return entry
+
+    def _rows(self) -> List[Mapping[str, Any]]:
+        rows = list(reversed(self.ledger.get_decisions(limit=READ_LIMIT)))
+        if len(rows) >= READ_LIMIT:
+            raise RuntimeError("bar signer: the record is larger than one read; "
+                               "refusing to commit to part of it")
+        return rows
+
+    def commit(self, identity: str, roster: Mapping[str, str]) -> Dict[str, Any]:
+        rows = self._rows()
+        bar = pt.bar_bits(rows, identity, self.profile)
+        return self._seal({"schema": bpf.COMMITMENT_SCHEMA, "lens_identity": identity,
+                           "roster": dict(roster), "frontier_size": bar["frontier_size"],
+                           "last_row_id": max((r["id"] for r in rows), default=0)},
+                          bar["bits"])
+
+    def prepare_notice(self, from_identity: str, to_identity: str, reason: str,
+                       retracted_cells: Optional[Iterable[Sequence[int]]] = None
+                       ) -> Dict[str, Any]:
+        """The terms reviewers sign. By default every cell the last
+        commitment covers is retracted."""
+        chain = self.chain()
+        cells = list(bpf.grid_cells(self.grid["sizes"]))
+        if retracted_cells is None:
+            last = max(e["seq"] for e in chain if e["schema"] == bpf.COMMITMENT_SCHEMA)
+            bits = [bool(b) for b, _ in self._openings(last)["opening"]]
+        else:
+            wanted = {tuple(c) for c in retracted_cells}
+            bits = [tuple(c) in wanted for c in cells]
+        opening = [[b, secrets.token_hex(16)] for b in bits]
+        root = bpf.tree_levels([bpf.leaf_hash(c, b, s) for c, (b, s) in zip(cells, opening)])[-1][0]
+        terms = {"counterparty": self.counterparty, "from_identity": from_identity,
+                 "to_identity": to_identity, "reason": reason, "retracted_root": root,
+                 "grid": self.grid}
+        self._pending_notice = {"terms": terms, "opening": opening}
+        return dict(terms)
+
+    def record_notice(self, reviewer_sigs: Mapping[str, str]) -> Dict[str, Any]:
+        """Record the prepared notice. Refused unless a quorum of the roster in
+        force (that of the last commitment) signed exactly its terms."""
+        if self._pending_notice is None:
+            raise ValueError("bar signer: no notice prepared")
+        chain = self.chain()
+        roster = [e for e in chain if e["schema"] == bpf.COMMITMENT_SCHEMA][-1].get("roster") or {}
+        notice = dict(self._pending_notice["terms"], reviewer_sigs=dict(reviewer_sigs))
+        if not bpf.notice_valid(notice, roster):
+            raise ValueError("bar signer: the notice lacks a quorum of the roster in force")
+        body = dict(notice, schema=bpf.NOTICE_SCHEMA)
+        entry = self._seal(body, [], opening=self._pending_notice["opening"])
+        self._pending_notice = None
+        return entry
+
+    # ---- slips and the witness ------------------------------------------
+    def slip(self, row: Mapping[str, Any], identity: str) -> Dict[str, Any]:
+        """The slip for one recorded decision row (as get_decisions returns it)."""
+        entry = bp.entry_of_row(row, identity)
+        if entry is None or entry.get("status") == bp.STATUS_NOT_COMPARABLE:
+            raise ValueError("bar signer: this row has no comparable entry for that lens")
+        chain = self.chain()
+        commits = [(e["seq"], self._openings(e["seq"])["last_row_id"])
+                   for e in chain if e["schema"] == bpf.COMMITMENT_SCHEMA]
+        befores = [seq for seq, last in commits if last < row["id"]]
+        afters = [seq for seq, last in commits if last >= row["id"]]
+        if not befores or not afters:
+            raise ValueError("bar signer: no commitment yet on both sides of this decision")
+        return self._slip(entry["bands"], entry["outcome"], befores[-1], afters[0],
+                          row.get("current_hash"))
+
+    def _slip(self, bands: Mapping[str, int], outcome: str, before: int, after: int,
+              row_hash: Optional[str]) -> Dict[str, Any]:
+        cells = list(bpf.grid_cells(self.grid["sizes"]))
+        cell = pt.cell_of(bands, self.profile)
+        index = bpf.cell_index(cell, self.grid["sizes"])
+        proofs = {}
+        for seq in range(after + 1):
+            opening = self._openings(seq)["opening"]
+            levels = bpf.tree_levels([bpf.leaf_hash(c, b, s) for c, (b, s) in zip(cells, opening)])
+            bit, salt = opening[index]
+            proofs[str(seq)] = {"bit": bool(bit), "salt": salt,
+                                "path": bpf.path_for(levels, index)}
+        names = self.grid["factors"]
+        return {"counterparty": self.counterparty, "bands": {n: int(bands[n]) for n in names},
+                "outcome": outcome, "decision_row_hash": row_hash, "factors": names,
+                "cut_points": {n: list(self.profile["factors"][n]["bands"]) for n in names},
+                "directions": {n: self.profile["factors"][n]["direction"] for n in names},
+                "before_seq": before, "after_seq": after, "proofs": proofs}
+
+    def witness_bundle(self) -> Dict[str, Any]:
+        chain = self.chain()
+        return {"chain": chain, "signer_public_key": self.public_key,
+                "openings": [[{"bit": bool(b), "salt": s}
+                              for b, s in self._openings(e["seq"])["opening"]] for e in chain]}
