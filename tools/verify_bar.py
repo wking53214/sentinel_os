@@ -26,9 +26,10 @@ It prints one line per question and ends with exactly one of
 
 Exit code zero only on CONSISTENT.
 
-    python3 tools/verify_bar.py --bundle bundle.json --counterparty acme --signer-pub <key>
-    python3 tools/verify_bar.py --bundle bundle.json --counterparty acme --signer-pub <key> \\
-        --export ledger.json --slip slip.json
+    python3 tools/verify_bar.py --bundle bundle.json --counterparty acme \\
+        --signer-pub <key> --witness-pub <twin key>
+    python3 tools/verify_bar.py --bundle bundle.json --counterparty acme \\
+        --signer-pub <key> --witness-pub <twin key> --export ledger.json --slip slip.json
 
 The key is never read from the bundle: a bundle that names its own key
 proves only that someone signed it. A bundle that names a different key from
@@ -101,6 +102,9 @@ def check(bundle: Dict[str, Any], pins: Dict[str, str],
     signer_pub = pins.get("signer") if isinstance(pins, dict) else None
     if named is not None and named != signer_pub:
         fail("chain: the bundle names a signer key other than the pinned one")
+    named_witness = bundle.get("witness_public_key")
+    if named_witness is not None and named_witness != (pins or {}).get("witness"):
+        fail("chain: the bundle names a witness key other than the pinned one")
     broken = bpf.check_chain(chain, pins)
     if broken:
         fail(f"chain: {broken}")
@@ -170,6 +174,8 @@ def main(argv=None) -> int:
     ap.add_argument("--bundle", required=True, help="witness bundle JSON (bar_signer.witness_bundle)")
     ap.add_argument("--signer-pub", required=True,
                     help="base64 Ed25519 public key of the signer, pinned by you, never read from the bundle")
+    ap.add_argument("--witness-pub", required=True,
+                    help="base64 Ed25519 public key of the customer's twin that countersigns the chain")
     ap.add_argument("--counterparty", required=True,
                     help="the counterparty whose bar this is, pinned by you, never read from the bundle")
     ap.add_argument("--export", help="ledger export JSON (scripts/export_ledger.py) to match the chain against")
@@ -177,7 +183,8 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     rows = load_export(args.export) if args.export else None
     slip = _load(args.slip) if args.slip else None
-    pins = {"counterparty": args.counterparty, "signer": args.signer_pub.strip()}
+    pins = {"counterparty": args.counterparty, "signer": args.signer_pub.strip(),
+            "witness": args.witness_pub.strip()}
     result = check(_load(args.bundle), pins, rows, slip)
     print("\n".join(report(result)))
     return 0 if result["verdict"] == CONSISTENT else 1

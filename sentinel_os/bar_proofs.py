@@ -66,7 +66,7 @@ NOTICE_TERMS = ("counterparty", "from_identity", "to_identity", "reason",
 #: sign: the new roster and the change's place in the chain.
 ROSTER_TERMS = ("counterparty", "roster", "seq", "prev_digest")
 #: Fields of a chain entry that are not part of its signed body.
-UNSIGNED_FIELDS = ("digest", "signer_sig")
+UNSIGNED_FIELDS = ("digest", "signer_sig", "witness_sig")
 
 
 def canonical_json(obj: Any) -> bytes:
@@ -255,6 +255,13 @@ def entry_root(entry: Mapping[str, Any]) -> Optional[str]:
     return None
 
 
+def witness_payload(entry: Mapping[str, Any]) -> Dict[str, Any]:
+    """What the customer's twin signs for an entry (bar_witness.py): that it
+    countersigned this digest at this position of this counterparty's chain."""
+    return {"witness_of": entry.get("digest"), "counterparty": entry.get("counterparty"),
+            "seq": entry.get("seq")}
+
+
 def notice_terms(notice: Mapping[str, Any]) -> Dict[str, Any]:
     return {k: notice.get(k) for k in NOTICE_TERMS}
 
@@ -297,8 +304,9 @@ def roster_terms(entry: Mapping[str, Any]) -> Dict[str, Any]:
 
 def pins_problem(pins: Any) -> Optional[str]:
     """None when `pins` names what a checker holds on its own authority: the
-    counterparty whose bar it is checking and the signer's public key. A key
-    or a counterparty read from the chain or the slip proves nothing."""
+    counterparty whose bar it is checking, the signer's public key and the
+    public key of the customer's twin that countersigns every entry. A key or
+    a counterparty read from the chain or the slip proves nothing."""
     if not isinstance(pins, Mapping):
         return "the pins are not a mapping"
     counterparty = pins.get("counterparty")
@@ -306,6 +314,8 @@ def pins_problem(pins: Any) -> Optional[str]:
         return "the pins name no counterparty"
     if not isinstance(pins.get("signer"), str) or not pins["signer"]:
         return "the pins name no signer key"
+    if not isinstance(pins.get("witness"), str) or not pins["witness"]:
+        return "the pins name no witness key"
     return None
 
 
@@ -350,6 +360,10 @@ def check_chain(chain: Sequence[Mapping[str, Any]], pins: Mapping[str, Any]) -> 
             return f"BAD_DIGEST at seq {position}"
         if not verify(entry_body(entry), entry.get("signer_sig"), signer_pub):
             return f"BAD_SIGNATURE at seq {position}"
+        # The twin countersigns each entry once per position, so a chain it
+        # never saw (one shown to a single person) carries no countersignature.
+        if not verify(witness_payload(entry), entry.get("witness_sig"), pins["witness"]):
+            return f"NOT_WITNESSED at seq {position}"
         if position == 0 and entry.get("schema") != COMMITMENT_SCHEMA:
             return "CHAIN_DOES_NOT_START_WITH_A_COMMITMENT"
         named = entry.get("roster")

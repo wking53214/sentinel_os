@@ -27,7 +27,14 @@ SIGNER_PRIV, SIGNER_PUB = bpf.generate_keypair()
 R1 = bpf.generate_keypair()
 R2 = bpf.generate_keypair()
 ROSTER = {"r1": R1[1], "r2": R2[1]}
-PINS = {"counterparty": "acme", "signer": SIGNER_PUB}
+WITNESS_PRIV, WITNESS_PUB = bpf.generate_keypair()
+PINS = {"counterparty": "acme", "signer": SIGNER_PUB, "witness": WITNESS_PUB}
+
+
+def _witness(entry, priv=None):
+    """The twin's countersignature, as bar_witness gives it."""
+    entry["witness_sig"] = bpf.sign(bpf.witness_payload(entry), priv or WITNESS_PRIV)
+    return entry
 
 
 class Chain:
@@ -50,7 +57,7 @@ class Chain:
                                      for name, key in body.pop("_signers").items()}
         body["digest"] = bpf.entry_digest(body)
         body["signer_sig"] = bpf.sign(bpf.entry_body(body), self.priv)
-        self.entries.append(body)
+        self.entries.append(_witness(body))
         self.openings.append(opening)
 
     def commit(self, covered, identity="lens:1.0", roster=None):
@@ -280,6 +287,7 @@ def test_the_counterparty_is_pinned_by_the_person_never_read_from_the_chain():
         e.update(counterparty="zenith", prev_digest=prev)
         e["digest"] = prev = bpf.entry_digest(e)
         e["signer_sig"] = bpf.sign(bpf.entry_body(e), SIGNER_PRIV)
+        _witness(e)
     # the same key's chain for another counterparty is refused, not read as mine
     assert bpf.check_chain(other.entries, PINS) == "WRONG_COUNTERPARTY at seq 0"
     assert bpf.check_slip(slip, other.entries, PINS)["verdict"] == "VOID"
@@ -301,7 +309,7 @@ def test_a_signed_notice_is_good_for_one_place_in_the_chain_only():
     replay.update(seq=4, prev_digest=ch.entries[3]["digest"])
     replay["digest"] = bpf.entry_digest(replay)
     replay["signer_sig"] = bpf.sign(bpf.entry_body(replay), SIGNER_PRIV)
-    ch.entries.append(replay)
+    ch.entries.append(_witness(replay))
     ch.openings.append(opening)
     ch.commit(set())
     ch.commit(set())
@@ -366,7 +374,7 @@ def _roster_change(ch, roster, signers):
     body["reviewer_sigs"] = {n: bpf.sign(bpf.roster_terms(body), k) for n, k in signers.items()}
     body["digest"] = bpf.entry_digest(body)
     body["signer_sig"] = bpf.sign(bpf.entry_body(body), ch.priv)
-    ch.entries.append(body)
+    ch.entries.append(_witness(body))
     ch.openings.append([])
 
 
@@ -395,3 +403,16 @@ def test_the_operator_cannot_install_its_own_roster(how):
         _roster_change(ch, NEW_ROSTER, signers)
     assert bpf.check_chain(ch.entries, PINS) == "ROSTER_CHANGED_WITHOUT_QUORUM at seq 3"
     assert bpf.check_slip(ch.slip([2, 2], "adverse", 1, 2), ch.entries, PINS)["verdict"] == "VOID"
+
+
+def test_a_chain_the_twin_did_not_countersign_is_void():
+    ch = _base()
+    # The operator shows one person a fork, signed by the signer's key alone.
+    fork = copy.deepcopy(ch.entries[:2])
+    fork[1]["map_root"] = bpf.sha256_hex(b"a lower bar")
+    fork[1]["digest"] = bpf.entry_digest(fork[1])
+    fork[1]["signer_sig"] = bpf.sign(bpf.entry_body(fork[1]), SIGNER_PRIV)
+    assert bpf.check_chain(fork, PINS) == "NOT_WITNESSED at seq 1"
+    _witness(fork[1], bpf.generate_keypair()[0])          # countersigned by a key not pinned
+    assert bpf.check_chain(fork, PINS) == "NOT_WITNESSED at seq 1"
+    assert bpf.check_chain(ch.entries, {"counterparty": "acme", "signer": SIGNER_PUB}).startswith("BAD_PINS")

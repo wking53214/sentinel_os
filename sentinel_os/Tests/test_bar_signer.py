@@ -12,6 +12,7 @@ import pytest
 import bar_proofs as bpf
 import precedent_transparency as pt
 from bar_signer import BarSigner, SignerContinuityError
+from bar_witness import BarWitness, WitnessRefusal
 from governance.ledger_postgres import GovernanceDecisionRecord
 from Tests.test_floor_policy import marked_ledger  # noqa: F401  (fixture)
 
@@ -37,22 +38,32 @@ def _decide(ledger, n, bands, outcome):
     return ledger.get_decisions(limit=1)[0]
 
 
-def _signer(ledger, tmp_path, key=None, state="state"):
-    return BarSigner(ledger, PROFILE, "acme", key or bpf.generate_keypair()[0],
-                     str(tmp_path / state))
+TWIN_PRIV = bpf.generate_keypair()[0]
+
+
+def _twin(tmp_path, signer_priv, state="twin"):
+    """The customer's twin for counterparty acme, bound to one signer key."""
+    return BarWitness("acme", bpf.public_key_of(signer_priv), TWIN_PRIV, str(tmp_path / state))
+
+
+def _signer(ledger, tmp_path, key=None, state="state", profile=None):
+    key = key or bpf.generate_keypair()[0]
+    return BarSigner(ledger, profile or PROFILE, "acme", key, str(tmp_path / state),
+                     _twin(tmp_path, key, state="twin-" + state))
 
 
 def test_refuses_to_start_without_a_key_or_a_state_directory(ledger, tmp_path):
     with pytest.raises(RuntimeError, match="no key configured"):
-        BarSigner.from_env(ledger, PROFILE, "acme", env={})
+        BarSigner.from_env(ledger, PROFILE, "acme", _twin(tmp_path, TWIN_PRIV), env={})
     with pytest.raises(RuntimeError, match="no state directory"):
-        BarSigner.from_env(ledger, PROFILE, "acme", env={"ICEBERG_BAR_SIGNER_KEY": bpf.generate_keypair()[0]})
+        BarSigner.from_env(ledger, PROFILE, "acme", _twin(tmp_path, TWIN_PRIV),
+                           env={"ICEBERG_BAR_SIGNER_KEY": bpf.generate_keypair()[0]})
 
 
 def test_key_comes_from_a_file_and_the_name_is_its_fingerprint(ledger, tmp_path):
     priv, pub = bpf.generate_keypair()
     (tmp_path / "key").write_text(priv)
-    signer = BarSigner.from_env(ledger, PROFILE, "acme", env={
+    signer = BarSigner.from_env(ledger, PROFILE, "acme", _twin(tmp_path, priv), env={
         "ICEBERG_BAR_SIGNER_KEY_FILE": str(tmp_path / "key"),
         "ICEBERG_BAR_SIGNER_STATE_DIR": str(tmp_path / "s")})
     assert signer.public_key == pub
@@ -137,7 +148,7 @@ def test_refuses_to_seal_a_different_grid_onto_the_chain(ledger, tmp_path):
     priv = bpf.generate_keypair()[0]
     _signer(ledger, tmp_path, key=priv).commit(IDENTITY, ROSTER)
     wider = {"factors": dict(PROFILE["factors"], z={"direction": "higher", "bands": [1]})}
-    signer = BarSigner(ledger, wider, "acme", priv, str(tmp_path / "state"))
+    signer = _signer(ledger, tmp_path, key=priv, profile=wider)
     with pytest.raises(ValueError, match="one grid"):
         signer.commit(IDENTITY, ROSTER)
     assert len(ledger.bar_chain("acme")) == 1
@@ -148,7 +159,7 @@ def test_refuses_to_seal_moved_cut_points_under_the_same_identity(ledger, tmp_pa
     _signer(ledger, tmp_path, key=priv).commit(IDENTITY, ROSTER)
     tighter = {"factors": dict(PROFILE["factors"], x={"direction": "higher", "bands": [30, 40]})}
     with pytest.raises(ValueError, match="one grid"):
-        BarSigner(ledger, tighter, "acme", priv, str(tmp_path / "state")).commit(IDENTITY, ROSTER)
+        _signer(ledger, tmp_path, key=priv, profile=tighter).commit(IDENTITY, ROSTER)
     assert len(ledger.bar_chain("acme")) == 1
 
 
@@ -219,3 +230,53 @@ def test_the_roster_changes_only_by_the_quorum_of_the_roster_in_force(ledger, tm
 def test_the_first_commitment_must_name_the_genesis_roster(ledger, tmp_path):
     with pytest.raises(ValueError, match="genesis roster"):
         _signer(ledger, tmp_path).commit(IDENTITY)
+
+
+def test_every_entry_carries_the_twins_countersignature(ledger, tmp_path):
+    signer = _signer(ledger, tmp_path)
+    signer.commit(IDENTITY, ROSTER)
+    signer.commit(IDENTITY, ROSTER)
+    chain = ledger.bar_chain("acme")
+    assert bpf.check_chain(chain, signer.pins) is None
+    assert signer.witness.chain() == chain
+    unwitnessed = [dict(e) for e in chain]
+    del unwitnessed[1]["witness_sig"]
+    assert bpf.check_chain(unwitnessed, signer.pins) == "NOT_WITNESSED at seq 1"
+
+
+def test_the_twin_never_countersigns_two_entries_at_one_position(ledger, tmp_path):
+    signer = _signer(ledger, tmp_path)
+    signer.commit(IDENTITY, ROSTER)
+    # The operator seals a second seq 1 to show one person, and asks the twin.
+    other = dict(signer.chain()[0])
+    other.update(seq=1, prev_digest=other["digest"], map_root=bpf.sha256_hex(b"lower bar"))
+    other["digest"] = bpf.entry_digest(other)
+    other["signer_sig"] = bpf.sign(bpf.entry_body(other), signer._priv)
+    signer.witness.countersign(other)
+    with pytest.raises(WitnessRefusal, match="BROKEN_CHAIN"):
+        signer.commit(IDENTITY, ROSTER)       # the honest seq 1 is now refused: a fork is visible
+    assert len(ledger.bar_chain("acme")) == 1
+
+
+def test_an_entry_the_twin_countersigned_is_retried_not_replaced(ledger, tmp_path, monkeypatch):
+    signer = _signer(ledger, tmp_path)
+    signer.commit(IDENTITY, ROSTER)
+    real = ledger.record_bar_entry
+
+    def refuse_once(entry, authorized_by):
+        monkeypatch.setattr(ledger, "record_bar_entry", real)
+        raise RuntimeError("ledger unavailable")
+    monkeypatch.setattr(ledger, "record_bar_entry", refuse_once)
+    with pytest.raises(RuntimeError, match="unavailable"):
+        signer.commit(IDENTITY, ROSTER)
+    assert len(ledger.bar_chain("acme")) == 1 and len(signer.witness.chain()) == 2
+    signer.commit(IDENTITY, ROSTER)            # first records the countersigned seq 1, then seq 2
+    chain = ledger.bar_chain("acme")
+    assert [e["seq"] for e in chain] == [0, 1, 2]
+    assert chain[1] == signer.witness.chain()[1]
+    assert bpf.check_chain(chain, signer.pins) is None
+
+
+def test_refuses_to_start_without_a_witness(ledger, tmp_path):
+    with pytest.raises(RuntimeError, match="no witness"):
+        BarSigner(ledger, PROFILE, "acme", bpf.generate_keypair()[0], str(tmp_path / "s"), None)

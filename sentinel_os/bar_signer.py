@@ -67,13 +67,19 @@ def _key_from_env(env: Mapping[str, str]) -> str:
 
 class BarSigner:
     def __init__(self, ledger, profile: Mapping[str, Any], counterparty: str,
-                 private_key_b64: str, state_dir: str):
+                 private_key_b64: str, state_dir: str, witness):
+        """`witness` is the customer's twin (bar_witness.BarWitness, or a
+        client with its countersign() and public_key): every entry is
+        countersigned by it before it is recorded. There is no default."""
         if not isinstance(counterparty, str) or not counterparty.strip():
             raise ValueError("bar signer: a counterparty is required")
         if not private_key_b64:
             raise RuntimeError("bar signer: no key")
         if not state_dir:
             raise RuntimeError(f"bar signer: no state directory; set {STATE_DIR_ENV}")
+        if witness is None:
+            raise RuntimeError("bar signer: no witness; every entry needs the twin's countersignature")
+        self.witness = witness
         self.ledger = ledger
         self.profile = profile
         self.counterparty = counterparty
@@ -89,13 +95,15 @@ class BarSigner:
     @property
     def pins(self) -> Dict[str, str]:
         """What a checker pins for this counterparty (bar_proofs.check_chain)."""
-        return {"counterparty": self.counterparty, "signer": self.public_key}
+        return {"counterparty": self.counterparty, "signer": self.public_key,
+                "witness": self.witness.public_key}
 
     @classmethod
-    def from_env(cls, ledger, profile: Mapping[str, Any], counterparty: str,
+    def from_env(cls, ledger, profile: Mapping[str, Any], counterparty: str, witness,
                  env: Optional[Mapping[str, str]] = None) -> "BarSigner":
         env = os.environ if env is None else env
-        return cls(ledger, profile, counterparty, _key_from_env(env), env.get(STATE_DIR_ENV, ""))
+        return cls(ledger, profile, counterparty, _key_from_env(env), env.get(STATE_DIR_ENV, ""),
+                   witness)
 
     # ---- state on disk -------------------------------------------------
     def _path(self, name: str) -> str:
@@ -125,7 +133,7 @@ class BarSigner:
     def chain(self) -> List[Dict[str, Any]]:
         """The counterparty's chain as the ledger holds it, after checking it
         is wholly this signer's and ends where this signer last left it."""
-        chain = self.ledger.bar_chain(self.counterparty)
+        chain = self._resume_pending(self.ledger.bar_chain(self.counterparty))
         head = self._read("head.json")
         if chain:
             broken = bpf.check_chain(chain, self.pins)
@@ -137,6 +145,29 @@ class BarSigner:
             raise SignerContinuityError(
                 f"ledger head {actual[:16]} is not the entry this signer last sealed "
                 f"({remembered[:16]}); refusing to sign past it")
+        return chain
+
+    def _resume_pending(self, chain: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Finish an entry sealed but not yet recorded (a crash or a refused
+        write after the twin countersigned it). The twin countersigns one
+        entry per position, so the same entry is retried, never a new one."""
+        pending = self._read("pending.json")
+        if pending is None:
+            return chain
+        entry = pending["entry"]
+        seq = entry["seq"]
+        if len(chain) > seq and chain[seq]["digest"] == entry["digest"]:
+            pass                         # it was recorded; only the bookkeeping was lost
+        elif len(chain) == seq and entry["prev_digest"] == (chain[-1]["digest"] if chain
+                                                            else bpf.GENESIS):
+            entry["witness_sig"] = self.witness.countersign(entry)
+            self.ledger.record_bar_entry(entry, authorized_by=self.name)
+            chain = chain + [entry]
+        else:
+            raise SignerContinuityError(
+                f"an entry sealed for seq {seq} is neither on the ledger nor next on it")
+        self._write("head.json", {"seq": seq, "digest": entry["digest"]})
+        os.remove(self._path("pending.json"))
         return chain
 
     # ---- sealing -------------------------------------------------------
@@ -167,8 +198,12 @@ class BarSigner:
         entry["signer_sig"] = bpf.sign(bpf.entry_body(entry), self._priv)
         self._write(f"openings_{entry['seq']}.json",
                     dict(private or {}, opening=opening, last_row_id=body.get("last_row_id")))
+        self._write("pending.json", {"entry": entry})
+        entry["witness_sig"] = self.witness.countersign(entry)
+        self._write("pending.json", {"entry": entry})
         self.ledger.record_bar_entry(entry, authorized_by=self.name)
         self._write("head.json", {"seq": entry["seq"], "digest": entry["digest"]})
+        os.remove(self._path("pending.json"))
         return entry
 
     def _rows(self) -> List[Mapping[str, Any]]:
@@ -328,5 +363,6 @@ class BarSigner:
     def witness_bundle(self) -> Dict[str, Any]:
         chain = self.chain()
         return {"chain": chain, "signer_public_key": self.public_key,
+                "witness_public_key": self.witness.public_key,
                 "openings": [[{"bit": bool(b), "salt": s}
                               for b, s in self._openings(e["seq"])["opening"]] for e in chain]}

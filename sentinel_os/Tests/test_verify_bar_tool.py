@@ -60,6 +60,15 @@ def sealed(marked_ledger, tmp_path):  # noqa: F811  (the imported fixture, wiped
             "break_slip": signer.slip(refused, IDENTITY)}
 
 
+def _resign(entry, priv, witness_priv):
+    """Sign an entry as signer and twin both: to test a witness check on its
+    own, as if the operator held both keys."""
+    entry["digest"] = bpf.entry_digest(entry)
+    entry["signer_sig"] = bpf.sign(bpf.entry_body(entry), priv)
+    entry["witness_sig"] = bpf.sign(bpf.witness_payload(entry), witness_priv)
+    return entry
+
+
 def _write(tmp_path, name, value):
     path = tmp_path / name
     path.write_text(json.dumps(value), encoding="utf-8")
@@ -88,20 +97,19 @@ def test_the_key_is_pinned_never_taken_from_the_bundle(sealed):
 
 
 def test_a_raised_bar_without_notice_is_found(sealed):
-    # The operator drops the notice and re-signs a chain under a key they hold.
+    # The operator drops the notice and re-signs a chain under keys they hold.
     priv, pub = bpf.generate_keypair()
+    wpriv, wpub = bpf.generate_keypair()
     chain, openings = [], []
     for entry, opening in zip(sealed["bundle"]["chain"], sealed["bundle"]["openings"]):
         if entry["schema"] == bpf.NOTICE_SCHEMA:
             continue
         e = {k: v for k, v in entry.items() if k not in bpf.UNSIGNED_FIELDS}
         e.update(seq=len(chain), prev_digest=chain[-1]["digest"] if chain else bpf.GENESIS)
-        e["digest"] = bpf.entry_digest(e)
-        e["signer_sig"] = bpf.sign(bpf.entry_body(e), priv)
-        chain.append(e)
+        chain.append(_resign(e, priv, wpriv))
         openings.append(opening)
-    out = vb.check({"chain": chain, "openings": openings, "signer_public_key": pub},
-                   {"counterparty": "acme", "signer": pub})
+    out = vb.check({"chain": chain, "openings": openings},
+                   {"counterparty": "acme", "signer": pub, "witness": wpub})
     assert out["verdict"] == vb.INCONSISTENT
     assert len(out["reasons"]) == 4
     assert all(bpf.FINDING_RAISED in r for r in out["reasons"])
@@ -131,7 +139,8 @@ def test_a_bundle_that_is_not_the_ledgers_chain_is_refused(sealed):
 def test_the_tool_runs_as_a_command_and_exits_zero_only_when_consistent(sealed, tmp_path):
     pub = sealed["signer"].public_key
     args = [sys.executable, TOOL, "--bundle", _write(tmp_path, "bundle.json", sealed["bundle"]),
-            "--signer-pub", pub, "--counterparty", "acme", "--export", _write(tmp_path, "ledger.json", sealed["export"])]
+            "--signer-pub", pub, "--witness-pub", sealed["signer"].witness.public_key,
+            "--counterparty", "acme", "--export", _write(tmp_path, "ledger.json", sealed["export"])]
     done = subprocess.run(args + ["--slip", _write(tmp_path, "ok.json", sealed["clean_slip"])],  # nosec B603 -- fixed argument list, no shell
                           capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stdout + done.stderr
@@ -151,8 +160,9 @@ def test_malformed_openings_are_inconsistent_never_a_crash(sealed):
 
 
 def test_a_commitment_that_is_not_upward_closed_is_inconsistent(sealed):
-    # The operator commits coverage of the approved cell only, under a key it holds.
+    # The operator commits coverage of the approved cell only, under keys it holds.
     priv, pub = bpf.generate_keypair()
+    wpriv, wpub = bpf.generate_keypair()
     bundle = copy.deepcopy(sealed["bundle"])
     last = max(e["seq"] for e in bundle["chain"] if e["schema"] == bpf.COMMITMENT_SCHEMA)
     grid = bundle["chain"][last]["grid"]
@@ -164,9 +174,17 @@ def test_a_commitment_that_is_not_upward_closed_is_inconsistent(sealed):
             entry["map_root"] = bpf.tree_levels([bpf.leaf_hash(c, o["bit"], o["salt"])
                                                  for c, o in zip(cells, bundle["openings"][seq])])[-1][0]
         entry["prev_digest"] = prev
-        entry["digest"] = prev = bpf.entry_digest(entry)
-        entry["signer_sig"] = bpf.sign(bpf.entry_body(entry), priv)
-    bundle["signer_public_key"] = pub
-    out = vb.check(bundle, {"counterparty": "acme", "signer": pub})
+        prev = _resign(entry, priv, wpriv)["digest"]
+    bundle["signer_public_key"], bundle["witness_public_key"] = pub, wpub
+    out = vb.check(bundle, {"counterparty": "acme", "signer": pub, "witness": wpub})
     assert out["verdict"] == vb.INCONSISTENT
     assert any(r.startswith(f"bar: seq {last} BAR_NOT_UPWARD_CLOSED") for r in out["reasons"])
+
+
+def test_the_twins_key_is_pinned_never_taken_from_the_bundle(sealed):
+    pins = sealed["signer"].pins
+    other = bpf.generate_keypair()[1]
+    out = vb.check(sealed["bundle"], dict(pins, witness=other))
+    assert out["reasons"][0] == "chain: the bundle names a witness key other than the pinned one"
+    out = vb.check(dict(sealed["bundle"], witness_public_key=other), dict(pins, witness=other))
+    assert out["reasons"] == ["chain: NOT_WITNESSED at seq 0"]

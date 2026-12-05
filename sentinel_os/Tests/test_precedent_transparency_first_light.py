@@ -54,6 +54,7 @@ import pytest
 import bar_proofs as bpf
 import twin_custody as tc
 from bar_signer import BarSigner
+from bar_witness import BarWitness
 from cassettes.mortgage_cassette import MortgageCassette
 from governance.ledger_postgres import PostgreSQLLedger
 from governance_harness import GovernanceHarness
@@ -132,8 +133,11 @@ def _run(mode, state_dir):
     v1 = _lens(harness.ledger, "1.0")
     deck.insert(v1, MODE_LIVE)
     harness.regulatory_deck = deck
+    signer_priv = bpf.generate_keypair()[0]
+    twin = BarWitness(COUNTERPARTY, bpf.public_key_of(signer_priv), bpf.generate_keypair()[0],
+                      os.path.join(state_dir, "twin"))
     signer = BarSigner(PostgreSQLLedger(**RAW_PG_CONFIG), PROFILE, COUNTERPARTY,
-                       bpf.generate_keypair()[0], state_dir)
+                       signer_priv, os.path.join(state_dir, "signer"), twin)
     signer.commit(v1.identity, ROSTER)
     seen = {"cases": {}, "results": {}}
 
