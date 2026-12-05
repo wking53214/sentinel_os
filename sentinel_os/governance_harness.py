@@ -293,7 +293,8 @@ class GovernanceHarness:
             # A live lens that records every decision it screens (the
             # watch-only precedent lens: its casebook is the recorded rows)
             # gets this one written too, marked as not governed. No governor
-            # is consulted and no outcome obligation is opened.
+            # is consulted; the outcome obligation the cassette declares is
+            # opened, as for a governed decision (owner decision, step 63).
             if (self.ledger is not None and self.regulatory_deck is not None
                     and self.regulatory_deck.records_every_decision()):
                 unreviewed = {"safe": True, "reasoning": UNGOVERNED_REASONING,
@@ -448,8 +449,7 @@ class GovernanceHarness:
             output=output,
             model_identity=decision.get("model_identity"),
             ai_cost=decision.get("cost"),
-            outcome_obligation=(self._outcome_obligation_declaration() if governed
-                                else None),
+            outcome_obligation=self._outcome_obligation_declaration(),
         )
 
         # MANDATORY CONSERVATION BOUNDARY: verify episode -> judgment as a
