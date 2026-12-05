@@ -1,0 +1,83 @@
+"""Precedent Transparency: the bar a Binding Precedent lens enforces, read from rows.
+
+bar_proofs.py defines what is published and what a decided person checks.
+This module supplies the two things that need Sentinel itself:
+
+  bar_bits(rows, identity, profile)
+      For every cell of the profile's band grid, whether the record covers
+      it: a refusal there would be a break. Computed from ledger rows with
+      the lens's own pool reader (binding_precedent.precedents_from_rows and
+      PrecedentIndex), never from a running lens's memory, so the signer
+      commits to what the record says. The profile's baseline_bar counts as
+      coverage, exactly as PrecedentIndex.assess treats it.
+
+  raised_cells(chain, openings)
+      The witness side. Given every opening of every chain entry (held by
+      the signer, and by whoever it ships them to: the customer's twin or an
+      examiner), the cells whose coverage fell with no valid notice
+      retracting them.
+
+Report mode only: nothing here blocks a decision.
+"""
+from typing import Any, Dict, Iterable, List, Mapping, Sequence
+
+import bar_proofs as bpf
+from regulatory_cassettes import binding_precedent as bp
+
+
+def grid_of(profile: Mapping[str, Any]) -> Dict[str, Any]:
+    """The band grid a profile defines: factors in sorted order (the order
+    binding_precedent bands them in), and the number of bands of each."""
+    names = sorted(profile["factors"])
+    return {"factors": names,
+            "sizes": [len(profile["factors"][n]["bands"]) + 1 for n in names]}
+
+
+def cell_of(bands: Mapping[str, int], profile: Mapping[str, Any]) -> List[int]:
+    return [int(bands[n]) for n in grid_of(profile)["factors"]]
+
+
+def bar_bits(rows: Iterable[Mapping[str, Any]], identity: str,
+             profile: Mapping[str, Any]) -> Dict[str, Any]:
+    """The coverage bit of every grid cell under `identity`, from rows.
+
+    Returns {"bits": [...] in bar_proofs.grid_cells order, "frontier_size":
+    number of binding approvals on the favourable frontier, "grid": ...}.
+    """
+    index = bp.PrecedentIndex(identity, profile)
+    for entry in bp.precedents_from_rows(rows, identity):
+        index.add(entry)
+    floor = list(index._favourable) + list(index._baseline)
+    grid = grid_of(profile)
+    bits = []
+    for cell in bpf.grid_cells(grid["sizes"]):
+        strength = bp._strength(dict(zip(grid["factors"], cell)), profile)
+        bits.append(any(bp._at_least(strength, point) for point in floor))
+    return {"bits": bits, "frontier_size": len(index._favourable), "grid": grid}
+
+
+def raised_cells(chain: Sequence[Mapping[str, Any]],
+                 openings: Sequence[Sequence[Mapping[str, Any]]]) -> List[Dict[str, Any]]:
+    """Every cell whose coverage fell without a valid notice, with the first
+    place it did. `openings[seq][i]` is {"bit", "salt"} for cell i of entry
+    seq; each entry's openings are checked against its root first, and a
+    mismatch raises ValueError (the witness was handed something the chain
+    does not commit to)."""
+    if len(openings) != len(chain):
+        raise ValueError("one set of openings per chain entry is required")
+    cells: List[List[int]] = []
+    for seq, entry in enumerate(chain):
+        sizes = entry["grid"]["sizes"]
+        cells = list(bpf.grid_cells(sizes))
+        if len(openings[seq]) != len(cells):
+            raise ValueError(f"seq {seq}: openings do not cover the grid")
+        leaves = [bpf.leaf_hash(c, o["bit"], o["salt"]) for c, o in zip(cells, openings[seq])]
+        if bpf.tree_levels(leaves)[-1][0] != bpf.entry_root(entry):
+            raise ValueError(f"seq {seq}: openings do not match the committed root")
+    found = []
+    for i, cell in enumerate(cells):
+        bits = {seq: bool(openings[seq][i]["bit"]) for seq in range(len(chain))}
+        raised = bpf.coverage_raised(bits, chain, len(chain) - 1)
+        if raised:
+            found.append({"cell": cell, "finding": f"{bpf.FINDING_RAISED}: {raised}"})
+    return found
