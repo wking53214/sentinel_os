@@ -39,6 +39,8 @@ stops the decision, as it stops every write.
 | 62 | The strictness floor exemption accepts an outcome obligation on a row recorded without a governor when its sealed policy enables the `outcome_obligation` capability and the obligation is a readable maturation declaration; any other obligation still holds the row to the floor. The helper step 63 depends on, committed first. |
 | 63 | Owner decision: track every approval. A decision recorded without a governor opens the outcome obligation its cassette declares (`loan_performance@3y` for mortgage), as a governed decision does, so it is owed a 36-month outcome and reaches the cohort sweep. Supersedes the "no outcome obligation" in steps 57 and 59. |
 | 64 | This record, `COMPLIANCE.md`, `AUDIT_PLAYBOOK.md` and the runbook. |
+| 65 | Retest 7, D1: the exemption accepted any readable obligation, so a row could owe `loan_performance@1s` and pass an enforced floor; when the sealed policy seals `outcome_horizon_days`, the obligation's horizon must equal it. D2: an oversized horizon raised out of the floor; it is now held. |
+| 66 | Retest 7, D3 to D5: known limits 13 to 15, the runbook, `AUDIT_PLAYBOOK.md`'s scope note and this record. |
 
 Step 57 depends on step 56, and step 63 on step 62, each committed first. No step depends on a helper a later step introduces.
 
@@ -86,6 +88,15 @@ undone.
 12. For a decision recorded without a governor the worker's job result says `governance_approved` false (no governor
     approved it), while its row seals `approved` true and the gate outcome pass (the gate let it through). Both are
     true; read `governed` false on the row to tell them apart.
+13. Nothing checks that a recorded decision owes its outcome: on a cassette that declares outcome obligations, a row
+    written with no obligation, governed or not, verifies clean and derives none, so "track every approval" cannot be
+    checked from the rows alone (retest 7, D3, low; true before step 63 for governed rows too).
+14. The cohort sweep cannot tell governed from ungoverned decisions: with the lens inserted, below-trigger approvals
+    join the same domain and obligation-kind cohort, and nothing on the obligation or the cohort review says which is
+    which, so reviews with and without the lens cover different populations under one key (retest 7, D4, low).
+15. The floor ties a below-trigger row's obligation to the horizon its sealed policy seals (`outcome_horizon_days`),
+    not to its kind, which no policy seals: `other_kind@3y` on a mortgage row is still exempt. A cassette that seals
+    no horizon is checked only for a readable declaration.
 2. Factors must arrive as numbers in the payload's `attributes` or `requested` (`credit_score`, `dti_ratio`,
    `ltv_ratio`). A value
    sent as text, or a missing one, is not comparable and is flagged as `missing_factor:<name>`. The sample population
@@ -143,3 +154,20 @@ exit 0; doc freshness gate exit 0 (FRESH). An earlier run on step 60 had 15 `tes
 never became healthy": the receiver runs as another OS user and could not reach the test interpreter because a
 scratch directory of this environment had lost its search permission. That run's other 1712 tests passed, and CI ran
 the file clean on step 57.
+
+## Independent check of steps 62 and 63
+
+Retested by a verifier that did not write them (41 attack tests, pure and on a real ledger, with the witness and the
+supersession and cohort paths): no high or medium finding; no governed decision escapes the floor through the relaxed
+obligation check. D1 and D2 (low) are fixed in step 65; D3 and D4 (low) are known limits 13 and 14; D5 (docs) is fixed
+in steps 65 and 66. It held, by test: malformed capabilities, unreadable obligations and every other sign that a
+governor ran still hold a row to the floor; every recorded decision derives exactly one obligation; supersession can
+abandon an ungoverned decision's obligation; no consumer reads an obligation as proof a governor ran. After step 65
+its file gives 36 passed and 5 failed: the five `test_DEFECT_*` tests for D1 and D2, because those defects are gone.
+Steps 65 and 66 have no other independent check.
+
+Dry run (owner decision, not committed): the 10,000 sample mortgages through the harness with this lens and Reg B as
+the worker inserts them, placeholder rulebook, two placeholder reviewers, in a separate test database, with the three
+factors sent as numbers. 5,715 recorded without a governor and 4,285 governed; 7,160 consistent, 1,591 unexplained
+breaks (966 denials, 625 cuts), 1,249 unexplained exceptions, none not comparable; every decision owes its 3-year
+outcome; the chain verifies. The data is synthetic, so the counts measure review load, not fairness.
