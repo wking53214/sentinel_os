@@ -27,7 +27,9 @@ What each must show, from the slips alone and with no database:
      witness (tools/verify_bar.py) finds the raised cells;
   5. a notice signed by the roster clears (c) and nothing else;
   6. the signer refuses a notice signed outside the roster, and one forced
-     onto the chain anyway clears nothing;
+     onto the chain anyway (the twin countersigns it and the ledger records
+     it, since whether a notice counts is judged by whoever reads the chain)
+     clears nothing;
   7. a commitment with an edited bar is VOID;
   8. verify_chain stays ok and every row, bar rows included, recomputes for
      the twin; the witness bundle is exactly the ledger's bar rows;

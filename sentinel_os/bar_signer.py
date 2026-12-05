@@ -13,9 +13,12 @@ What it does, for one counterparty:
                              the only legitimate way to lower coverage: the
                              retracted cells are sealed, a quorum of the roster in
                              force signs the terms, the signer records the entry.
-  slip(decision_row)         one decided person's slip: their bands and outcome,
-                             the commitments before and after their decision, and
-                             the opening of their own cell in every entry.
+  slip(decision_row)         one decided person's slip, signed: their bands and
+                             outcome, the bar head the ledger stamped into their
+                             row, the commitments before and after their decision
+                             that head and the row id fix (bar_proofs
+                             .decision_positions), and the opening of their own
+                             cell in every entry.
   witness_bundle()           every opening, for the customer's twin or an examiner
                              (precedent_transparency.raised_cells).
 
@@ -25,7 +28,14 @@ default, and the signer refuses to start without one. The state directory
 (ICEBERG_BAR_SIGNER_STATE_DIR) holds the last entry the signer sealed for
 each counterparty and the openings (salts) it must keep to issue slips. The
 openings are what keep every other person's cell private: the directory is
-created owner-only and must be backed up with the same care as the key.
+created owner-only (mode 0700), tightened if it was left open, and refused if
+it cannot be made so; files in it are written owner-only and never through a
+link, and a key file that group or others can read is refused. It must be
+backed up with the same care as the key.
+
+Every entry is countersigned by the customer's twin (bar_witness) before it is
+recorded, and the ledger records it only under the signer and twin keys
+pinned in its own configuration (ICEBERG_BAR_PINNED_KEYS).
 
 Continuity. Before it seals anything the signer checks that the chain on the
 ledger is entirely its own (every entry verifies under its key) and ends

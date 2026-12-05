@@ -2,12 +2,18 @@
 
 A lender that runs the Binding Precedent lens holds every decision to the
 decisions recorded before it. This module lets a person check that for their
-own case without seeing anyone else's file and without the lender's word.
+own case without seeing anyone else's file. It does not take the lender's
+word alone: every chain entry must also carry the countersignature of the
+customer's twin, and a slip is held to the bar head the ledger stamped into
+the person's own decision row. It does still rest on the twin keeping watch,
+on the ledger's record of that row, and on the keys the person pins.
 
 What is published. A commitment signer (a separate service, see bar_signer.py)
 periodically seals the bar: for every cell of the lens's band grid, one bit
 saying whether the binding approvals on record cover that cell. The bits are
-salted leaves of a Merkle tree, so the public sees only the root. Every cell
+salted leaves of a Merkle tree, so a chain entry carries the root, never the
+bits. An entry also carries the grid, the roster in force and the id of the
+last decision row it was sealed from. Every cell
 has a fixed position, so no cell can be left out. Commitments form one signed,
 numbered chain per counterparty that runs across lens versions. A bar notice
 is the only legitimate way to lower coverage: a chain entry carrying a salted
@@ -315,8 +321,11 @@ def quorum_signed(terms: Any, sigs: Any, roster: Mapping[str, str]) -> bool:
 
 
 def notice_valid(notice: Mapping[str, Any], roster: Mapping[str, str]) -> bool:
-    """A notice counts only with a quorum of the roster in force signing its
-    terms (quorum_signed)."""
+    """A notice counts only with a quorum of the roster in force, as distinct
+    keys, signing its terms, which include its place in the chain
+    (quorum_signed, NOTICE_TERMS). Whether a notice counts is judged here, by
+    whoever reads the chain: check_chain, the twin and the ledger record a
+    notice without a quorum, and it then clears nothing."""
     return quorum_signed(notice_terms(notice), notice.get("reviewer_sigs"), roster)
 
 
