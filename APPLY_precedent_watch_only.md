@@ -41,6 +41,7 @@ stops the decision, as it stops every write.
 | 64 | This record, `COMPLIANCE.md`, `AUDIT_PLAYBOOK.md` and the runbook. |
 | 65 | Retest 7, D1: the exemption accepted any readable obligation, so a row could owe `loan_performance@1s` and pass an enforced floor; when the sealed policy seals `outcome_horizon_days`, the obligation's horizon must equal it. D2: an oversized horizon raised out of the floor; it is now held. |
 | 66 | Retest 7, D3 to D5: known limits 13 to 15, the runbook, `AUDIT_PLAYBOOK.md`'s scope note and this record. |
+| 67 | Owner decision: the sample population runner sends `credit_score`, `dti_ratio` and `ltv_ratio` as numbers (the CSV holds numbers; the CSV reader returns text), so the lens can band them. |
 
 Step 57 depends on step 56, and step 63 on step 62, each committed first. No step depends on a helper a later step introduces.
 
@@ -100,8 +101,8 @@ undone.
 2. Factors must arrive as numbers in the payload's `attributes` or `requested` (`credit_score`, `dti_ratio`,
    `ltv_ratio`). A value
    sent as text, or a missing one, is not comparable and is flagged as `missing_factor:<name>`. The sample population
-   runner (`run_mortgage_population.py`) sends two of them as text and no `ltv_ratio`; it does not use the deck and is
-   unchanged.
+   runner (`run_mortgage_population.py`) sent two of them as text and no `ltv_ratio`; since step 67 it sends all three
+   as numbers. It still does not insert the deck.
 3. Every value marked placeholder is a stand-in. Real values, or any change to the roster, are a new lens version: the
    same version with other content is refused at insertion, and a new version starts an empty casebook.
 4. Check and write are not one transaction, so two workers can each pass a check the other would have changed (R4,
