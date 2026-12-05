@@ -5,6 +5,7 @@ verify_chain and the twin recompute it with no per-kind code; the ledger
 refuses an entry that is not the next one of its counterparty's chain; and
 the rows never read as contract rows.
 """
+import json
 import threading
 import time
 
@@ -15,17 +16,31 @@ import bar_proofs as bpf
 import twin_custody as tc
 from canonical_fields import (BAR_COMMITMENT_RECORD_KIND, BAR_NOTICE_RECORD_KIND,
                               CONTRACT_CANONICAL_FIELDS)
+from governance.ledger_postgres import BAR_PINNED_KEYS_ENV
 from Tests.conftest import PG_CONFIG as RAW_PG_CONFIG
 from Tests.test_floor_policy import _chain, marked_ledger  # noqa: F401  (marked_ledger: fixture)
 
-SIGNER_PRIV, _ = bpf.generate_keypair()
+SIGNER_PRIV, SIGNER_PUB = bpf.generate_keypair()
+WITNESS_PRIV, WITNESS_PUB = bpf.generate_keypair()
 SIGNER = "bar-signer:test"
-GRID = {"factors": ["a"], "sizes": [2]}
+GRID = {"factors": ["a"], "sizes": [2], "cut_points": {"a": [10]},
+        "directions": {"a": "higher"}, "on_cut": {"a": None}}
+ROSTER = {"r1": bpf.generate_keypair()[1], "r2": bpf.generate_keypair()[1]}
+PINNED = {cp: {"signer": SIGNER_PUB, "witness": WITNESS_PUB} for cp in ("acme", "zenith")}
 
 
 @pytest.fixture
-def ledger(marked_ledger):  # noqa: F811  (the imported fixture, wiped afterwards)
+def ledger(marked_ledger, monkeypatch):  # noqa: F811  (the imported fixture, wiped afterwards)
+    monkeypatch.setenv(BAR_PINNED_KEYS_ENV, json.dumps(PINNED))
     return marked_ledger
+
+
+def _seal(body, signer_priv=SIGNER_PRIV, witness_priv=WITNESS_PRIV):
+    body["digest"] = bpf.entry_digest(body)
+    body["signer_sig"] = bpf.sign(bpf.entry_body(body), signer_priv)
+    if witness_priv:
+        body["witness_sig"] = bpf.sign(bpf.witness_payload(body), witness_priv)
+    return body
 
 
 def _entry(counterparty, seq, prev, schema=bpf.COMMITMENT_SCHEMA):
@@ -33,13 +48,11 @@ def _entry(counterparty, seq, prev, schema=bpf.COMMITMENT_SCHEMA):
             "prev_digest": prev}
     if schema == bpf.COMMITMENT_SCHEMA:
         body.update(map_root=bpf.sha256_hex(b"root%d" % seq), lens_identity="acme/p:1.0",
-                    roster={})
+                    roster=ROSTER)
     else:
         body.update(retracted_root=bpf.sha256_hex(b"r"), from_identity="acme/p:1.0",
                     to_identity="acme/p:2.0", reason="tightening", reviewer_sigs={})
-    body["digest"] = bpf.entry_digest(body)
-    body["signer_sig"] = bpf.sign(bpf.entry_body(body), SIGNER_PRIV)
-    return body
+    return _seal(body)
 
 
 def _three(ledger, counterparty="acme"):
@@ -95,11 +108,8 @@ def test_two_writers_racing_for_one_position_cannot_both_win(ledger):
     from governance.ledger_postgres import PostgreSQLLedger
     first = _entry("acme", 0, bpf.GENESIS)
     ledger.record_bar_entry(first, authorized_by=SIGNER)
-    rivals = [dict(_entry("acme", 1, first["digest"]), lens_identity=f"acme/p:{n}.0")
+    rivals = [_seal(dict(_entry("acme", 1, first["digest"]), lens_identity=f"acme/p:{n}.0"))
               for n in (2, 3)]
-    for rival in rivals:
-        rival["digest"] = bpf.entry_digest(rival)
-        rival["signer_sig"] = bpf.sign(bpf.entry_body(rival), SIGNER_PRIV)
     writers = [PostgreSQLLedger(**RAW_PG_CONFIG) for _ in rivals]
     outcomes = []
     holder = psycopg2.connect(connect_timeout=2, **RAW_PG_CONFIG)
@@ -131,6 +141,42 @@ def test_two_writers_racing_for_one_position_cannot_both_win(ledger):
             writer.close()
     assert sorted(outcomes) == ["recorded", "refused"]
     assert [e["seq"] for e in ledger.bar_chain("acme")] == [0, 1]
+
+
+@pytest.mark.parametrize("pinned", [None, "not json", {}, {"acme": {"signer": SIGNER_PUB}},
+                                    {"zenith": {"signer": SIGNER_PUB, "witness": WITNESS_PUB}}])
+def test_no_entry_is_recorded_without_keys_pinned_for_its_counterparty(ledger, monkeypatch, pinned):
+    """RT-13: the ledger checks entries under keys from its own configuration
+    and has no default."""
+    if pinned is None:
+        monkeypatch.delenv(BAR_PINNED_KEYS_ENV)
+    else:
+        monkeypatch.setenv(BAR_PINNED_KEYS_ENV, pinned if isinstance(pinned, str) else json.dumps(pinned))
+    with pytest.raises(ValueError, match=BAR_PINNED_KEYS_ENV):
+        ledger.record_bar_entry(_entry("acme", 0, bpf.GENESIS), authorized_by=SIGNER)
+    assert ledger.bar_chain("acme") == []
+
+
+@pytest.mark.parametrize("forgery,finding", [
+    ("other_signer", "BAD_SIGNATURE"), ("no_twin", "NOT_WITNESSED"),
+    ("other_twin", "NOT_WITNESSED"), ("no_roster", "BAD_ROSTER"), ("bad_grid", "BAD_GRID")])
+def test_the_ledger_refuses_an_entry_its_pinned_keys_do_not_vouch_for(ledger, forgery, finding):
+    """RT-13: an operator who can call record_bar_entry cannot write a chain
+    the signer and twin never signed, nor one a person would find broken."""
+    body = {k: v for k, v in _entry("acme", 0, bpf.GENESIS).items() if k not in bpf.UNSIGNED_FIELDS}
+    if forgery == "other_signer":
+        entry = _seal(body, signer_priv=bpf.generate_keypair()[0])
+    elif forgery == "no_twin":
+        entry = _seal(body, witness_priv=None)
+    elif forgery == "other_twin":
+        entry = _seal(body, witness_priv=bpf.generate_keypair()[0])
+    elif forgery == "no_roster":
+        entry = _seal(dict(body, roster={}))
+    else:
+        entry = _seal(dict(body, grid={"factors": ["a"], "sizes": [2]}))
+    with pytest.raises(ValueError, match=finding):
+        ledger.record_bar_entry(entry, authorized_by=SIGNER)
+    assert ledger.bar_chain("acme") == []
 
 
 def test_counterparties_keep_separate_chains(ledger):

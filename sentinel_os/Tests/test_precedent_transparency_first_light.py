@@ -56,7 +56,7 @@ import twin_custody as tc
 from bar_signer import BarSigner
 from bar_witness import BarWitness
 from cassettes.mortgage_cassette import MortgageCassette
-from governance.ledger_postgres import PostgreSQLLedger
+from governance.ledger_postgres import BAR_PINNED_KEYS_ENV, PostgreSQLLedger
 from governance_harness import GovernanceHarness
 from regulatory_cassette_interface import MODE_LIVE
 from regulatory_cassettes import binding_precedent as bp
@@ -138,6 +138,9 @@ def _run(mode, state_dir):
                       os.path.join(state_dir, "twin"))
     signer = BarSigner(PostgreSQLLedger(**RAW_PG_CONFIG), PROFILE, COUNTERPARTY,
                        signer_priv, os.path.join(state_dir, "signer"), twin)
+    # The deployment pins this run's signer and twin keys in the ledger's configuration.
+    os.environ[BAR_PINNED_KEYS_ENV] = json.dumps(
+        {COUNTERPARTY: {"signer": signer.public_key, "witness": twin.public_key}})
     signer.commit(v1.identity, ROSTER)
     seen = {"cases": {}, "results": {}}
 
@@ -220,8 +223,9 @@ _RUNS = {}
 
 
 @pytest.fixture
-def light(marked_ledger, tmp_path_factory):  # noqa: F811  (the imported fixture; supplies the skip and the wipe)
+def light(marked_ledger, tmp_path_factory, monkeypatch):  # noqa: F811  (the imported fixture; supplies the skip and the wipe)
     """The three runs, made on first use and shared by every test below."""
+    monkeypatch.setenv(BAR_PINNED_KEYS_ENV, "{}")   # restored afterwards; each run pins its keys
     if "seen" not in _RUNS and "failure" not in _RUNS:
         try:
             _RUNS["seen"] = {mode: _run(mode, str(tmp_path_factory.mktemp(f"signer-{mode}")))

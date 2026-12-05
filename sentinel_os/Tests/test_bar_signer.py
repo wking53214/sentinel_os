@@ -4,6 +4,7 @@ Decision rows are written through append_decision with a Binding Precedent
 entry in their hashed output, the shape the deck seals; the full harness and
 deck path is the first light (test_precedent_transparency_first_light.py).
 """
+import json
 import os
 import stat
 
@@ -13,7 +14,7 @@ import bar_proofs as bpf
 import precedent_transparency as pt
 from bar_signer import BarSigner, SignerContinuityError
 from bar_witness import BarWitness, WitnessRefusal
-from governance.ledger_postgres import GovernanceDecisionRecord
+from governance.ledger_postgres import BAR_PINNED_KEYS_ENV, GovernanceDecisionRecord
 from Tests.test_floor_policy import marked_ledger  # noqa: F401  (fixture)
 
 IDENTITY = "acme/precedent:1.0"
@@ -24,8 +25,20 @@ ROSTER = {"r1": R1[1], "r2": R2[1]}
 
 
 @pytest.fixture
-def ledger(marked_ledger):  # noqa: F811  (the imported fixture, wiped afterwards)
+def ledger(marked_ledger, monkeypatch):  # noqa: F811  (the imported fixture, wiped afterwards)
+    monkeypatch.setenv(BAR_PINNED_KEYS_ENV, "{}")   # restored afterwards; _pin adds to it
     return marked_ledger
+
+
+def _pin(signer):
+    """Pin the signer's and its twin's keys in the ledger's configuration, the
+    way a deployment does, unless keys are already pinned for its
+    counterparty: a second signer key is then one the ledger does not trust."""
+    pinned = json.loads(os.environ.get(BAR_PINNED_KEYS_ENV) or "{}")
+    pinned.setdefault(signer.counterparty, {"signer": signer.public_key,
+                                            "witness": signer.witness.public_key})
+    os.environ[BAR_PINNED_KEYS_ENV] = json.dumps(pinned)
+    return signer
 
 
 def _decide(ledger, n, bands, outcome):
@@ -48,8 +61,8 @@ def _twin(tmp_path, signer_priv, state="twin"):
 
 def _signer(ledger, tmp_path, key=None, state="state", profile=None):
     key = key or bpf.generate_keypair()[0]
-    return BarSigner(ledger, profile or PROFILE, "acme", key, str(tmp_path / state),
-                     _twin(tmp_path, key, state="twin-" + state))
+    return _pin(BarSigner(ledger, profile or PROFILE, "acme", key, str(tmp_path / state),
+                          _twin(tmp_path, key, state="twin-" + state)))
 
 
 def test_refuses_to_start_without_a_key_or_a_state_directory(ledger, tmp_path):

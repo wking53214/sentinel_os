@@ -18,6 +18,7 @@ import psycopg2
 import pytest
 
 import bar_proofs as bpf
+from governance.ledger_postgres import BAR_PINNED_KEYS_ENV
 from Tests.conftest import PG_CONFIG as RAW_PG_CONFIG
 from Tests.test_bar_signer import IDENTITY, R1, R2, ROSTER, _decide, _signer
 from Tests.test_floor_policy import marked_ledger  # noqa: F401  (fixture)
@@ -38,8 +39,9 @@ export_ledger = _module("export_ledger", "sentinel_os", "scripts", "export_ledge
 
 
 @pytest.fixture
-def sealed(marked_ledger, tmp_path):  # noqa: F811  (the imported fixture, wiped afterwards)
+def sealed(marked_ledger, tmp_path, monkeypatch):  # noqa: F811  (the imported fixture, wiped afterwards)
     """Three commitments and a quorum notice; one approval, one refusal it breaks."""
+    monkeypatch.setenv(BAR_PINNED_KEYS_ENV, "{}")   # restored afterwards; _signer pins its keys
     signer = _signer(marked_ledger, tmp_path)
     signer.commit(IDENTITY, ROSTER)
     approved = _decide(marked_ledger, 1, {"x": 1, "y": 1}, "favourable")

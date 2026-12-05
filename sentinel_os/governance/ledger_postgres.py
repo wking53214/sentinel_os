@@ -188,6 +188,28 @@ def gate_outcome_of(output: Dict[str, Any]) -> str:
             return outcome.value
     return GateOutcome.TERMINAL_BREACH.value
 
+BAR_PINNED_KEYS_ENV = "ICEBERG_BAR_PINNED_KEYS"
+
+
+def bar_pinned_keys(counterparty: str) -> Dict[str, str]:
+    """The signer and twin public keys pinned for `counterparty`'s bar chain,
+    from ICEBERG_BAR_PINNED_KEYS: JSON mapping each counterparty to
+    {"signer": <base64 key>, "witness": <base64 key>}. Read when an entry is
+    recorded. There is no default: unset, unreadable, or without both keys
+    for this counterparty, it raises and nothing is recorded."""
+    raw = os.environ.get(BAR_PINNED_KEYS_ENV, "")
+    try:
+        pinned = json.loads(raw) if raw.strip() else {}
+    except ValueError:
+        raise ValueError(f"record_bar_entry: {BAR_PINNED_KEYS_ENV} is not JSON") from None
+    keys = pinned.get(counterparty) if isinstance(pinned, dict) else None
+    if (not isinstance(keys, dict)
+            or not all(isinstance(keys.get(k), str) and keys[k].strip() for k in ("signer", "witness"))):
+        raise ValueError(f"record_bar_entry: no signer and twin keys are pinned for "
+                         f"{counterparty!r} in {BAR_PINNED_KEYS_ENV}; nothing recorded")
+    return {"signer": keys["signer"].strip(), "witness": keys["witness"].strip()}
+
+
 class PostgreSQLLedger:
     """Production ledger backed by PostgreSQL"""
 
@@ -1047,12 +1069,16 @@ class PostgreSQLLedger:
         in canonical_fields, so verify_chain and the twin recompute it with
         no per-kind code. Refused unless it is the next entry of that
         counterparty's chain: numbered one past the last, linked to its
-        digest, with an honest digest of its own. The ledger does not check
-        the signer's signature (it holds no pinned key); the person-side
-        check and the witness do. `authorized_by` names the signer service.
+        digest, with an honest digest of its own. And refused unless the
+        counterparty's whole chain, ending with it, passes
+        bar_proofs.check_chain under the signer and twin keys pinned for
+        that counterparty in the ledger's own configuration
+        (ICEBERG_BAR_PINNED_KEYS); with no keys pinned for it, nothing is
+        recorded (RT-13). Both checks run under the append lock.
+        `authorized_by` names the signer service.
         """
         from bar_proofs import (COMMITMENT_SCHEMA, GENESIS, NOTICE_SCHEMA,  # lazy: cold path
-                                ROSTER_SCHEMA, entry_digest)
+                                ROSTER_SCHEMA, check_chain, entry_digest)
         if not isinstance(authorized_by, str) or not authorized_by.strip():
             raise ValueError("record_bar_entry requires authorized_by")
         kinds = {COMMITMENT_SCHEMA: BAR_COMMITMENT_RECORD_KIND,
@@ -1064,6 +1090,7 @@ class PostgreSQLLedger:
             raise ValueError("record_bar_entry: the entry names no counterparty")
         if entry_digest(entry) != entry.get("digest"):
             raise ValueError("record_bar_entry: the entry's digest does not match its body")
+        pins = dict(bar_pinned_keys(counterparty), counterparty=counterparty)
 
         def next_entry_check(cursor) -> None:
             # Runs under the ledger's append lock, so two writers cannot both
@@ -1075,6 +1102,9 @@ class PostgreSQLLedger:
                 raise ValueError(
                     f"record_bar_entry: not the next entry of {counterparty}'s bar chain "
                     f"(expected seq {expected_seq} after {expected_prev[:16]})")
+            broken = check_chain(chain + [entry], pins)
+            if broken:
+                raise ValueError(f"record_bar_entry: {broken}")
         kind = kinds[entry["schema"]]
         identity = entry.get("lens_identity") or entry.get("to_identity") or counterparty
         return self._append_contract_row(
