@@ -67,3 +67,29 @@ def test_a_row_whose_sealed_fields_say_a_governor_ran_is_held_to_the_floor(row):
     model or opening an obligation could claim it was not governed."""
     assert not recorded_without_governor(row)
     assert found([decision(1, "strict"), row]) == [2]
+
+
+def _owing(obligation, capabilities=("outcome_obligation",)):
+    row = unreviewed(2)
+    row["policy_parameters"]["capabilities"] = list(capabilities)
+    row["outcome_obligation"] = obligation
+    return row
+
+
+def test_step_62_a_row_may_owe_the_outcome_its_sealed_policy_declares():
+    row = _owing("loan_performance@36mo")
+    assert recorded_without_governor(row)
+    assert found([decision(1, "strict"), row]) == []
+
+
+@pytest.mark.parametrize("row", [
+    _owing("loan_performance@36mo", capabilities=()),      # policy owes no outcome
+    _owing("loan_performance@36mo", capabilities=("kernel",)),
+    _owing("loan_performance"),                            # unreadable declaration
+    _owing("loan_performance@0mo"),
+    _owing(36),
+    _owing(""),
+])
+def test_step_62_any_other_obligation_holds_the_row_to_the_floor(row):
+    assert not recorded_without_governor(row)
+    assert found([decision(1, "strict"), row]) == [2]
