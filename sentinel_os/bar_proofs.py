@@ -1,0 +1,337 @@
+"""Precedent Transparency: the published bar, and the check a decided person runs on it.
+
+A lender that runs the Binding Precedent lens holds every decision to the
+decisions recorded before it. This module lets a person check that for their
+own case without seeing anyone else's file and without the lender's word.
+
+What is published. A commitment signer (a separate service, see bar_signer.py)
+periodically seals the bar: for every cell of the lens's band grid, one bit
+saying whether the binding approvals on record cover that cell. The bits are
+salted leaves of a Merkle tree, so the public sees only the root. Every cell
+has a fixed position, so no cell can be left out. Commitments form one signed,
+numbered chain per counterparty that runs across lens versions. A bar notice
+is the only legitimate way to lower coverage: a chain entry carrying a salted
+map of the cells it retracts, signed by a quorum of the roster in force.
+
+What a person holds. A slip: their bands, their outcome, the chain positions
+before and after their decision, and, for every chain entry up to the one
+after, the opening of their own cell with its Merkle path.
+
+What the check says, from the slip, the public chain and the signer's pinned
+public key alone:
+  BREAK                      refused although the bar before covered the case
+  OMITTED                    approved but the bar after does not cover the case
+  BAR_RAISED_WITHOUT_NOTICE  refused after the case's cell lost coverage with
+                             no valid notice retracting it
+  VOID                       the chain or a proof does not verify
+
+This file imports only the standard library and `cryptography`, so it can be
+copied out and run on its own: `python bar_proofs.py SLIP CHAIN SIGNER_PUB`.
+It does not show that the recorded facts were true, that every adverse
+decision was recorded, or that the factor list is fair.
+"""
+import base64
+import hashlib
+import json
+import sys
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import (Ed25519PrivateKey,
+                                                               Ed25519PublicKey)
+
+COMMITMENT_SCHEMA = "bar_commitment/1"
+NOTICE_SCHEMA = "bar_notice/1"
+NOTICE_QUORUM = 2
+GENESIS = "genesis"
+
+VERDICT_CLEAN = "CLEAN"
+VERDICT_FINDINGS = "FINDINGS"
+VERDICT_VOID = "VOID"
+
+FINDING_BREAK = "BREAK"
+FINDING_OMITTED = "OMITTED"
+FINDING_RAISED = "BAR_RAISED_WITHOUT_NOTICE"
+
+#: The fields of a notice that its reviewers sign.
+NOTICE_TERMS = ("counterparty", "from_identity", "to_identity", "reason",
+                "retracted_root", "grid")
+#: Fields of a chain entry that are not part of its signed body.
+UNSIGNED_FIELDS = ("digest", "signer_sig")
+
+
+def canonical_json(obj: Any) -> bytes:
+    """The canonical rendering every digest and signature here covers. Same
+    rendering as twin_custody.canonical_json."""
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), default=str).encode()
+
+
+def sha256_hex(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+# ---------------------------------------------------------------------------
+# Keys and signatures (raw Ed25519, base64)
+# ---------------------------------------------------------------------------
+def generate_keypair() -> "tuple[str, str]":
+    priv = Ed25519PrivateKey.generate()
+    raw = priv.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw,
+                             serialization.NoEncryption())
+    pub = priv.public_key().public_bytes(serialization.Encoding.Raw,
+                                         serialization.PublicFormat.Raw)
+    return base64.b64encode(raw).decode("ascii"), base64.b64encode(pub).decode("ascii")
+
+
+def public_key_of(priv_b64: str) -> str:
+    priv = Ed25519PrivateKey.from_private_bytes(base64.b64decode(priv_b64))
+    pub = priv.public_key().public_bytes(serialization.Encoding.Raw,
+                                         serialization.PublicFormat.Raw)
+    return base64.b64encode(pub).decode("ascii")
+
+
+def sign(payload: Any, priv_b64: str) -> str:
+    priv = Ed25519PrivateKey.from_private_bytes(base64.b64decode(priv_b64))
+    return base64.b64encode(priv.sign(canonical_json(payload))).decode("ascii")
+
+
+def verify(payload: Any, sig_b64: Any, pub_b64: Any) -> bool:
+    if not isinstance(sig_b64, str) or not isinstance(pub_b64, str):
+        return False
+    try:
+        Ed25519PublicKey.from_public_bytes(base64.b64decode(pub_b64)).verify(
+            base64.b64decode(sig_b64), canonical_json(payload))
+        return True
+    except (InvalidSignature, ValueError):
+        return False
+
+
+# ---------------------------------------------------------------------------
+# The grid and the salted Merkle map
+# ---------------------------------------------------------------------------
+def grid_cells(sizes: Sequence[int]) -> Iterator[List[int]]:
+    """Every cell of the grid, in index order (the last factor varies fastest)."""
+    if not sizes:
+        yield []
+        return
+    for head in range(sizes[0]):
+        for rest in grid_cells(sizes[1:]):
+            yield [head] + rest
+
+
+def cell_index(cell: Sequence[int], sizes: Sequence[int]) -> int:
+    if len(cell) != len(sizes):
+        raise ValueError("cell and grid have different dimensions")
+    index = 0
+    for value, size in zip(cell, sizes):
+        if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value < size:
+            raise ValueError("cell outside the grid")
+        index = index * size + value
+    return index
+
+
+def leaf_hash(cell: Sequence[int], bit: bool, salt: str) -> str:
+    return sha256_hex(b"leaf\x00" + canonical_json(
+        {"cell": list(cell), "bit": bool(bit), "salt": salt}))
+
+
+def node_hash(left: str, right: str) -> str:
+    return sha256_hex(b"node\x00" + left.encode("ascii") + right.encode("ascii"))
+
+
+EMPTY_LEAF = sha256_hex(b"empty")
+
+
+def tree_levels(leaves: Sequence[str]) -> List[List[str]]:
+    """All levels of the tree, leaves first, padded to a power of two."""
+    width = 1
+    while width < len(leaves):
+        width *= 2
+    level = list(leaves) + [EMPTY_LEAF] * (width - len(leaves))
+    levels = [level]
+    while len(level) > 1:
+        level = [node_hash(level[i], level[i + 1]) for i in range(0, len(level), 2)]
+        levels.append(level)
+    return levels
+
+
+def path_for(levels: Sequence[Sequence[str]], index: int) -> List[str]:
+    path = []
+    for level in levels[:-1]:
+        path.append(level[index ^ 1])
+        index //= 2
+    return path
+
+
+def root_from(leaf: str, index: int, path: Sequence[str]) -> str:
+    current = leaf
+    for sibling in path:
+        current = node_hash(current, sibling) if index % 2 == 0 else node_hash(sibling, current)
+        index //= 2
+    return current
+
+
+# ---------------------------------------------------------------------------
+# Chain entries
+# ---------------------------------------------------------------------------
+def entry_body(entry: Mapping[str, Any]) -> Dict[str, Any]:
+    return {k: v for k, v in entry.items() if k not in UNSIGNED_FIELDS}
+
+
+def entry_digest(entry: Mapping[str, Any]) -> str:
+    return sha256_hex(canonical_json(entry_body(entry)))
+
+
+def entry_root(entry: Mapping[str, Any]) -> Optional[str]:
+    if entry.get("schema") == COMMITMENT_SCHEMA:
+        return entry.get("map_root")
+    if entry.get("schema") == NOTICE_SCHEMA:
+        return entry.get("retracted_root")
+    return None
+
+
+def notice_terms(notice: Mapping[str, Any]) -> Dict[str, Any]:
+    return {k: notice.get(k) for k in NOTICE_TERMS}
+
+
+def notice_valid(notice: Mapping[str, Any], roster: Mapping[str, str]) -> bool:
+    """A notice counts only with NOTICE_QUORUM distinct roster reviewers whose
+    signatures over its terms verify. `roster` is the one in force: that of
+    the last commitment before the notice."""
+    terms = notice_terms(notice)
+    sigs = notice.get("reviewer_sigs")
+    if not isinstance(sigs, dict):
+        return False
+    good = {name for name, sig in sigs.items()
+            if name in roster and verify(terms, sig, roster[name])}
+    return len(good) >= NOTICE_QUORUM
+
+
+def check_chain(chain: Sequence[Mapping[str, Any]], signer_pub: str) -> Optional[str]:
+    """None when every entry is numbered in order, linked to the one before,
+    carries an honest digest and verifies under the pinned signer key;
+    otherwise the first problem."""
+    prev = GENESIS
+    counterparty = None
+    for position, entry in enumerate(chain):
+        if not isinstance(entry, Mapping):
+            return f"BROKEN_CHAIN at position {position}"
+        if entry.get("schema") not in (COMMITMENT_SCHEMA, NOTICE_SCHEMA):
+            return f"UNKNOWN_ENTRY at seq {position}"
+        if entry.get("seq") != position or entry.get("prev_digest") != prev:
+            return f"BROKEN_CHAIN at seq {position}"
+        if counterparty is None:
+            counterparty = entry.get("counterparty")
+        elif entry.get("counterparty") != counterparty:
+            return f"MIXED_COUNTERPARTY at seq {position}"
+        if entry_digest(entry) != entry.get("digest"):
+            return f"BAD_DIGEST at seq {position}"
+        if not verify(entry_body(entry), entry.get("signer_sig"), signer_pub):
+            return f"BAD_SIGNATURE at seq {position}"
+        prev = entry["digest"]
+    if not chain or chain[0].get("schema") != COMMITMENT_SCHEMA:
+        return "CHAIN_DOES_NOT_START_WITH_A_COMMITMENT"
+    return None
+
+
+def coverage_raised(bits: Mapping[int, bool], chain: Sequence[Mapping[str, Any]],
+                    upto: int) -> Optional[str]:
+    """For one cell, the first commitment at or before `upto` where coverage
+    held earlier was lost with no valid notice retracting it, as a sentence;
+    None when coverage never fell silently. `bits[seq]` is the cell's bit in
+    each entry (coverage for a commitment, retracted for a notice)."""
+    covered_at = None
+    retracted = False
+    roster: Mapping[str, str] = {}
+    for seq in range(upto + 1):
+        entry = chain[seq]
+        if entry["schema"] == NOTICE_SCHEMA:
+            if bits[seq] and notice_valid(entry, roster):
+                retracted = True
+            continue
+        roster = entry.get("roster") or {}
+        if bits[seq]:
+            covered_at, retracted = seq, False
+        elif covered_at is not None and not retracted:
+            return (f"covered at seq {covered_at} and not at seq {seq}, "
+                    f"with no valid notice retracting it")
+    return None
+
+
+# ---------------------------------------------------------------------------
+# The person's check
+# ---------------------------------------------------------------------------
+def _void(why: str) -> Dict[str, Any]:
+    return {"verdict": VERDICT_VOID, "findings": [why]}
+
+
+def check_slip(slip: Mapping[str, Any], chain: Sequence[Mapping[str, Any]],
+               signer_pub: str) -> Dict[str, Any]:
+    """The verdict on one slip. Needs no database and no other person's data."""
+    broken = check_chain(chain, signer_pub)
+    if broken:
+        return _void(broken)
+    try:
+        names = list(slip["factors"])
+        sizes = [len(slip["cut_points"][n]) + 1 for n in names]
+        cell = [slip["bands"][n] for n in names]
+        index = cell_index(cell, sizes)
+        before, after = int(slip["before_seq"]), int(slip["after_seq"])
+        outcome = slip["outcome"]
+        proofs = slip["proofs"]
+    except (KeyError, TypeError, ValueError) as exc:
+        return _void(f"slip is malformed: {exc}")
+    if outcome not in ("favourable", "adverse"):
+        return _void("slip names no outcome this check knows")
+    if not (0 <= before < after < len(chain)):
+        return _void("slip names chain positions the chain does not hold")
+    if (chain[before]["schema"] != COMMITMENT_SCHEMA
+            or chain[after]["schema"] != COMMITMENT_SCHEMA):
+        return _void("slip names a notice where a commitment belongs")
+    grid = {"factors": names, "sizes": sizes}
+    bits: Dict[int, bool] = {}
+    for seq in range(after + 1):
+        entry = chain[seq]
+        if entry.get("grid") != grid:
+            return _void(f"seq {seq} commits to a different grid than the slip")
+        proof = proofs.get(str(seq)) if isinstance(proofs, Mapping) else None
+        if not isinstance(proof, Mapping):
+            return _void(f"no opening of my cell at seq {seq}")
+        bit, salt, path = proof.get("bit"), proof.get("salt"), proof.get("path")
+        if not isinstance(bit, bool) or not isinstance(salt, str) or not isinstance(path, list):
+            return _void(f"malformed opening at seq {seq}")
+        if root_from(leaf_hash(cell, bit, salt), index, path) != entry_root(entry):
+            return _void(f"opening of my cell fails at seq {seq}")
+        bits[seq] = bit
+
+    findings = []
+    if outcome == "adverse" and bits[before]:
+        findings.append(f"{FINDING_BREAK}: refused, but the bar committed at seq {before} "
+                        f"covers my case")
+    if outcome == "favourable" and not bits[after]:
+        findings.append(f"{FINDING_OMITTED}: approved, but the bar committed at seq {after} "
+                        f"does not cover my case")
+    if outcome == "adverse":
+        raised = coverage_raised(bits, chain, before)
+        if raised:
+            findings.append(f"{FINDING_RAISED}: my case was {raised}")
+    return {"verdict": VERDICT_FINDINGS if findings else VERDICT_CLEAN, "findings": findings}
+
+
+def main(argv: Sequence[str]) -> int:
+    if len(argv) != 4:
+        print("usage: bar_proofs.py SLIP.json CHAIN.json SIGNER_PUB.txt", file=sys.stderr)
+        return 2
+    with open(argv[1]) as fh:
+        slip = json.load(fh)
+    with open(argv[2]) as fh:
+        chain = json.load(fh)
+    with open(argv[3]) as fh:
+        signer_pub = fh.read().strip()
+    result = check_slip(slip, chain, signer_pub)
+    print(json.dumps(result))
+    return 0 if result["verdict"] == VERDICT_CLEAN else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

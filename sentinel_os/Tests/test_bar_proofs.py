@@ -1,0 +1,232 @@
+"""bar_proofs: the published bar and the person-side check, with no database.
+
+Builds small signed chains by hand over a 3 x 3 grid and checks each verdict
+the person can reach: CLEAN, BREAK, OMITTED, BAR_RAISED_WITHOUT_NOTICE, and
+VOID for anything that does not verify. Also pins the module's import
+boundary: standard library and `cryptography` only, so it can be copied out.
+"""
+import ast
+import copy
+import json
+import os
+import secrets
+import subprocess
+import sys
+
+import pytest
+
+import bar_proofs as bpf
+
+FACTORS = ["a", "b"]
+CUTS = {"a": [10, 20], "b": [5, 50]}
+SIZES = [3, 3]
+GRID = {"factors": FACTORS, "sizes": SIZES}
+CELLS = list(bpf.grid_cells(SIZES))
+SIGNER_PRIV, SIGNER_PUB = bpf.generate_keypair()
+R1 = bpf.generate_keypair()
+R2 = bpf.generate_keypair()
+ROSTER = {"r1": R1[1], "r2": R2[1]}
+
+
+class Chain:
+    """A hand-built chain plus the openings a signer would keep."""
+
+    def __init__(self, priv=SIGNER_PRIV):
+        self.entries, self.openings, self.priv = [], [], priv
+
+    def _seal(self, body, bits):
+        opening = [(bool(b), secrets.token_hex(8)) for b in bits]
+        root = bpf.tree_levels([bpf.leaf_hash(c, b, s) for c, (b, s) in zip(CELLS, opening)])[-1][0]
+        body = dict(body, seq=len(self.entries), counterparty="acme", grid=GRID,
+                    prev_digest=self.entries[-1]["digest"] if self.entries else bpf.GENESIS)
+        if body["schema"] == bpf.COMMITMENT_SCHEMA:
+            body["map_root"] = root
+        else:
+            body["retracted_root"] = root
+            terms = bpf.notice_terms(body)
+            body["reviewer_sigs"] = {name: bpf.sign(terms, key)
+                                     for name, key in body.pop("_signers").items()}
+        body["digest"] = bpf.entry_digest(body)
+        body["signer_sig"] = bpf.sign(bpf.entry_body(body), self.priv)
+        self.entries.append(body)
+        self.openings.append(opening)
+
+    def commit(self, covered, identity="lens:1.0"):
+        bits = [tuple(c) in covered for c in CELLS]
+        self._seal({"schema": bpf.COMMITMENT_SCHEMA, "lens_identity": identity,
+                    "roster": dict(ROSTER)}, bits)
+
+    def notice(self, retracted, signers):
+        bits = [tuple(c) in retracted for c in CELLS]
+        self._seal({"schema": bpf.NOTICE_SCHEMA, "from_identity": "lens:1.0",
+                    "to_identity": "lens:2.0", "reason": "tightening",
+                    "retracted_root": None, "_signers": signers}, bits)
+
+    def slip(self, cell, outcome, before, after):
+        i = bpf.cell_index(cell, SIZES)
+        proofs = {}
+        for seq in range(after + 1):
+            opening = self.openings[seq]
+            levels = bpf.tree_levels([bpf.leaf_hash(c, b, s)
+                                      for c, (b, s) in zip(CELLS, opening)])
+            bit, salt = opening[i]
+            proofs[str(seq)] = {"bit": bit, "salt": salt, "path": bpf.path_for(levels, i)}
+        return {"factors": FACTORS, "cut_points": CUTS,
+                "bands": dict(zip(FACTORS, cell)), "outcome": outcome,
+                "before_seq": before, "after_seq": after, "proofs": proofs}
+
+
+# Cells covered once an approval at (1, 1) is on record: everything at least as strong.
+UP_FROM_11 = {(x, y) for x in (1, 2) for y in (1, 2)}
+
+
+def _base():
+    ch = Chain()
+    ch.commit(set())
+    ch.commit(UP_FROM_11)
+    ch.commit(UP_FROM_11)
+    return ch
+
+
+def _tags(result):
+    return sorted(f.split(":")[0] for f in result["findings"])
+
+
+def test_module_imports_only_the_standard_library_and_cryptography():
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bar_proofs.py")
+    tree = ast.parse(open(path).read())
+    roots = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            roots |= {a.name.split(".")[0] for a in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            roots.add((node.module or "").split(".")[0])
+    stdlib = set(sys.stdlib_module_names)
+    assert {r for r in roots if r not in stdlib} == {"cryptography"}
+
+
+def test_merkle_opening_round_trips_for_every_cell_and_fails_when_altered():
+    leaves = [bpf.leaf_hash(c, i % 2 == 0, f"s{i}") for i, c in enumerate(CELLS)]
+    levels = bpf.tree_levels(leaves)
+    root = levels[-1][0]
+    for i, cell in enumerate(CELLS):
+        path = bpf.path_for(levels, i)
+        assert bpf.root_from(leaves[i], i, path) == root
+        assert bpf.root_from(bpf.leaf_hash(cell, i % 2 != 0, f"s{i}"), i, path) != root
+
+
+@pytest.mark.parametrize("cell", [[3, 0], [-1, 0], [0], [True, 0], ["1", 0]])
+def test_a_cell_outside_the_grid_is_refused(cell):
+    with pytest.raises(ValueError):
+        bpf.cell_index(cell, SIZES)
+
+
+def test_honest_slips_are_clean():
+    ch = _base()
+    assert bpf.check_slip(ch.slip([2, 2], "favourable", 1, 2), ch.entries, SIGNER_PUB)["verdict"] == "CLEAN"
+    assert bpf.check_slip(ch.slip([0, 2], "adverse", 1, 2), ch.entries, SIGNER_PUB)["verdict"] == "CLEAN"
+
+
+def test_a_refusal_the_bar_covers_is_a_break():
+    ch = _base()
+    out = bpf.check_slip(ch.slip([2, 2], "adverse", 1, 2), ch.entries, SIGNER_PUB)
+    assert out["verdict"] == "FINDINGS" and _tags(out) == ["BREAK"]
+
+
+def test_an_approval_the_bar_after_does_not_cover_is_omitted():
+    ch = _base()
+    out = bpf.check_slip(ch.slip([0, 0], "favourable", 1, 2), ch.entries, SIGNER_PUB)
+    assert _tags(out) == ["OMITTED"]
+
+
+def test_coverage_lost_without_a_notice_is_a_raised_bar():
+    ch = _base()
+    ch.commit(set(), identity="lens:2.0")
+    ch.commit(set(), identity="lens:2.0")
+    out = bpf.check_slip(ch.slip([1, 1], "adverse", 3, 4), ch.entries, SIGNER_PUB)
+    assert _tags(out) == ["BAR_RAISED_WITHOUT_NOTICE"]
+
+
+def test_a_quorum_notice_clears_the_raise_and_nothing_else():
+    ch = _base()
+    ch.notice(UP_FROM_11, {"r1": R1[0], "r2": R2[0]})
+    ch.commit(set(), identity="lens:2.0")
+    ch.commit(set(), identity="lens:2.0")
+    assert bpf.check_slip(ch.slip([1, 1], "adverse", 4, 5), ch.entries, SIGNER_PUB)["verdict"] == "CLEAN"
+    # a refusal the earlier bar covered, made before the notice, is still a break
+    assert _tags(bpf.check_slip(ch.slip([2, 2], "adverse", 1, 2), ch.entries, SIGNER_PUB)) == ["BREAK"]
+
+
+@pytest.mark.parametrize("signers", ["one_reviewer", "outsiders", "same_reviewer_twice"])
+def test_a_notice_without_a_roster_quorum_does_not_clear_the_raise(signers):
+    outsider = bpf.generate_keypair()
+    keys = {"one_reviewer": {"r1": R1[0]},
+            "outsiders": {"r1": outsider[0], "r2": bpf.generate_keypair()[0]},
+            "same_reviewer_twice": {"r1": R1[0], "x": R1[0]}}[signers]
+    ch = _base()
+    ch.notice(UP_FROM_11, keys)
+    ch.commit(set(), identity="lens:2.0")
+    ch.commit(set(), identity="lens:2.0")
+    out = bpf.check_slip(ch.slip([1, 1], "adverse", 4, 5), ch.entries, SIGNER_PUB)
+    assert _tags(out) == ["BAR_RAISED_WITHOUT_NOTICE"]
+
+
+def test_a_notice_that_does_not_name_my_cell_does_not_clear_my_raise():
+    ch = _base()
+    ch.notice({(2, 2)}, {"r1": R1[0], "r2": R2[0]})
+    ch.commit(set(), identity="lens:2.0")
+    ch.commit(set(), identity="lens:2.0")
+    out = bpf.check_slip(ch.slip([1, 1], "adverse", 4, 5), ch.entries, SIGNER_PUB)
+    assert _tags(out) == ["BAR_RAISED_WITHOUT_NOTICE"]
+
+
+def test_an_edited_commitment_fails_its_signature():
+    ch = _base()
+    chain = copy.deepcopy(ch.entries)
+    chain[1]["map_root"] = bpf.sha256_hex(b"other")
+    assert bpf.check_chain(chain, SIGNER_PUB) == "BAD_DIGEST at seq 1"
+    chain[1]["digest"] = bpf.entry_digest(chain[1])
+    assert bpf.check_chain(chain, SIGNER_PUB) == "BAD_SIGNATURE at seq 1"
+    out = bpf.check_slip(ch.slip([2, 2], "favourable", 1, 2), chain, SIGNER_PUB)
+    assert out["verdict"] == "VOID"
+
+
+def test_a_chain_signed_by_another_key_or_reordered_is_void():
+    ch = _base()
+    assert bpf.check_chain(ch.entries, bpf.generate_keypair()[1]) == "BAD_SIGNATURE at seq 0"
+    swapped = [ch.entries[0], ch.entries[2], ch.entries[1]]
+    assert bpf.check_chain(swapped, SIGNER_PUB).startswith("BROKEN_CHAIN")
+
+
+def test_a_wrong_opening_or_a_different_grid_is_void():
+    ch = _base()
+    slip = ch.slip([2, 2], "adverse", 1, 2)
+    slip["proofs"]["1"]["bit"] = False
+    assert bpf.check_slip(slip, ch.entries, SIGNER_PUB)["verdict"] == "VOID"
+    slip = ch.slip([2, 2], "favourable", 1, 2)
+    slip["cut_points"] = {"a": [10], "b": [5, 50]}
+    assert bpf.check_slip(slip, ch.entries, SIGNER_PUB)["verdict"] == "VOID"
+    slip = ch.slip([2, 2], "favourable", 1, 2)
+    del slip["proofs"]["0"]
+    assert bpf.check_slip(slip, ch.entries, SIGNER_PUB)["verdict"] == "VOID"
+
+
+def test_slip_positions_must_be_commitments_in_order():
+    ch = _base()
+    assert bpf.check_slip(ch.slip([2, 2], "favourable", 2, 2), ch.entries, SIGNER_PUB)["verdict"] == "VOID"
+    ch.notice(set(), {"r1": R1[0], "r2": R2[0]})
+    ch.commit(UP_FROM_11)
+    assert bpf.check_slip(ch.slip([2, 2], "favourable", 3, 4), ch.entries, SIGNER_PUB)["verdict"] == "VOID"
+
+
+def test_the_file_runs_on_its_own_with_no_environment(tmp_path):
+    ch = _base()
+    for name, obj in (("slip.json", ch.slip([2, 2], "adverse", 1, 2)), ("chain.json", ch.entries)):
+        (tmp_path / name).write_text(json.dumps(obj))
+    (tmp_path / "pub.txt").write_text(SIGNER_PUB)
+    script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bar_proofs.py")
+    run = subprocess.run([sys.executable, "-I", script, str(tmp_path / "slip.json"),  # nosec B603 -- fixed argv, test-built files
+                          str(tmp_path / "chain.json"), str(tmp_path / "pub.txt")],
+                         capture_output=True, text=True, env={}, check=False)
+    assert run.returncode == 1
+    assert json.loads(run.stdout)["findings"][0].startswith("BREAK")
