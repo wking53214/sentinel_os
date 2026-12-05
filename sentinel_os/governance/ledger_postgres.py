@@ -15,6 +15,8 @@ from canonical_fields import (CONTRACT_CANONICAL_FIELDS,
                               ATTESTATION_POLICY_RECORD_KIND,
                               FLOOR_POLICY_RECORD_KIND,
                               REVIEWER_REVOCATION_RECORD_KIND,
+                              BAR_COMMITMENT_RECORD_KIND,
+                              BAR_NOTICE_RECORD_KIND,
                               attestation_policy_canonical)
 from cns.gate import GateOutcome, GatePosition, subject_digest as cns_subject_digest
 import os as _os_for_anchor  # noqa: E402  (aliased below; see _head_anchor_path)
@@ -1033,6 +1035,63 @@ class PostgreSQLLedger:
                     and data["reviewer"] not in revoked):
                 revoked.append(data["reviewer"])
         return revoked
+
+    def record_bar_entry(self, entry: Dict[str, Any], authorized_by: str) -> Dict[str, Any]:
+        """Append one signed entry of a counterparty's bar chain
+        (Precedent Transparency, bar_proofs.py): a commitment or a notice.
+
+        The entry is stored whole and hashed through the shared fixed form
+        in canonical_fields, so verify_chain and the twin recompute it with
+        no per-kind code. Refused unless it is the next entry of that
+        counterparty's chain: numbered one past the last, linked to its
+        digest, with an honest digest of its own. The ledger does not check
+        the signer's signature (it holds no pinned key); the person-side
+        check and the witness do. `authorized_by` names the signer service.
+        """
+        from bar_proofs import (COMMITMENT_SCHEMA, GENESIS, NOTICE_SCHEMA,  # lazy: cold path
+                                entry_digest)
+        if not isinstance(authorized_by, str) or not authorized_by.strip():
+            raise ValueError("record_bar_entry requires authorized_by")
+        if not isinstance(entry, dict) or entry.get("schema") not in (COMMITMENT_SCHEMA,
+                                                                       NOTICE_SCHEMA):
+            raise ValueError("record_bar_entry: not a bar commitment or notice")
+        counterparty, seq = entry.get("counterparty"), entry.get("seq")
+        if not isinstance(counterparty, str) or not counterparty.strip():
+            raise ValueError("record_bar_entry: the entry names no counterparty")
+        if entry_digest(entry) != entry.get("digest"):
+            raise ValueError("record_bar_entry: the entry's digest does not match its body")
+        chain = self.bar_chain(counterparty)
+        expected_seq = len(chain)
+        expected_prev = chain[-1]["digest"] if chain else GENESIS
+        if seq != expected_seq or entry.get("prev_digest") != expected_prev:
+            raise ValueError(
+                f"record_bar_entry: not the next entry of {counterparty}'s bar chain "
+                f"(expected seq {expected_seq} after {expected_prev[:16]})")
+        kind = (BAR_COMMITMENT_RECORD_KIND if entry["schema"] == COMMITMENT_SCHEMA
+                else BAR_NOTICE_RECORD_KIND)
+        identity = entry.get("lens_identity") or entry.get("to_identity") or counterparty
+        return self._append_contract_row(
+            record_kind=kind, cassette_version=str(identity),
+            canonical_extra={"bar_counterparty": counterparty, "seq": seq, "entry": entry},
+            finding=None, node="bar_signer",
+            reason=f"{kind} {seq} for {counterparty}",
+            cassette_hash=None, authorized_by=authorized_by)
+
+    def bar_chain(self, counterparty: str) -> List[Dict[str, Any]]:
+        """Every bar chain entry for `counterparty`, in row order. Read-only."""
+        conn = self.pool.getconn()
+        try:
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT data FROM ledger_entries
+                WHERE record_kind = ANY(%s) AND data->>'bar_counterparty' = %s
+                ORDER BY id ASC
+            """, ([BAR_COMMITMENT_RECORD_KIND, BAR_NOTICE_RECORD_KIND], counterparty))
+            found = cursor.fetchall()
+            conn.rollback()
+        finally:
+            self.pool.putconn(conn)
+        return [self._as_json(raw)["entry"] for (raw,) in found]
 
     def floor_enforced_since(self, floor: str) -> Optional[int]:
         """The id of the floor_policy row from which `floor` is enforced on
