@@ -17,8 +17,8 @@ What a person holds. A slip: their bands, their outcome, the chain positions
 before and after their decision, and, for every chain entry up to the one
 after, the opening of their own cell with its Merkle path.
 
-What the check says, from the slip, the public chain and the signer's pinned
-public key alone:
+What the check says, from the slip, the public chain and the pins alone (the
+counterparty and the signer's public key, held on the person's own authority):
   BREAK                      refused although the bar before covered the case
   OMITTED                    approved but the bar after does not cover the case
   BAR_RAISED_WITHOUT_NOTICE  refused after the case's cell lost coverage with
@@ -26,7 +26,7 @@ public key alone:
   VOID                       the chain or a proof does not verify
 
 This file imports only the standard library and `cryptography`, so it can be
-copied out and run on its own: `python bar_proofs.py SLIP CHAIN SIGNER_PUB`.
+copied out and run on its own: `python bar_proofs.py SLIP CHAIN PINS`.
 It does not show that the recorded facts were true, that every adverse
 decision was recorded, or that the factor list is fair.
 """
@@ -238,12 +238,29 @@ def notice_valid(notice: Mapping[str, Any], roster: Mapping[str, str]) -> bool:
     return len(good) >= NOTICE_QUORUM
 
 
-def check_chain(chain: Sequence[Mapping[str, Any]], signer_pub: str) -> Optional[str]:
+def pins_problem(pins: Any) -> Optional[str]:
+    """None when `pins` names what a checker holds on its own authority: the
+    counterparty whose bar it is checking and the signer's public key. A key
+    or a counterparty read from the chain or the slip proves nothing."""
+    if not isinstance(pins, Mapping):
+        return "the pins are not a mapping"
+    counterparty = pins.get("counterparty")
+    if not isinstance(counterparty, str) or not counterparty.strip():
+        return "the pins name no counterparty"
+    if not isinstance(pins.get("signer"), str) or not pins["signer"]:
+        return "the pins name no signer key"
+    return None
+
+
+def check_chain(chain: Sequence[Mapping[str, Any]], pins: Mapping[str, Any]) -> Optional[str]:
     """None when every entry is numbered in order, linked to the one before,
     carries an honest digest and verifies under the pinned signer key;
     otherwise the first problem."""
+    problem = pins_problem(pins)
+    if problem:
+        return f"BAD_PINS: {problem}"
+    signer_pub = pins["signer"]
     prev = GENESIS
-    counterparty = None
     grid = None
     for position, entry in enumerate(chain):
         if not isinstance(entry, Mapping):
@@ -252,10 +269,8 @@ def check_chain(chain: Sequence[Mapping[str, Any]], signer_pub: str) -> Optional
             return f"UNKNOWN_ENTRY at seq {position}"
         if entry.get("seq") != position or entry.get("prev_digest") != prev:
             return f"BROKEN_CHAIN at seq {position}"
-        if counterparty is None:
-            counterparty = entry.get("counterparty")
-        elif entry.get("counterparty") != counterparty:
-            return f"MIXED_COUNTERPARTY at seq {position}"
+        if entry.get("counterparty") != pins["counterparty"]:
+            return f"WRONG_COUNTERPARTY at seq {position}"
         # A cell is compared across entries by its position, so the grid
         # (factors, cut points, directions, on-cut rules) may never change
         # along one chain. Moving to a new grid would need a signed mapping
@@ -309,11 +324,15 @@ def _void(why: str) -> Dict[str, Any]:
 
 
 def check_slip(slip: Mapping[str, Any], chain: Sequence[Mapping[str, Any]],
-               signer_pub: str) -> Dict[str, Any]:
-    """The verdict on one slip. Needs no database and no other person's data."""
-    broken = check_chain(chain, signer_pub)
+               pins: Mapping[str, Any]) -> Dict[str, Any]:
+    """The verdict on one slip. Needs no database and no other person's data.
+    `pins` is what the person holds on their own authority: the counterparty
+    that decided their case and the signer's public key."""
+    broken = check_chain(chain, pins)
     if broken:
         return _void(broken)
+    if not isinstance(slip, Mapping) or slip.get("counterparty") != pins["counterparty"]:
+        return _void("the slip is not for the pinned counterparty")
     grid = chain[0]["grid"]
     try:
         names, sizes = grid["factors"], grid["sizes"]
@@ -360,15 +379,15 @@ def check_slip(slip: Mapping[str, Any], chain: Sequence[Mapping[str, Any]],
 
 def main(argv: Sequence[str]) -> int:
     if len(argv) != 4:
-        print("usage: bar_proofs.py SLIP.json CHAIN.json SIGNER_PUB.txt", file=sys.stderr)
+        print("usage: bar_proofs.py SLIP.json CHAIN.json PINS.json", file=sys.stderr)
         return 2
     with open(argv[1]) as fh:
         slip = json.load(fh)
     with open(argv[2]) as fh:
         chain = json.load(fh)
     with open(argv[3]) as fh:
-        signer_pub = fh.read().strip()
-    result = check_slip(slip, chain, signer_pub)
+        pins = json.load(fh)
+    result = check_slip(slip, chain, pins)
     print(json.dumps(result))
     return 0 if result["verdict"] == VERDICT_CLEAN else 1
 

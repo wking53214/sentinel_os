@@ -67,23 +67,23 @@ def _write(tmp_path, name, value):
 
 
 def test_an_honest_bundle_is_consistent_with_its_ledger(sealed):
-    out = vb.check(sealed["bundle"], sealed["signer"].public_key, sealed["rows"], sealed["clean_slip"])
+    out = vb.check(sealed["bundle"], sealed["signer"].pins, sealed["rows"], sealed["clean_slip"])
     assert out["verdict"] == vb.CONSISTENT, out["reasons"]
     assert [line.split(":")[0] for line in out["lines"]] == ["chain", "openings", "bar", "ledger", "slip"]
 
 
 def test_a_broken_promise_on_a_slip_is_reported(sealed):
-    out = vb.check(sealed["bundle"], sealed["signer"].public_key, slip=sealed["break_slip"])
+    out = vb.check(sealed["bundle"], sealed["signer"].pins, slip=sealed["break_slip"])
     assert out["verdict"] == vb.INCONSISTENT
     assert out["reasons"][0].startswith("slip: FINDINGS BREAK")
 
 
 def test_the_key_is_pinned_never_taken_from_the_bundle(sealed):
     other = bpf.generate_keypair()[1]
-    out = vb.check(sealed["bundle"], other)
+    out = vb.check(sealed["bundle"], dict(sealed["signer"].pins, signer=other))
     assert out["verdict"] == vb.INCONSISTENT
     assert out["reasons"][0].startswith("chain: the bundle names a signer key other")
-    out = vb.check(dict(sealed["bundle"], signer_public_key=other), other)
+    out = vb.check(dict(sealed["bundle"], signer_public_key=other), dict(sealed["signer"].pins, signer=other))
     assert out["reasons"] == ["chain: BAD_SIGNATURE at seq 0"]
 
 
@@ -100,7 +100,8 @@ def test_a_raised_bar_without_notice_is_found(sealed):
         e["signer_sig"] = bpf.sign(bpf.entry_body(e), priv)
         chain.append(e)
         openings.append(opening)
-    out = vb.check({"chain": chain, "openings": openings, "signer_public_key": pub}, pub)
+    out = vb.check({"chain": chain, "openings": openings, "signer_public_key": pub},
+                   {"counterparty": "acme", "signer": pub})
     assert out["verdict"] == vb.INCONSISTENT
     assert len(out["reasons"]) == 4
     assert all(bpf.FINDING_RAISED in r for r in out["reasons"])
@@ -109,12 +110,12 @@ def test_a_raised_bar_without_notice_is_found(sealed):
 def test_openings_the_chain_does_not_commit_to_are_refused(sealed):
     bundle = copy.deepcopy(sealed["bundle"])
     bundle["openings"][1][0]["bit"] = not bundle["openings"][1][0]["bit"]
-    out = vb.check(bundle, sealed["signer"].public_key)
+    out = vb.check(bundle, sealed["signer"].pins)
     assert out["reasons"] == ["openings: seq 1: openings do not match the committed root"]
 
 
 def test_a_bundle_that_is_not_the_ledgers_chain_is_refused(sealed):
-    pub = sealed["signer"].public_key
+    pub = sealed["signer"].pins
     shorter = dict(sealed["bundle"], chain=sealed["bundle"]["chain"][:-1],
                    openings=sealed["bundle"]["openings"][:-1])
     out = vb.check(shorter, pub, sealed["rows"])
@@ -130,7 +131,7 @@ def test_a_bundle_that_is_not_the_ledgers_chain_is_refused(sealed):
 def test_the_tool_runs_as_a_command_and_exits_zero_only_when_consistent(sealed, tmp_path):
     pub = sealed["signer"].public_key
     args = [sys.executable, TOOL, "--bundle", _write(tmp_path, "bundle.json", sealed["bundle"]),
-            "--signer-pub", pub, "--export", _write(tmp_path, "ledger.json", sealed["export"])]
+            "--signer-pub", pub, "--counterparty", "acme", "--export", _write(tmp_path, "ledger.json", sealed["export"])]
     done = subprocess.run(args + ["--slip", _write(tmp_path, "ok.json", sealed["clean_slip"])],  # nosec B603 -- fixed argument list, no shell
                           capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stdout + done.stderr

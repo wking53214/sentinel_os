@@ -27,6 +27,7 @@ SIGNER_PRIV, SIGNER_PUB = bpf.generate_keypair()
 R1 = bpf.generate_keypair()
 R2 = bpf.generate_keypair()
 ROSTER = {"r1": R1[1], "r2": R2[1]}
+PINS = {"counterparty": "acme", "signer": SIGNER_PUB}
 
 
 class Chain:
@@ -72,7 +73,7 @@ class Chain:
                                       for c, (b, s) in zip(CELLS, opening)])
             bit, salt = opening[i]
             proofs[str(seq)] = {"bit": bit, "salt": salt, "path": bpf.path_for(levels, i)}
-        return {"factors": FACTORS, "cut_points": CUTS,
+        return {"counterparty": "acme", "factors": FACTORS, "cut_points": CUTS,
                 "bands": dict(zip(FACTORS, cell)), "outcome": outcome,
                 "before_seq": before, "after_seq": after, "proofs": proofs}
 
@@ -124,19 +125,19 @@ def test_a_cell_outside_the_grid_is_refused(cell):
 
 def test_honest_slips_are_clean():
     ch = _base()
-    assert bpf.check_slip(ch.slip([2, 2], "favourable", 1, 2), ch.entries, SIGNER_PUB)["verdict"] == "CLEAN"
-    assert bpf.check_slip(ch.slip([0, 2], "adverse", 1, 2), ch.entries, SIGNER_PUB)["verdict"] == "CLEAN"
+    assert bpf.check_slip(ch.slip([2, 2], "favourable", 1, 2), ch.entries, PINS)["verdict"] == "CLEAN"
+    assert bpf.check_slip(ch.slip([0, 2], "adverse", 1, 2), ch.entries, PINS)["verdict"] == "CLEAN"
 
 
 def test_a_refusal_the_bar_covers_is_a_break():
     ch = _base()
-    out = bpf.check_slip(ch.slip([2, 2], "adverse", 1, 2), ch.entries, SIGNER_PUB)
+    out = bpf.check_slip(ch.slip([2, 2], "adverse", 1, 2), ch.entries, PINS)
     assert out["verdict"] == "FINDINGS" and _tags(out) == ["BREAK"]
 
 
 def test_an_approval_the_bar_after_does_not_cover_is_omitted():
     ch = _base()
-    out = bpf.check_slip(ch.slip([0, 0], "favourable", 1, 2), ch.entries, SIGNER_PUB)
+    out = bpf.check_slip(ch.slip([0, 0], "favourable", 1, 2), ch.entries, PINS)
     assert _tags(out) == ["OMITTED"]
 
 
@@ -144,7 +145,7 @@ def test_coverage_lost_without_a_notice_is_a_raised_bar():
     ch = _base()
     ch.commit(set(), identity="lens:2.0")
     ch.commit(set(), identity="lens:2.0")
-    out = bpf.check_slip(ch.slip([1, 1], "adverse", 3, 4), ch.entries, SIGNER_PUB)
+    out = bpf.check_slip(ch.slip([1, 1], "adverse", 3, 4), ch.entries, PINS)
     assert _tags(out) == ["BAR_RAISED_WITHOUT_NOTICE"]
 
 
@@ -153,9 +154,9 @@ def test_a_quorum_notice_clears_the_raise_and_nothing_else():
     ch.notice(UP_FROM_11, {"r1": R1[0], "r2": R2[0]})
     ch.commit(set(), identity="lens:2.0")
     ch.commit(set(), identity="lens:2.0")
-    assert bpf.check_slip(ch.slip([1, 1], "adverse", 4, 5), ch.entries, SIGNER_PUB)["verdict"] == "CLEAN"
+    assert bpf.check_slip(ch.slip([1, 1], "adverse", 4, 5), ch.entries, PINS)["verdict"] == "CLEAN"
     # a refusal the earlier bar covered, made before the notice, is still a break
-    assert _tags(bpf.check_slip(ch.slip([2, 2], "adverse", 1, 2), ch.entries, SIGNER_PUB)) == ["BREAK"]
+    assert _tags(bpf.check_slip(ch.slip([2, 2], "adverse", 1, 2), ch.entries, PINS)) == ["BREAK"]
 
 
 @pytest.mark.parametrize("signers", ["one_reviewer", "outsiders", "same_reviewer_twice"])
@@ -168,7 +169,7 @@ def test_a_notice_without_a_roster_quorum_does_not_clear_the_raise(signers):
     ch.notice(UP_FROM_11, keys)
     ch.commit(set(), identity="lens:2.0")
     ch.commit(set(), identity="lens:2.0")
-    out = bpf.check_slip(ch.slip([1, 1], "adverse", 4, 5), ch.entries, SIGNER_PUB)
+    out = bpf.check_slip(ch.slip([1, 1], "adverse", 4, 5), ch.entries, PINS)
     assert _tags(out) == ["BAR_RAISED_WITHOUT_NOTICE"]
 
 
@@ -177,7 +178,7 @@ def test_a_notice_that_does_not_name_my_cell_does_not_clear_my_raise():
     ch.notice({(2, 2)}, {"r1": R1[0], "r2": R2[0]})
     ch.commit(set(), identity="lens:2.0")
     ch.commit(set(), identity="lens:2.0")
-    out = bpf.check_slip(ch.slip([1, 1], "adverse", 4, 5), ch.entries, SIGNER_PUB)
+    out = bpf.check_slip(ch.slip([1, 1], "adverse", 4, 5), ch.entries, PINS)
     assert _tags(out) == ["BAR_RAISED_WITHOUT_NOTICE"]
 
 
@@ -185,49 +186,49 @@ def test_an_edited_commitment_fails_its_signature():
     ch = _base()
     chain = copy.deepcopy(ch.entries)
     chain[1]["map_root"] = bpf.sha256_hex(b"other")
-    assert bpf.check_chain(chain, SIGNER_PUB) == "BAD_DIGEST at seq 1"
+    assert bpf.check_chain(chain, PINS) == "BAD_DIGEST at seq 1"
     chain[1]["digest"] = bpf.entry_digest(chain[1])
-    assert bpf.check_chain(chain, SIGNER_PUB) == "BAD_SIGNATURE at seq 1"
-    out = bpf.check_slip(ch.slip([2, 2], "favourable", 1, 2), chain, SIGNER_PUB)
+    assert bpf.check_chain(chain, PINS) == "BAD_SIGNATURE at seq 1"
+    out = bpf.check_slip(ch.slip([2, 2], "favourable", 1, 2), chain, PINS)
     assert out["verdict"] == "VOID"
 
 
 def test_a_chain_signed_by_another_key_or_reordered_is_void():
     ch = _base()
-    assert bpf.check_chain(ch.entries, bpf.generate_keypair()[1]) == "BAD_SIGNATURE at seq 0"
+    assert bpf.check_chain(ch.entries, dict(PINS, signer=bpf.generate_keypair()[1])) == "BAD_SIGNATURE at seq 0"
     swapped = [ch.entries[0], ch.entries[2], ch.entries[1]]
-    assert bpf.check_chain(swapped, SIGNER_PUB).startswith("BROKEN_CHAIN")
+    assert bpf.check_chain(swapped, PINS).startswith("BROKEN_CHAIN")
 
 
 def test_a_wrong_opening_or_a_different_grid_is_void():
     ch = _base()
     slip = ch.slip([2, 2], "adverse", 1, 2)
     slip["proofs"]["1"]["bit"] = False
-    assert bpf.check_slip(slip, ch.entries, SIGNER_PUB)["verdict"] == "VOID"
+    assert bpf.check_slip(slip, ch.entries, PINS)["verdict"] == "VOID"
     slip = ch.slip([2, 2], "favourable", 1, 2)
     slip["bands"] = {"a": 3, "b": 2}
-    assert bpf.check_slip(slip, ch.entries, SIGNER_PUB)["verdict"] == "VOID"
+    assert bpf.check_slip(slip, ch.entries, PINS)["verdict"] == "VOID"
     slip = ch.slip([2, 2], "favourable", 1, 2)
     del slip["proofs"]["0"]
-    assert bpf.check_slip(slip, ch.entries, SIGNER_PUB)["verdict"] == "VOID"
+    assert bpf.check_slip(slip, ch.entries, PINS)["verdict"] == "VOID"
 
 
 def test_slip_positions_must_be_commitments_in_order():
     ch = _base()
-    assert bpf.check_slip(ch.slip([2, 2], "favourable", 2, 2), ch.entries, SIGNER_PUB)["verdict"] == "VOID"
+    assert bpf.check_slip(ch.slip([2, 2], "favourable", 2, 2), ch.entries, PINS)["verdict"] == "VOID"
     ch.notice(set(), {"r1": R1[0], "r2": R2[0]})
     ch.commit(UP_FROM_11)
-    assert bpf.check_slip(ch.slip([2, 2], "favourable", 3, 4), ch.entries, SIGNER_PUB)["verdict"] == "VOID"
+    assert bpf.check_slip(ch.slip([2, 2], "favourable", 3, 4), ch.entries, PINS)["verdict"] == "VOID"
 
 
 def test_the_file_runs_on_its_own_with_no_environment(tmp_path):
     ch = _base()
     for name, obj in (("slip.json", ch.slip([2, 2], "adverse", 1, 2)), ("chain.json", ch.entries)):
         (tmp_path / name).write_text(json.dumps(obj))
-    (tmp_path / "pub.txt").write_text(SIGNER_PUB)
+    (tmp_path / "pins.json").write_text(json.dumps(PINS))
     script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bar_proofs.py")
     run = subprocess.run([sys.executable, "-I", script, str(tmp_path / "slip.json"),  # nosec B603 -- fixed argv, test-built files
-                          str(tmp_path / "chain.json"), str(tmp_path / "pub.txt")],
+                          str(tmp_path / "chain.json"), str(tmp_path / "pins.json")],
                          capture_output=True, text=True, env={}, check=False)
     assert run.returncode == 1
     assert json.loads(run.stdout)["findings"][0].startswith("BREAK")
@@ -239,8 +240,8 @@ def test_a_chain_whose_grid_changes_is_refused():
     chain[2]["grid"] = {"factors": FACTORS, "sizes": [3, 4]}
     chain[2]["digest"] = bpf.entry_digest(chain[2])
     chain[2]["signer_sig"] = bpf.sign(bpf.entry_body(chain[2]), SIGNER_PRIV)
-    assert bpf.check_chain(chain, SIGNER_PUB) == "GRID_CHANGED at seq 2"
-    out = bpf.check_slip(ch.slip([2, 2], "favourable", 0, 1), chain, SIGNER_PUB)
+    assert bpf.check_chain(chain, PINS) == "GRID_CHANGED at seq 2"
+    out = bpf.check_slip(ch.slip([2, 2], "favourable", 0, 1), chain, PINS)
     assert out == {"verdict": "VOID", "findings": ["GRID_CHANGED at seq 2"]}
 
 
@@ -250,11 +251,11 @@ def test_the_cut_points_are_signed_so_moving_one_is_a_grid_change():
     chain[2]["grid"] = dict(GRID, cut_points={"a": [30, 40], "b": [5, 50]})
     chain[2]["digest"] = bpf.entry_digest(chain[2])
     chain[2]["signer_sig"] = bpf.sign(bpf.entry_body(chain[2]), SIGNER_PRIV)
-    assert bpf.check_chain(chain, SIGNER_PUB) == "GRID_CHANGED at seq 2"
+    assert bpf.check_chain(chain, PINS) == "GRID_CHANGED at seq 2"
     # the slip's own copy of the cut points is never read
     slip = ch.slip([2, 2], "favourable", 1, 2)
     slip["cut_points"] = {"a": [0], "b": [0]}
-    assert bpf.check_slip(slip, ch.entries, SIGNER_PUB)["verdict"] == "CLEAN"
+    assert bpf.check_slip(slip, ch.entries, PINS)["verdict"] == "CLEAN"
 
 
 @pytest.mark.parametrize("bad", [
@@ -263,3 +264,24 @@ def test_the_cut_points_are_signed_so_moving_one_is_a_grid_change():
 def test_an_incomplete_or_disordered_grid_is_refused(bad):
     assert bpf.grid_problem(dict(GRID, **bad)) is not None
     assert bpf.grid_problem(GRID) is None
+
+
+def test_the_counterparty_is_pinned_by_the_person_never_read_from_the_chain():
+    ch = _base()
+    slip = ch.slip([2, 2], "adverse", 1, 2)
+    assert _tags(bpf.check_slip(slip, ch.entries, PINS)) == ["BREAK"]
+    other = Chain()
+    other.commit(set())
+    other.commit(set())
+    prev = bpf.GENESIS
+    for e in other.entries:
+        e.update(counterparty="zenith", prev_digest=prev)
+        e["digest"] = prev = bpf.entry_digest(e)
+        e["signer_sig"] = bpf.sign(bpf.entry_body(e), SIGNER_PRIV)
+    # the same key's chain for another counterparty is refused, not read as mine
+    assert bpf.check_chain(other.entries, PINS) == "WRONG_COUNTERPARTY at seq 0"
+    assert bpf.check_slip(slip, other.entries, PINS)["verdict"] == "VOID"
+    # and a slip for acme checked under zenith's pins is refused too
+    out = bpf.check_slip(slip, other.entries, dict(PINS, counterparty="zenith"))
+    assert out == {"verdict": "VOID", "findings": ["the slip is not for the pinned counterparty"]}
+    assert bpf.check_chain(ch.entries, {"signer": SIGNER_PUB}).startswith("BAD_PINS")

@@ -85,6 +85,11 @@ class BarSigner:
         os.makedirs(self._dir, mode=0o700, exist_ok=True)
         self._pending_notice: Optional[Dict[str, Any]] = None
 
+    @property
+    def pins(self) -> Dict[str, str]:
+        """What a checker pins for this counterparty (bar_proofs.check_chain)."""
+        return {"counterparty": self.counterparty, "signer": self.public_key}
+
     @classmethod
     def from_env(cls, ledger, profile: Mapping[str, Any], counterparty: str,
                  env: Optional[Mapping[str, str]] = None) -> "BarSigner":
@@ -122,7 +127,7 @@ class BarSigner:
         chain = self.ledger.bar_chain(self.counterparty)
         head = self._read("head.json")
         if chain:
-            broken = bpf.check_chain(chain, self.public_key)
+            broken = bpf.check_chain(chain, self.pins)
             if broken:
                 raise SignerContinuityError(f"chain on the ledger is not this signer's: {broken}")
         remembered = (head or {}).get("digest", bpf.GENESIS)

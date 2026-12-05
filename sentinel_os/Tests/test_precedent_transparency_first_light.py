@@ -190,22 +190,22 @@ def _run(mode, state_dir):
 
     # What a person fetches: the public chain. What each person is handed: a slip.
     chain = harness.ledger.bar_chain(COUNTERPARTY)
-    seen["chain"], seen["signer_pub"] = chain, signer.public_key
+    seen["chain"], seen["pins"] = chain, signer.pins
     seen["verdicts"], seen["slips"] = {}, {}
     for row in harness.ledger.get_decisions(limit=10_000):
         eid = (row["input_data"] or {}).get("episode_id")
         if eid in seen["cases"]:
             slip = signer.slip(row, seen["cases"][eid]["identity"])
             seen["slips"][eid] = slip
-            seen["verdicts"][eid] = bpf.check_slip(slip, chain, signer.public_key)
-    seen["omitted_verdict"] = bpf.check_slip(seen["omitted_slip"], chain, signer.public_key)
+            seen["verdicts"][eid] = bpf.check_slip(slip, chain, signer.pins)
+    seen["omitted_verdict"] = bpf.check_slip(seen["omitted_slip"], chain, signer.pins)
     seen["bundle"] = signer.witness_bundle()
     conn = psycopg2.connect(connect_timeout=2, **RAW_PG_CONFIG)
     try:
         export = json.loads(json.dumps(export_ledger.export_rows(conn), default=str))
     finally:
         conn.close()
-    seen["witness"] = vb.check(seen["bundle"], signer.public_key, export["rows"])
+    seen["witness"] = vb.check(seen["bundle"], signer.pins, export["rows"])
     seen["verify_chain"] = harness.ledger.verify_chain()
     seen["rows"] = _chain()
     harness.shutdown()
@@ -302,7 +302,7 @@ def test_7_a_commitment_with_an_edited_bar_is_void(light):
     target = chain[slip["before_seq"]]
     target["map_root"] = bpf.sha256_hex(b"a lower bar")
     target["digest"] = bpf.entry_digest(target)
-    verdict = bpf.check_slip(slip, chain, seen["signer_pub"])
+    verdict = bpf.check_slip(slip, chain, seen["pins"])
     assert verdict["verdict"] == bpf.VERDICT_VOID
     assert "BAD_SIGNATURE" in json.dumps(verdict)
 
@@ -321,8 +321,8 @@ def test_9_the_slip_checker_runs_isolated_with_an_empty_environment(light, tmp_p
     seen = light["roster"]
     chain = tmp_path / "chain.json"
     chain.write_text(json.dumps(seen["chain"]))
-    pub = tmp_path / "pub.txt"
-    pub.write_text(seen["signer_pub"])
+    pub = tmp_path / "pins.json"
+    pub.write_text(json.dumps(seen["pins"]))
     for eid, code in (("PT-000", 0), ("PT-FAULT-A", 1)):
         slip = tmp_path / f"{eid}.json"
         slip.write_text(json.dumps(seen["slips"][eid]))

@@ -24,8 +24,8 @@ It prints one line per question and ends with exactly one of
 
 Exit code zero only on CONSISTENT.
 
-    python3 tools/verify_bar.py --bundle bundle.json --signer-pub <base64 key>
-    python3 tools/verify_bar.py --bundle bundle.json --signer-pub <key> \\
+    python3 tools/verify_bar.py --bundle bundle.json --counterparty acme --signer-pub <key>
+    python3 tools/verify_bar.py --bundle bundle.json --counterparty acme --signer-pub <key> \\
         --export ledger.json --slip slip.json
 
 The key is never read from the bundle: a bundle that names its own key
@@ -81,7 +81,7 @@ def ledger_chain(rows: List[Dict[str, Any]], counterparty: str) -> List[Dict[str
             and _data(row).get("bar_counterparty") == counterparty]
 
 
-def check(bundle: Dict[str, Any], signer_pub: str,
+def check(bundle: Dict[str, Any], pins: Dict[str, str],
           rows: Optional[List[Dict[str, Any]]] = None,
           slip: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     lines: List[str] = []
@@ -96,9 +96,10 @@ def check(bundle: Dict[str, Any], signer_pub: str,
         fail("chain: the bundle carries no chain")
         return {"verdict": INCONSISTENT, "lines": lines, "reasons": reasons}
     named = bundle.get("signer_public_key")
+    signer_pub = pins.get("signer") if isinstance(pins, dict) else None
     if named is not None and named != signer_pub:
         fail("chain: the bundle names a signer key other than the pinned one")
-    broken = bpf.check_chain(chain, signer_pub)
+    broken = bpf.check_chain(chain, pins)
     if broken:
         fail(f"chain: {broken}")
     else:
@@ -119,7 +120,7 @@ def check(bundle: Dict[str, Any], signer_pub: str,
                 lines.append("bar: ok, no cell's coverage fell without a quorum notice")
 
     if rows is not None:
-        held = ledger_chain(rows, chain[0].get("counterparty"))
+        held = ledger_chain(rows, pins["counterparty"])
         entries = [_data(row).get("entry") for row in held]
         if entries != chain:
             fail(f"ledger: the export holds {len(held)} bar rows for this counterparty "
@@ -133,7 +134,7 @@ def check(bundle: Dict[str, Any], signer_pub: str,
                 lines.append(f"ledger: ok, the chain is the export's {len(held)} bar rows")
 
     if slip is not None:
-        result = bpf.check_slip(slip, chain, signer_pub)
+        result = bpf.check_slip(slip, chain, pins)
         if result.get("verdict") == bpf.VERDICT_CLEAN:
             lines.append("slip: CLEAN")
         else:
@@ -162,12 +163,15 @@ def main(argv=None) -> int:
     ap.add_argument("--bundle", required=True, help="witness bundle JSON (bar_signer.witness_bundle)")
     ap.add_argument("--signer-pub", required=True,
                     help="base64 Ed25519 public key of the signer, pinned by you, never read from the bundle")
+    ap.add_argument("--counterparty", required=True,
+                    help="the counterparty whose bar this is, pinned by you, never read from the bundle")
     ap.add_argument("--export", help="ledger export JSON (scripts/export_ledger.py) to match the chain against")
     ap.add_argument("--slip", help="one person's slip (JSON) to check against the chain")
     args = ap.parse_args(argv)
     rows = load_export(args.export) if args.export else None
     slip = _load(args.slip) if args.slip else None
-    result = check(_load(args.bundle), args.signer_pub.strip(), rows, slip)
+    pins = {"counterparty": args.counterparty, "signer": args.signer_pub.strip()}
+    result = check(_load(args.bundle), pins, rows, slip)
     print("\n".join(report(result)))
     return 0 if result["verdict"] == CONSISTENT else 1
 

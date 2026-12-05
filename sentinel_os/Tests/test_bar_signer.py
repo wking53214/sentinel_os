@@ -69,15 +69,15 @@ def test_commitments_seal_what_the_rows_hold_and_slips_check(ledger, tmp_path):
     signer.commit(IDENTITY, ROSTER)
 
     bundle = signer.witness_bundle()
-    assert bpf.check_chain(bundle["chain"], signer.public_key) is None
+    assert bpf.check_chain(bundle["chain"], signer.pins) is None
     covered = {tuple(c) for c, o in zip(bpf.grid_cells([3, 3]), bundle["openings"][2]) if o["bit"]}
     assert covered == {(x, y) for x in (1, 2) for y in (0, 1)}
     assert pt.raised_cells(bundle["chain"], bundle["openings"]) == []
 
     chain = ledger.bar_chain("acme")
-    assert bpf.check_slip(signer.slip(approved, IDENTITY), chain, signer.public_key)["verdict"] == "CLEAN"
-    assert bpf.check_slip(signer.slip(clean_refusal, IDENTITY), chain, signer.public_key)["verdict"] == "CLEAN"
-    out = bpf.check_slip(signer.slip(refused, IDENTITY), chain, signer.public_key)
+    assert bpf.check_slip(signer.slip(approved, IDENTITY), chain, signer.pins)["verdict"] == "CLEAN"
+    assert bpf.check_slip(signer.slip(clean_refusal, IDENTITY), chain, signer.pins)["verdict"] == "CLEAN"
+    out = bpf.check_slip(signer.slip(refused, IDENTITY), chain, signer.pins)
     assert out["findings"][0].startswith("BREAK")
     assert ledger.verify_chain()["ok"] is True
 
