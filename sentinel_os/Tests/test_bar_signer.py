@@ -605,3 +605,44 @@ def test_the_twin_recomputes_every_commitment_from_its_replica(ledger, tmp_path)
     entry = signer.commit(IDENTITY, ROSTER)
     assert [b for b, _ in signer._openings(entry["seq"])["opening"]] == honest
     assert len(ledger.bar_chain("acme")) == 2
+
+
+def test_a_refusal_against_a_bar_missing_an_approval_is_flagged(ledger, tmp_path):
+    """Round 4, R4-4 (owner decision 3(a)): refusals between an approval and
+    the next commitment were never a finding, so the operator's cadence
+    exempted them. The ledger flags them; it never blocks."""
+    signer = _signer(ledger, tmp_path)
+    signer.commit(IDENTITY, ROSTER)
+    _decide(ledger, 1, {"x": 1, "y": 1}, "favourable")
+    refused = _decide(ledger, 2, {"x": 2, "y": 0}, "adverse")       # recorded, not blocked
+    assert refused["output"]["bar_not_current"] == ["acme"]
+    signer.commit(IDENTITY, ROSTER)
+    later = _decide(ledger, 3, {"x": 2, "y": 0}, "adverse")
+    assert "bar_not_current" not in later["output"]
+    chain, pins = ledger.bar_chain("acme"), signer.pins
+
+    def verdict(row):
+        receipt = {"id": row["id"], "current_hash": row["current_hash"], "output": row["output"]}
+        return bpf.check_slip(signer.slip(row, IDENTITY), chain + ledger.bar_chain("acme")[len(chain):],
+                              pins, receipt)
+
+    signer.commit(IDENTITY, ROSTER)
+    chain = ledger.bar_chain("acme")
+    assert verdict(refused)["findings"] == [
+        "BAR_NOT_CURRENT: refused against the bar at seq 0 while an approval made since it was "
+        "not yet committed"]
+    assert verdict(later)["findings"][0].startswith("BREAK")
+    # an exception approval (not binding) moves no bar and flags nothing
+    record = GovernanceDecisionRecord(
+        action_type="governance_decision", node="mortgage", cassette_version="mortgage:t:1",
+        input_data={"episode_id": "E4"}, policy_parameters={"governance_trigger": 1},
+        reasoning="test", output={"approved": True, "live_lenses": {IDENTITY: {
+            "bands": {"x": 0, "y": 0}, "outcome": "favourable", "binding": False,
+            "status": "exception_acknowledged"}}})
+    ledger.append_decision(record)
+    assert "bar_not_current" not in _decide(ledger, 5, {"x": 0, "y": 0}, "adverse")["output"]
+    with pytest.raises(ValueError, match="'bar_not_current' entry"):
+        ledger.append_decision(GovernanceDecisionRecord(
+            action_type="governance_decision", node="mortgage", cassette_version="mortgage:t:1",
+            input_data={"episode_id": "E6"}, policy_parameters={"governance_trigger": 1},
+            reasoning="test", output={"approved": False, "bar_not_current": []}))

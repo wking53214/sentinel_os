@@ -1148,6 +1148,40 @@ class PostgreSQLLedger:
                 heads[counterparty] = {"seq": entry["seq"], "digest": entry["digest"]}
         return heads
 
+    def _bar_not_current_with(self, cursor, counterparties: Any) -> List[str]:
+        """The counterparties, of `counterparties`, with a binding approval
+        under one of their lenses recorded after their last commitment's
+        last_row_id: a decision stamped now is judged against a bar that
+        does not yet hold that approval (round 4, R4-4; owner decision 3(a)).
+        Report mode never blocks, so this is a flag on the decision, not a
+        refusal."""
+        from regulatory_cassettes.binding_precedent import counterparty_of  # lazy: lens module
+        stale: List[str] = []
+        for counterparty in sorted(counterparties):
+            cursor.execute("""
+                SELECT data FROM ledger_entries
+                WHERE record_kind = %s AND data->>'bar_counterparty' = %s
+                ORDER BY id DESC LIMIT 1
+            """, (BAR_COMMITMENT_RECORD_KIND, counterparty))
+            found = cursor.fetchone()
+            if found is None:
+                continue
+            sealed_to = self._as_json(found[0])["entry"].get("last_row_id")
+            cursor.execute("""
+                SELECT decision_output FROM ledger_entries
+                WHERE record_kind = 'governance_decision' AND id > %s
+                ORDER BY id ASC
+            """, (sealed_to if isinstance(sealed_to, int) else 0,))
+            for (raw,) in cursor.fetchall():
+                lenses = (self._as_json(raw) or {}).get("live_lenses") if raw is not None else None
+                if isinstance(lenses, dict) and any(
+                        counterparty_of(identity) == counterparty and isinstance(entry, dict)
+                        and entry.get("binding") is True and entry.get("outcome") == "favourable"
+                        for identity, entry in lenses.items()):
+                    stale.append(counterparty)
+                    break
+        return stale
+
     def bar_chain(self, counterparty: str) -> List[Dict[str, Any]]:
         """Every bar chain entry for `counterparty`, in row order. Read-only."""
         conn = self.pool.getconn()
@@ -1358,10 +1392,11 @@ class PostgreSQLLedger:
         # The bar heads are stamped below, under the append lock, by the
         # ledger; a caller-supplied entry is refused for the same reason as
         # "gate" above (Precedent Transparency, RT-1).
-        if "bar_heads" in record.output:
-            raise ValueError(
-                "Governance decision rejected: output already carries a "
-                "'bar_heads' entry; the ledger records the bar heads itself")
+        for stamped in ("bar_heads", "bar_not_current"):
+            if stamped in record.output:
+                raise ValueError(
+                    f"Governance decision rejected: output already carries a "
+                    f"'{stamped}' entry; the ledger records the bar heads itself")
         output = dict(record.output)
         output["gate"] = {
             "name": record.cassette_version,
@@ -1478,6 +1513,9 @@ class PostgreSQLLedger:
             bar_heads = self._bar_heads_with(cursor, output.get("live_lenses"))
             if bar_heads:
                 output["bar_heads"] = bar_heads
+                stale = self._bar_not_current_with(cursor, bar_heads)
+                if stale:
+                    output["bar_not_current"] = stale
 
             cursor.execute("""
                 SELECT current_hash FROM ledger_entries

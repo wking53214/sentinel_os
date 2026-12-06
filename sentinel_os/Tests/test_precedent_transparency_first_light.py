@@ -386,7 +386,16 @@ def test_9_the_slip_checker_runs_isolated_with_an_empty_environment(light, tmp_p
 def test_10_a_slip_is_held_to_the_persons_own_decision_row(light, tmp_path):
     for mode in MODES:
         seen = light[mode]
-        assert seen["receipt_verdicts"] == seen["verdicts"], mode
+        # With the receipt, a refusal the ledger flagged (Step 37) adds BAR_NOT_CURRENT.
+        assert seen["receipt_verdicts"].keys() == seen["verdicts"].keys(), mode
+        for eid, got in seen["receipt_verdicts"].items():
+            flagged = (seen["slips"][eid]["outcome"] == "adverse" and COUNTERPARTY in
+                       (seen["receipts"][eid]["output"].get("bar_not_current") or []))
+            rest = [f for f in got["findings"] if not f.startswith(bpf.FINDING_NOT_CURRENT)]
+            assert rest == seen["verdicts"][eid]["findings"], (mode, eid)
+            assert (len(rest) < len(got["findings"])) == flagged, (mode, eid)
+            assert got["verdict"] == (bpf.VERDICT_FINDINGS if got["findings"] else
+                                      seen["verdicts"][eid]["verdict"]), (mode, eid)
         for eid, receipt in seen["receipts"].items():
             assert receipt["output"]["bar_heads"][COUNTERPARTY] == seen["slips"][eid]["bar_head"]
     seen = light["roster"]
@@ -401,7 +410,9 @@ def test_10_a_slip_is_held_to_the_persons_own_decision_row(light, tmp_path):
     done = subprocess.run([sys.executable, "-I", CHECKER] + [str(files[n]) for n in  # nosec B603 -- fixed argument list, no shell
                            ("slip", "chain", "pins", "receipt")],
                           capture_output=True, text=True, timeout=60, env={}, cwd=str(tmp_path))
-    assert done.returncode == 1 and _findings(json.loads(done.stdout)) == [bpf.FINDING_BREAK]
+    flagged = COUNTERPARTY in (seen["receipts"]["PT-FAULT-A"]["output"].get("bar_not_current") or [])
+    assert done.returncode == 1 and _findings(json.loads(done.stdout)) == (
+        [bpf.FINDING_BREAK] + ([bpf.FINDING_NOT_CURRENT] if flagged else []))
 
 
 def test_11_a_roster_changes_only_by_its_own_quorum(light):

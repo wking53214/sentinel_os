@@ -37,6 +37,8 @@ counterparty and the signer's public key, held on the person's own authority):
   OMITTED                    approved but the bar after does not cover the case
   BAR_RAISED_WITHOUT_NOTICE  refused after the case's cell lost coverage with
                              no valid notice retracting it
+  BAR_NOT_CURRENT            (with the receipt) refused while an approval made
+                             since the bar in force was not yet committed
   VOID                       the chain or a proof does not verify
 
 This file imports only the standard library and `cryptography`, so it can be
@@ -71,6 +73,7 @@ FINDING_BREAK = "BREAK"
 FINDING_OMITTED = "OMITTED"
 FINDING_RAISED = "BAR_RAISED_WITHOUT_NOTICE"
 FINDING_NOT_CLOSED = "BAR_NOT_UPWARD_CLOSED"
+FINDING_NOT_CURRENT = "BAR_NOT_CURRENT"
 
 #: The fields of a notice that its reviewers sign. Its place in the chain
 #: (seq and the digest it follows) is among them, so a signed notice is good
@@ -697,6 +700,13 @@ def _check_slip(slip: Mapping[str, Any], chain: Sequence[Mapping[str, Any]],
             and not retracted_between(bits, chain, head["seq"], after)):
         findings.append(f"{FINDING_OMITTED}: approved, but the bar committed at seq {after} "
                         f"does not cover my case")
+    # The ledger flags a decision stamped while an approval under one of the
+    # counterparty's lenses was not yet committed: a refusal judged against
+    # that bar is a finding, never a block (R4-4, owner decision 3(a)).
+    if (outcome == "adverse" and receipt is not None
+            and pins["counterparty"] in ((receipt.get("output") or {}).get("bar_not_current") or [])):
+        findings.append(f"{FINDING_NOT_CURRENT}: refused against the bar at seq {head['seq']} while "
+                        f"an approval made since it was not yet committed")
     if outcome == "adverse":
         raised = coverage_raised(bits, chain, before)
         if raised:
