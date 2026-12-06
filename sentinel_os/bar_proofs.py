@@ -584,7 +584,8 @@ def _check_slip(slip: Mapping[str, Any], chain: Sequence[Mapping[str, Any]],
                 or receipt.get("current_hash") != slip.get("decision_row_hash")
                 or heads.get(pins["counterparty"]) != dict(head)
                 or not isinstance(mine, Mapping) or mine.get("bands") != slip.get("bands")
-                or mine.get("outcome") != slip.get("outcome")):
+                or mine.get("outcome") != slip.get("outcome")
+                or bool(mine.get("binding")) != slip.get("binding")):
             return _void("the slip does not match my receipt")
     grid = chain[0]["grid"]
     try:
@@ -598,6 +599,8 @@ def _check_slip(slip: Mapping[str, Any], chain: Sequence[Mapping[str, Any]],
         return _void(f"slip is malformed: {exc}")
     if outcome not in ("favourable", "adverse"):
         return _void("slip names no outcome this check knows")
+    if not isinstance(slip.get("binding"), bool):
+        return _void("slip does not say whether my decision binds the bar")
     if not (0 <= before < after < len(chain)):
         return _void("slip names chain positions the chain does not hold")
     if [before, after] != decision_positions(chain, head["seq"], row_id):
@@ -630,7 +633,9 @@ def _check_slip(slip: Mapping[str, Any], chain: Sequence[Mapping[str, Any]],
     if outcome == "adverse" and bits[before]:
         findings.append(f"{FINDING_BREAK}: refused, but the bar committed at seq {before} "
                         f"covers my case")
-    if outcome == "favourable" and not bits[after]:
+    # An approval the lens recorded as not binding (an acknowledged
+    # exception) never joins the bar, so its absence is no omission (R4-7).
+    if outcome == "favourable" and slip["binding"] and not bits[after]:
         findings.append(f"{FINDING_OMITTED}: approved, but the bar committed at seq {after} "
                         f"does not cover my case")
     if outcome == "adverse":

@@ -441,3 +441,28 @@ def test_a_slip_must_be_the_case_my_row_sealed(ledger, tmp_path):
                                       "x:acme_lending/mortgage:2.0", "", None, "a:/b:c"])
 def test_the_checker_reads_a_lens_identity_as_the_lens_does(identity):
     assert bpf.identity_counterparty(identity) == bp.counterparty_of(identity)
+
+
+def test_an_acknowledged_exception_approval_is_no_omission(ledger, tmp_path):
+    """Round 4, R4-7: an approval the lens recorded as not binding never
+    joins the bar; its slip read OMITTED."""
+    signer = _signer(ledger, tmp_path)
+    signer.commit(IDENTITY, ROSTER)
+    record = GovernanceDecisionRecord(
+        action_type="governance_decision", node="mortgage", cassette_version="mortgage:t:1",
+        input_data={"episode_id": "E1"}, policy_parameters={"governance_trigger": 1},
+        reasoning="test", output={"approved": True, "live_lenses": {IDENTITY: {
+            "bands": {"x": 0, "y": 2}, "outcome": "favourable", "binding": False,
+            "status": "exception_acknowledged", "reason": "hardship", "reviewer": "r1"}}})
+    ledger.append_decision(record)
+    approved = ledger.get_decisions(limit=1)[0]
+    signer.commit(IDENTITY, ROSTER)
+    chain, pins = ledger.bar_chain("acme"), signer.pins
+    receipt = {"id": approved["id"], "current_hash": approved["current_hash"], "output": approved["output"]}
+    slip = signer.slip(approved, IDENTITY)
+    assert slip["binding"] is False
+    assert bpf.check_slip(slip, chain, pins, receipt) == {"verdict": "CLEAN", "findings": []}
+    # the operator cannot call a binding approval an exception: the receipt says which it was
+    binding = signer._slip({"x": 0, "y": 2}, "favourable", 0, 1, approved["current_hash"],
+                           slip["bar_head"], approved["id"], IDENTITY, True)
+    assert bpf.check_slip(binding, chain, pins, receipt)["findings"] == ["the slip does not match my receipt"]
