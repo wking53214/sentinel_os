@@ -384,3 +384,27 @@ def test_state_left_open_is_closed_and_a_planted_link_is_never_followed(ledger, 
     assert outside.read_text() == "untouched"
     assert not os.path.lexists(tmp_path / "state" / "acme" / "head.json.tmp")
     assert json.loads((tmp_path / "state" / "acme" / "head.json").read_text())["seq"] == 0
+
+
+@pytest.mark.parametrize("reason", ["tight\x00ening", "tight\ud800ening"])
+def test_a_notice_that_could_not_be_stored_is_refused_before_anyone_signs_it(ledger, tmp_path, reason):
+    """Round 4, R4-9: the twin countersigned a notice the ledger could not
+    store, wedging both at that position for good."""
+    signer = _signer(ledger, tmp_path)
+    signer.commit(IDENTITY, ROSTER)
+    terms = signer.prepare_notice(IDENTITY, "binding_precedent:acme/precedent:2.0", reason)
+    with pytest.raises(WitnessRefusal, match="BAD_VALUE at seq 1"):
+        signer.record_notice({"r1": bpf.sign(terms, R1[0]), "r2": bpf.sign(terms, R2[0])})
+    assert signer.witness.chain()[-1]["seq"] == 0 and len(ledger.bar_chain("acme")) == 1
+    assert not (tmp_path / "state" / "acme" / "pending.json").exists()   # nothing left to retry
+    terms = signer.prepare_notice(IDENTITY, "binding_precedent:acme/precedent:2.0", "tightening")
+    signer.record_notice({"r1": bpf.sign(terms, R1[0]), "r2": bpf.sign(terms, R2[0])})
+    assert len(ledger.bar_chain("acme")) == 2
+
+
+@pytest.mark.parametrize("value", [-0.0, 1e16, float("inf"), float("nan")])
+def test_a_float_jsonb_would_rewrite_is_refused(value):
+    """Round 4, R4-8: JSONB gave -0.0 back as 0, so the stored entry no
+    longer matched its digest and the chain was wedged for good."""
+    assert bpf.unstorable({"grid": {"cut_points": {"a": [value, 20]}}})
+    assert not bpf.unstorable({"grid": {"cut_points": {"a": [0.5, 20.25, 0.0, 3]}}})

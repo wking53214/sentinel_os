@@ -52,7 +52,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
 
 import bar_proofs as bpf
 import precedent_transparency as pt
-from bar_witness import private_dir, write_private
+from bar_witness import WitnessRefusal, private_dir, write_private
 from governance.authorized_by_attestation import key_fingerprint
 from regulatory_cassettes import binding_precedent as bp
 
@@ -172,7 +172,7 @@ class BarSigner:
             pass                         # it was recorded; only the bookkeeping was lost
         elif len(chain) == seq and entry["prev_digest"] == (chain[-1]["digest"] if chain
                                                             else bpf.GENESIS):
-            entry["witness_sig"] = self.witness.countersign(entry)
+            entry["witness_sig"] = self._countersign(entry)
             self.ledger.record_bar_entry(entry, authorized_by=self.name)
             chain = chain + [entry]
         else:
@@ -211,12 +211,23 @@ class BarSigner:
         self._write(f"openings_{entry['seq']}.json",
                     dict(private or {}, opening=opening, last_row_id=body.get("last_row_id")))
         self._write("pending.json", {"entry": entry})
-        entry["witness_sig"] = self.witness.countersign(entry)
+        entry["witness_sig"] = self._countersign(entry)
         self._write("pending.json", {"entry": entry})
         self.ledger.record_bar_entry(entry, authorized_by=self.name)
         self._write("head.json", {"seq": entry["seq"], "digest": entry["digest"]})
         os.remove(self._path("pending.json"))
         return entry
+
+    def _countersign(self, entry: Mapping[str, Any]) -> str:
+        """The twin's countersignature. A refusal means the twin signed
+        nothing at this position, so the pending entry is dropped and the
+        signer can seal another; any other failure keeps it pending, since
+        the twin may have signed it."""
+        try:
+            return self.witness.countersign(entry)
+        except WitnessRefusal:
+            os.remove(self._path("pending.json"))
+            raise
 
     def _rows(self) -> List[Mapping[str, Any]]:
         rows = list(reversed(self.ledger.get_decisions(limit=READ_LIMIT)))

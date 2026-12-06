@@ -360,6 +360,32 @@ def pins_problem(pins: Any) -> Optional[str]:
     return None
 
 
+def unstorable(value: Any) -> bool:
+    """True when `value` holds something a JSONB column would not give back
+    exactly, so its digest would not match once stored, or would refuse: a
+    NUL or an unpaired surrogate in a string or key, a float that is not
+    finite, is negative zero or is written with an exponent, or a key that is
+    not a string. Such an entry is refused before anyone signs or records it
+    (round 4, R4-8 and R4-9)."""
+    if isinstance(value, str):
+        if "\x00" in value:
+            return True
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            return True
+        return False
+    if isinstance(value, float):
+        text = json.dumps(value)
+        return (not math.isfinite(value) or (value == 0 and math.copysign(1.0, value) < 0)
+                or "e" in text or "E" in text)
+    if isinstance(value, Mapping):
+        return any(not isinstance(k, str) or unstorable(k) or unstorable(v) for k, v in value.items())
+    if isinstance(value, (list, tuple)):
+        return any(unstorable(v) for v in value)
+    return False
+
+
 def check_chain(chain: Sequence[Mapping[str, Any]], pins: Mapping[str, Any]) -> Optional[str]:
     """None when every entry is numbered in order, linked to the one before,
     carries an honest digest and verifies under the pinned signer key, and the
@@ -387,6 +413,8 @@ def check_chain(chain: Sequence[Mapping[str, Any]], pins: Mapping[str, Any]) -> 
             return f"BROKEN_CHAIN at seq {position}"
         if entry.get("counterparty") != pins["counterparty"]:
             return f"WRONG_COUNTERPARTY at seq {position}"
+        if unstorable(entry):
+            return f"BAD_VALUE at seq {position}"
         # A cell is compared across entries by its position, so the grid
         # (factors, cut points, directions, on-cut rules) may never change
         # along one chain. Moving to a new grid would need a signed mapping
