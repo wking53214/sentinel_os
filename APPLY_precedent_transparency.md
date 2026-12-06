@@ -91,37 +91,61 @@ cassette labels carry, so no cassette version label changed (`test_cassette_vers
 3. The signer's state directory holds the openings (salts). Without them it cannot issue slips for past entries and
    refuses to sign again (its remembered head no longer matches). It must be backed up with the same care as the
    key. There is no recovery path yet.
-4. Each commitment reads every decision row in one read (up to 1,000,000; the signer refuses beyond that), so its cost
-   grows with the record.
+4. Each commitment reads every decision row in one read (up to 1,000,000; the signer refuses beyond that), and since
+   Step 36 so does the twin's recomputation of it, so its cost grows with the record. With a commitment after every
+   approval (owner decision 3(a), Step 38) the first light's 500 decisions take about 7 minutes per file run.
 5. An operator who withholds a slip, or a whole decision, from a person who never asks is not caught: only that person
    can tell, and only with a slip in hand.
 6. The witness checks that coverage never fell without a valid notice and, since Step 15, that every commitment is
-   upward closed (RT-3). It does not check that each commitment equals the bar the rows hold: a bar that is closed
-   but lower or higher than the rows' is not caught by `tools/verify_bar.py`; an examiner with the full export and
-   the lens profile can rerun `precedent_transparency.bar_bits`.
+   upward closed (RT-3). Since Step 36 (owner decision 1(a), R4-3) the twin recomputes every commitment before it
+   countersigns: from its own replica of the decision rows and the lens profile, the bits must be
+   `precedent_transparency.bar_bits` over the rows, and `last_row_id` must be current (at least every decision row
+   the replica holds). This holds only while the replica and the profile are the twin's own: a twin reading the
+   operator's database (as the tests do) checks nothing the operator cannot also change. `tools/verify_bar.py` alone
+   still does not recompute the bar; an examiner with the full export and the profile can rerun `bar_bits`.
 7. A lens version that changes the factor list, a cut point, a direction or an on-cut rule changes the grid. Until
    Step 9 only the factor list and sizes were signed, so moving a cut point under the same identity went unseen
    (RT-2). Steps 7 and 9 make the chain refuse any of these changes; moving a counterparty to a new grid needs a
    signed mapping between grids, which is not built.
 8. Until Step 16 the roster for a notice was whatever the last commitment named, so an operator could install its own
    roster in one commitment (RT-4). Now the first commitment names the genesis roster and the roster changes only by
-   a roster entry signed by a quorum of the roster it replaces. The genesis roster is still the signer's caller's
-   word, and the reviewers are not checked against the lens profile's reviewers.
+   a roster entry signed by a quorum of the roster it replaces. Since Step 35 (owner decision 2(a), R4-6) the
+   genesis roster is pinned outside the operator's hands: in the twin's configuration, in the ledger's
+   (`ICEBERG_BAR_PINNED_KEYS` carries `roster`) and in every checker's pins (`tools/verify_bar.py --roster`), and a
+   quorum is a majority of the roster, never fewer than two. Who writes those configurations is a deployment matter,
+   and the reviewers are not checked against the lens profile's reviewers.
 9. Without the person's receipt, a head the signer names falsely on a slip goes unseen by the person alone (asserted
    in `test_a_slip_must_use_the_commitments_the_decision_falls_between`). The receipt is the person's own decision
    row, which carries the head in its hashed output; with it, or with `tools/verify_bar.py --export`, the head is held
-   to the row. How a person obtains and authenticates their row (`tools/verify_receipts.py` checks it) is outside
-   this work, and the harness does not yet hand it to them.
+   to the row. Since Step 32 (R4-10) `tools/verify_bar.py --export` refuses a receipt row whose hash does not
+   recompute. `check_slip` takes the receipt as given: a person must first check their row against the anchored
+   chain (`tools/verify_receipts.py`). How a person obtains their row is outside this work, and the harness does not
+   yet hand it to them.
 10. The twin's countersignature defeats a split view only while the twin's key is outside the operator's hands. How
     the signer reaches the twin (the transport) is not built; the tests call it in process.
 11. Each screened decision costs one backward read per named counterparty to find its bar head; no index was added,
     so the cost grows with the rows written since that counterparty's last bar entry.
 12. The `last_row_id` each commitment publishes shows how many rows were written between commitments.
+13. `BAR_NOT_CURRENT` (Step 37, owner decision 3(a), R4-4) is a flag, never a block. The ledger counts any binding
+    approval under a lens of the counterparty after its last commitment, including one the bar already covered, and
+    an honest refusal stamped between an approval and the commitment the signer makes right after it is flagged too.
+    The finding says the bar a refusal was judged against was not current, not that the refusal broke precedent; it
+    needs the receipt.
+14. The twin refuses a commitment while its replica lags the signer, or has moved past it (a decision landed between
+    the signer's read and the countersignature). The signer drops the entry; nothing commits again on its own.
+15. A person's own bits across commitments, with upward closure and each commitment's `last_row_id`, can tell them
+    something about another decision (a cell covered right after a single approval). Not fixed (R4-11).
+16. Reviewers can open a notice's retracted root before signing (`BarSigner.notice_opening`,
+    `bar_proofs.retracted_cells`, Step 33, R4-15), but nothing makes them: a reviewer who signs the terms unopened
+    signs what the root says, not what the reason says.
+17. An approval the lens recorded as not binding (an acknowledged exception) never joins the bar and reads no OMITTED
+    (Step 31, R4-7). Whether an exception was justified is the reviewers' matter and is not checked here.
 
 ## Not independently checked
 
 No verifier other than the author has tested Steps 1 to 8. The Phase 0 conditions still stand before any merge: a
-third red-team round, no customer claims before a pilot, and an attorney's patent search.
+third red-team round, no customer claims before a pilot, and an attorney's patent search. Rounds 3 and 4 were run;
+round 4 found 15 issues, fixed in Steps 25 to 39 below, and a fifth round runs before any pull request.
 
 ## Red-team round 3 fixes (December 5, 2026)
 
@@ -191,3 +215,62 @@ Full suite (`pytest . ../tools`, as CI runs it, with PostgreSQL and Redis up) af
 the CI image, as after Step 6. The 22 skips are the existing skip sites, the same count as after Step 6; the six bar
 test files run with no skip.
 
+
+## Red-team round 4 fixes (December 6, 2026)
+
+A fresh reviewer, given the code after Step 24 and the same threat model (the operator holds the signer key and
+state and may call any signer or ledger method; it never holds the twin's key), reported 15 findings, R4-1 to
+R4-15: 4 High, 5 Medium, 6 Low. The report and its 38 attack tests are kept privately, outside this repository.
+The owner chose, on December 6, 2026: 1(a) the twin recomputes the bar from its own replica before it
+countersigns; 2(a) the genesis roster is pinned outside the lender's control; 3(a) the signer must commit after
+any approval that changes the bar before the next decision is stamped, which, because report mode never blocks or
+delays, is built as a ledger flag and a finding (`BAR_NOT_CURRENT`); 4(a) one step per fix, then a fifth round.
+
+| Step | Finding | What changed |
+|---|---|---|
+| 25 | R4-14 | A Merkle path must have the depth the grid's size gives, so a cell has one place in the tree. |
+| 26 | R4-2 | Every commitment names a whole `last_row_id` no earlier than the one before (`BAD_ROW_ID`). |
+| 27 | R4-8, R4-9 | An entry JSONB would not store exactly is refused before anyone signs (`BAD_VALUE`); the signer drops a pending entry the twin refused. |
+| 28 | R4-13 | A grid has at most 65,536 cells. |
+| 29 | R4-12 | The witness tool and the person's command line answer, never crash, on unreadable input. |
+| 30 | R4-1 | A slip names its lens; with a receipt, its cell and outcome must be the ones the row sealed. |
+| 31 | R4-7 | An acknowledged exception approval (not binding) reads no OMITTED; the slip's `binding` is held to the receipt. |
+| 32 | R4-10 | `tools/verify_bar.py --export` refuses a receipt row whose hash does not recompute. |
+| 33 | R4-15 | Reviewers can open a notice's retracted root before signing. |
+| 34 | R4-5 | A valid notice up to the head lowers the bar a refusal is judged against; a notice before the bar after excuses OMITTED; a lens the bar moved off commits no more; a notice first seals the decisions made since the last commitment. |
+| 35 | R4-6, decision 2(a) | The genesis roster is pinned (twin, ledger, checkers); a quorum is a majority. |
+| 36 | R4-3, decision 1(a) | The twin recomputes every commitment from its replica and requires `last_row_id` to be current. |
+| 37 | R4-4, decision 3(a) | The ledger stamps `bar_not_current` into a decision's hashed output; a refusal so flagged reads `BAR_NOT_CURRENT` with the receipt. |
+| 38 | | First light's honest operator commits after every approval; no receipt is flagged. |
+| 39 | | Documentation (this section, the limits above, the `COMPLIANCE.md` stamp sentence). |
+
+A decision row's hashed `output` gains a second ledger-written entry, `bar_not_current`, in the same existing hashed
+slot as `bar_heads` (rule 3); a caller-supplied one is refused. No column and no record kind was added.
+
+### Pre-existing tests edited (rule 6), by step
+
+All are in files this work created. No assertion was weakened; each edit supplies what the step now requires.
+
+- Step 26: `test_bar_ledger_rows.py`'s `_entry` helper gives commitments `last_row_id`;
+  `test_the_operator_cannot_install_its_own_roster` gives its hand-built commitment one.
+- Step 30: the signer's `_slip` takes the lens identity, so the two forged slips in `test_bar_signer.py` and the
+  first light's unrecorded-approval slip pass it; the `test_bar_proofs.py` chain helper's slips and the Step 25
+  test's slips name a lens of acme.
+- Step 31: both `test_bar_proofs.py` slip builders add `"binding": True`.
+- Step 34: `test_bar_signer.py`'s `_decide` takes an optional lens identity (default unchanged).
+- Step 35: pins and twins carry the genesis roster: `PINS` and two twin calls in `test_bar_proofs.py`; `_twin`, `_pin`
+  and the bad-name test in `test_bar_signer.py`; `PINNED` in `test_bar_ledger_rows.py`; the first light's twin and
+  pinned keys; in `test_verify_bar_tool.py`, two hand-made pins and `--roster` on the two command-line tests.
+- Step 36: the twin takes a replica and an opening: `_twin` and `_signer` pass the ledger and profile; the bad-name
+  and no-roster twin calls pass a replica; the two-entries-at-one-position test seals its second entry with a valid
+  opening; the path-depth test countersigns its hand-built entries with `_witness`; the grid-limit test passes an
+  empty replica; the first light's twin reads its own ledger connection.
+- Step 37: first light `test_10`: the receipt verdict is the slip-only verdict plus `BAR_NOT_CURRENT` exactly when
+  the refusal's receipt is flagged, and the command-line check expects the same.
+
+### Gates
+
+After each of Steps 25 to 38: the six bar test files (166 passed after Step 38), and after Steps 35 and 37, which
+changed `governance/ledger_postgres.py`, every test that imports a changed module (586 passed), with PostgreSQL and
+Redis up and any skip counted as a failure; `ruff check . ../tools` clean; `bandit -r . -c bandit.yaml` exit 0.
+`tools/doc_freshness.py` is FRESH with this record's commit.
