@@ -466,3 +466,23 @@ def test_an_acknowledged_exception_approval_is_no_omission(ledger, tmp_path):
     binding = signer._slip({"x": 0, "y": 2}, "favourable", 0, 1, approved["current_hash"],
                            slip["bar_head"], approved["id"], IDENTITY, True)
     assert bpf.check_slip(binding, chain, pins, receipt)["findings"] == ["the slip does not match my receipt"]
+
+
+def test_reviewers_open_the_retracted_root_before_signing(ledger, tmp_path):
+    """Round 4, R4-15: reviewers saw only the terms; the root behind them
+    could retract every covered cell while the reason named one."""
+    signer = _signer(ledger, tmp_path)
+    _decide(ledger, 1, {"x": 1, "y": 1}, "favourable")
+    signer.commit(IDENTITY, ROSTER)
+    v2 = "binding_precedent:acme/precedent:2.0"
+    terms = signer.prepare_notice(IDENTITY, v2, "retract cell (2, 2) only")
+    opening = signer.notice_opening()
+    shown = bpf.retracted_cells(terms, opening)
+    assert [1, 1] in shown and len(shown) > 1          # the root retracts more than the reason says
+    narrow = signer.prepare_notice(IDENTITY, v2, "retract cell (2, 2) only", retracted_cells=[(2, 2)])
+    assert bpf.retracted_cells(narrow, signer.notice_opening()) == [[2, 2]]
+    for bad in (opening, opening[:-1], [[1, s] for _, s in opening], "x"):
+        with pytest.raises(ValueError):
+            bpf.retracted_cells(narrow, bad)
+    with pytest.raises(ValueError):
+        bpf.retracted_cells(dict(narrow, grid={"sizes": "x"}), signer.notice_opening())

@@ -312,6 +312,14 @@ class BarSigner:
         self._pending_notice = {"terms": terms, "opening": opening}
         return dict(terms)
 
+    def notice_opening(self) -> List[List[Any]]:
+        """The opening of the prepared notice's retracted root, for the
+        reviewers: bar_proofs.retracted_cells(terms, opening) shows them
+        every cell they would retract before they sign (R4-15)."""
+        if self._pending_notice is None:
+            raise ValueError("bar signer: no notice prepared")
+        return [list(pair) for pair in self._pending_notice["opening"]]
+
     def record_notice(self, reviewer_sigs: Mapping[str, str]) -> Dict[str, Any]:
         """Record the prepared notice. Refused unless a quorum of the roster in
         force signed exactly its terms."""

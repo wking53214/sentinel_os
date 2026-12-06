@@ -503,6 +503,27 @@ def coverage_raised(bits: Mapping[int, bool], chain: Sequence[Mapping[str, Any]]
 # ---------------------------------------------------------------------------
 # The person's check
 # ---------------------------------------------------------------------------
+def retracted_cells(terms: Mapping[str, Any], opening: Any) -> List[List[int]]:
+    """The reviewer's check before signing a notice: open its retracted root
+    and return the cells it retracts. `opening` is [[bit, salt], ...], one
+    pair per grid cell in grid order. Raises ValueError unless the opening is
+    exactly the root the terms name, so a reviewer told "one cell" sees every
+    cell the root actually retracts (R4-15)."""
+    grid = terms.get("grid")
+    problem = grid_problem(grid)
+    if problem:
+        raise ValueError(f"notice terms: {problem}")
+    cells = list(grid_cells(grid["sizes"]))
+    if (not isinstance(opening, (list, tuple)) or len(opening) != len(cells)
+            or any(not isinstance(o, (list, tuple)) or len(o) != 2
+                   or not isinstance(o[0], bool) or not isinstance(o[1], str) for o in opening)):
+        raise ValueError("the opening does not cover the notice's grid")
+    root = tree_levels([leaf_hash(c, b, s) for c, (b, s) in zip(cells, opening)])[-1][0]
+    if root != terms.get("retracted_root"):
+        raise ValueError("the opening is not the notice's retracted root")
+    return [list(c) for c, (b, _) in zip(cells, opening) if b]
+
+
 def identity_counterparty(identity: Any) -> Optional[str]:
     """The counterparty a lens identity names ("domain:counterparty/name:version"),
     or None. The same rule as binding_precedent.counterparty_of, repeated here
