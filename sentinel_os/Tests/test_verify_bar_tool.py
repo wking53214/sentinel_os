@@ -234,3 +234,22 @@ def test_a_malformed_export_or_slip_is_inconsistent_never_a_crash(sealed, tmp_pa
                            "--counterparty", "acme"], capture_output=True, text=True, timeout=60)
     assert done.returncode == 1 and "Traceback" not in done.stderr
     assert done.stdout.startswith(vb.INCONSISTENT + "   cannot read an input file")
+
+
+def test_an_edited_receipt_row_is_refused(sealed):
+    """Round 4, R4-10: a receipt row keeping its real hash over an edited bar
+    head made a stale-head slip CLEAN; the row must recompute first."""
+    rows = copy.deepcopy(sealed["rows"])
+    slip = sealed["break_slip"]
+    row = next(r for r in rows if r["current_hash"] == slip["decision_row_hash"])
+    output = row["decision_output"] if isinstance(row["decision_output"], dict) else json.loads(row["decision_output"])
+    stale = {"seq": 0, "digest": sealed["bundle"]["chain"][0]["digest"]}
+    assert output["bar_heads"]["acme"] != stale
+    output["bar_heads"]["acme"] = stale
+    row["decision_output"] = output
+    stale_slip = sealed["signer"]._slip({"x": 2, "y": 0}, "adverse", 0, 2, row["current_hash"], stale,
+                                        int(row["id"]), IDENTITY)
+    assert vb.check(sealed["bundle"], sealed["signer"].pins, sealed["rows"], stale_slip)["reasons"][-1] \
+        == "slip: VOID the slip does not match my receipt"
+    out = vb.check(sealed["bundle"], sealed["signer"].pins, rows, stale_slip)
+    assert out["reasons"][-1] == f"slip: VOID my decision row {row['id']} does not recompute to its recorded hash"

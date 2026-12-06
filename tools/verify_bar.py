@@ -21,7 +21,7 @@ the signer's public key, pinned by the caller, and answers:
     slip       (optional, with --slip) one person's slip: CLEAN, or the
                finding (BREAK, OMITTED, BAR_RAISED_WITHOUT_NOTICE, VOID);
                with --export, held to the person's own decision row as its
-               receipt
+               receipt, once that row's hash recomputes
 
 It prints one line per question and ends with exactly one of
 
@@ -196,7 +196,15 @@ def check(bundle: Dict[str, Any], pins: Dict[str, str],
                 mine = [row for row in rows if row.get("record_kind") == "governance_decision"
                         and row.get("current_hash") == (slip or {}).get("decision_row_hash")]
                 receipt = receipt_of(mine[0]) if mine else {"id": None}
-            result = bpf.check_slip(slip, chain, pins, receipt)
+                # A receipt is evidence only if its row hashes to what it
+                # claims: an edited bar head under the real hash is refused (R4-10).
+                if mine and tc.recompute_current_hash(mine[0]) != mine[0].get("current_hash"):
+                    result = bpf._void(f"my decision row {mine[0].get('id')} does not recompute "
+                                       f"to its recorded hash")
+                else:
+                    result = bpf.check_slip(slip, chain, pins, receipt)
+            else:
+                result = bpf.check_slip(slip, chain, pins, receipt)
             if result.get("verdict") == bpf.VERDICT_CLEAN:
                 lines.append("slip: CLEAN")
             else:

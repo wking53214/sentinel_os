@@ -547,8 +547,11 @@ def check_slip(slip: Mapping[str, Any], chain: Sequence[Mapping[str, Any]],
     that decided their case and the signer's and twin's public keys.
     `receipt`, when given, is the person's own decision row ({"id",
     "current_hash", "output"}); the slip must name that row and the bar head
-    its output carries. Input that cannot be read, in any part, is VOID: the
-    check never raises."""
+    its output carries. This check takes the receipt as given: a receipt is
+    evidence only once its row hash recomputes and the row is on the anchored
+    chain (tools/verify_receipts.py, or tools/verify_bar.py with --export,
+    which refuses a receipt row that does not recompute). Input that cannot
+    be read, in any part, is VOID: the check never raises."""
     try:
         return _check_slip(slip, chain, pins, receipt)
     except Exception as exc:  # any malformed input is a VOID verdict, never a crash
