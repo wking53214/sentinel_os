@@ -38,6 +38,7 @@ def _witness(entry, priv=None):
 
 
 LENS = "binding_precedent:acme/precedent:1.0"
+LENS2 = "binding_precedent:acme/precedent:2.0"
 
 
 def _sign_slip(slip, priv=SIGNER_PRIV):
@@ -68,7 +69,7 @@ class Chain:
         self.entries.append(_witness(body))
         self.openings.append(opening)
 
-    def commit(self, covered, identity="lens:1.0", roster=None):
+    def commit(self, covered, identity=LENS, roster=None):
         bits = [tuple(c) in covered for c in CELLS]
         # Each commitment is sealed from ten more decision rows than the last.
         self._seal({"schema": bpf.COMMITMENT_SCHEMA, "lens_identity": identity,
@@ -76,8 +77,8 @@ class Chain:
 
     def notice(self, retracted, signers):
         bits = [tuple(c) in retracted for c in CELLS]
-        self._seal({"schema": bpf.NOTICE_SCHEMA, "from_identity": "lens:1.0",
-                    "to_identity": "lens:2.0", "reason": "tightening",
+        self._seal({"schema": bpf.NOTICE_SCHEMA, "from_identity": LENS,
+                    "to_identity": LENS2, "reason": "tightening",
                     "retracted_root": None, "_signers": signers}, bits)
 
     def slip(self, cell, outcome, before, after):
@@ -95,7 +96,8 @@ class Chain:
         # was the entry just before `after`, as the ledger would stamp it.
         head = self.entries[min(max(after - 1, 0), len(self.entries) - 1)]
         row_id = self.entries[before].get("last_row_id", 0) + 1
-        return _sign_slip({"counterparty": "acme", "lens_identity": LENS, "binding": True,
+        lens = bpf.lens_in_force(self.entries, before, head["seq"])   # as the honest signer names it
+        return _sign_slip({"counterparty": "acme", "lens_identity": lens, "binding": True,
                            "factors": FACTORS,
                            "cut_points": CUTS,
                            "bands": dict(zip(FACTORS, cell)), "outcome": outcome,
@@ -169,8 +171,8 @@ def test_an_approval_the_bar_after_does_not_cover_is_omitted():
 
 def test_coverage_lost_without_a_notice_is_a_raised_bar():
     ch = _base()
-    ch.commit(set(), identity="lens:2.0")
-    ch.commit(set(), identity="lens:2.0")
+    ch.commit(set(), identity=LENS2)
+    ch.commit(set(), identity=LENS2)
     out = bpf.check_slip(ch.slip([1, 1], "adverse", 3, 4), ch.entries, PINS)
     assert _tags(out) == ["BAR_RAISED_WITHOUT_NOTICE"]
 
@@ -178,8 +180,8 @@ def test_coverage_lost_without_a_notice_is_a_raised_bar():
 def test_a_quorum_notice_clears_the_raise_and_nothing_else():
     ch = _base()
     ch.notice(UP_FROM_11, {"r1": R1[0], "r2": R2[0]})
-    ch.commit(set(), identity="lens:2.0")
-    ch.commit(set(), identity="lens:2.0")
+    ch.commit(set(), identity=LENS2)
+    ch.commit(set(), identity=LENS2)
     assert bpf.check_slip(ch.slip([1, 1], "adverse", 4, 5), ch.entries, PINS)["verdict"] == "CLEAN"
     # a refusal the earlier bar covered, made before the notice, is still a break
     assert _tags(bpf.check_slip(ch.slip([2, 2], "adverse", 1, 2), ch.entries, PINS)) == ["BREAK"]
@@ -193,8 +195,8 @@ def test_a_notice_without_a_roster_quorum_does_not_clear_the_raise(signers):
             "same_reviewer_twice": {"r1": R1[0], "x": R1[0]}}[signers]
     ch = _base()
     ch.notice(UP_FROM_11, keys)
-    ch.commit(set(), identity="lens:2.0")
-    ch.commit(set(), identity="lens:2.0")
+    ch.commit(set(), identity=LENS2)
+    ch.commit(set(), identity=LENS2)
     out = bpf.check_slip(ch.slip([1, 1], "adverse", 4, 5), ch.entries, PINS)
     assert _tags(out) == ["BAR_RAISED_WITHOUT_NOTICE"]
 
@@ -202,8 +204,8 @@ def test_a_notice_without_a_roster_quorum_does_not_clear_the_raise(signers):
 def test_a_notice_that_does_not_name_my_cell_does_not_clear_my_raise():
     ch = _base()
     ch.notice({(2, 2)}, {"r1": R1[0], "r2": R2[0]})
-    ch.commit(set(), identity="lens:2.0")
-    ch.commit(set(), identity="lens:2.0")
+    ch.commit(set(), identity=LENS2)
+    ch.commit(set(), identity=LENS2)
     out = bpf.check_slip(ch.slip([1, 1], "adverse", 4, 5), ch.entries, PINS)
     assert _tags(out) == ["BAR_RAISED_WITHOUT_NOTICE"]
 
@@ -401,8 +403,8 @@ def test_the_roster_changes_only_by_a_quorum_of_the_roster_it_replaces(notice_by
     _roster_change(ch, NEW_ROSTER, {"r1": R1[0], "r2": R2[0]})
     signers = {"r3": R3[0], "r4": R4[0]} if notice_by == "new_roster" else {"r1": R1[0], "r2": R2[0]}
     ch.notice(UP_FROM_11, signers)
-    ch.commit(set(), identity="lens:2.0", roster=NEW_ROSTER)
-    ch.commit(set(), identity="lens:2.0", roster=NEW_ROSTER)
+    ch.commit(set(), identity=LENS2, roster=NEW_ROSTER)
+    ch.commit(set(), identity=LENS2, roster=NEW_ROSTER)
     assert bpf.check_chain(ch.entries, PINS) is None
     out = bpf.check_slip(ch.slip([1, 1], "adverse", 5, 6), ch.entries, PINS)
     # after the change only the new roster's quorum clears a raise
@@ -413,7 +415,7 @@ def test_the_roster_changes_only_by_a_quorum_of_the_roster_it_replaces(notice_by
 def test_the_operator_cannot_install_its_own_roster(how):
     ch = _base()
     if how == "commitment_names_it":
-        body = {"schema": bpf.COMMITMENT_SCHEMA, "lens_identity": "lens:1.0", "roster": NEW_ROSTER,
+        body = {"schema": bpf.COMMITMENT_SCHEMA, "lens_identity": LENS, "roster": NEW_ROSTER,
                 "last_row_id": 10 * len(ch.entries)}
         ch._seal(body, [tuple(c) in UP_FROM_11 for c in CELLS])
     else:
@@ -473,7 +475,7 @@ def test_a_path_shorter_or_longer_than_the_grid_gives_is_void(tmp_path):
     for seq, (map_root, last) in enumerate([(bpf.tree_levels(honest)[-1][0], 0), (root, 10), (root, 20)]):
         body = {"schema": bpf.COMMITMENT_SCHEMA, "seq": seq, "counterparty": "acme", "grid": GRID,
                 "prev_digest": entries[-1]["digest"] if entries else bpf.GENESIS,
-                "map_root": map_root, "lens_identity": "lens:1.0", "roster": ROSTER,
+                "map_root": map_root, "lens_identity": LENS, "roster": ROSTER,
                 "last_row_id": last}
         body["digest"] = bpf.entry_digest(body)
         body["signer_sig"] = bpf.sign(bpf.entry_body(body), SIGNER_PRIV)
@@ -524,7 +526,7 @@ def test_a_grid_with_more_cells_than_the_limit_is_refused(tmp_path):
                                  directions={n: "higher" for n in names[:16]},
                                  on_cut={n: None for n in names[:16]})) is None
     body = {"schema": bpf.COMMITMENT_SCHEMA, "seq": 0, "counterparty": "acme", "grid": big,
-            "prev_digest": bpf.GENESIS, "map_root": "0" * 64, "lens_identity": "lens:1.0",
+            "prev_digest": bpf.GENESIS, "map_root": "0" * 64, "lens_identity": LENS,
             "roster": ROSTER, "last_row_id": 0}
     body["digest"] = bpf.entry_digest(body)
     body["signer_sig"] = bpf.sign(bpf.entry_body(body), SIGNER_PRIV)

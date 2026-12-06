@@ -1150,33 +1150,39 @@ class PostgreSQLLedger:
 
     def _bar_not_current_with(self, cursor, counterparties: Any) -> List[str]:
         """The counterparties, of `counterparties`, with a binding approval
-        under one of their lenses recorded after their last commitment's
-        last_row_id: a decision stamped now is judged against a bar that
-        does not yet hold that approval (round 4, R4-4; owner decision 3(a)).
-        Report mode never blocks, so this is a flag on the decision, not a
-        refusal."""
+        under one of their lenses that their last commitment does not hold:
+        recorded after its last_row_id, or in its window (after the
+        commitment before it) under a lens other than the one it sealed. A
+        decision stamped now is judged against a bar that does not hold that
+        approval (round 4, R4-4; owner decision 3(a); round 5, R5-1, a
+        commitment under a decoy lens). Report mode never blocks, so this is
+        a flag on the decision, not a refusal."""
         from regulatory_cassettes.binding_precedent import counterparty_of  # lazy: lens module
         stale: List[str] = []
         for counterparty in sorted(counterparties):
             cursor.execute("""
                 SELECT data FROM ledger_entries
                 WHERE record_kind = %s AND data->>'bar_counterparty' = %s
-                ORDER BY id DESC LIMIT 1
+                ORDER BY id DESC LIMIT 2
             """, (BAR_COMMITMENT_RECORD_KIND, counterparty))
-            found = cursor.fetchone()
-            if found is None:
+            found = [self._as_json(raw)["entry"] for (raw,) in cursor.fetchall()]
+            if not found:
                 continue
-            sealed_to = self._as_json(found[0])["entry"].get("last_row_id")
+            sealed_to, sealed_lens = found[0].get("last_row_id"), found[0].get("lens_identity")
+            sealed_to = sealed_to if isinstance(sealed_to, int) else 0
+            window = found[1].get("last_row_id") if len(found) > 1 else 0
+            window = window if isinstance(window, int) else 0
             cursor.execute("""
-                SELECT decision_output FROM ledger_entries
+                SELECT id, decision_output FROM ledger_entries
                 WHERE record_kind = 'governance_decision' AND id > %s
                 ORDER BY id ASC
-            """, (sealed_to if isinstance(sealed_to, int) else 0,))
-            for (raw,) in cursor.fetchall():
+            """, (min(window, sealed_to),))
+            for row_id, raw in cursor.fetchall():
                 lenses = (self._as_json(raw) or {}).get("live_lenses") if raw is not None else None
                 if isinstance(lenses, dict) and any(
                         counterparty_of(identity) == counterparty and isinstance(entry, dict)
                         and entry.get("binding") is True and entry.get("outcome") == "favourable"
+                        and (row_id > sealed_to or identity != sealed_lens)
                         for identity, entry in lenses.items()):
                     stale.append(counterparty)
                     break

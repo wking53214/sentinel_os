@@ -646,3 +646,42 @@ def test_a_refusal_against_a_bar_missing_an_approval_is_flagged(ledger, tmp_path
             action_type="governance_decision", node="mortgage", cassette_version="mortgage:t:1",
             input_data={"episode_id": "E6"}, policy_parameters={"governance_trigger": 1},
             reasoning="test", output={"approved": False, "bar_not_current": []}))
+
+
+def test_a_commitment_under_a_decoy_lens_clears_nothing(ledger, tmp_path):
+    """Round 5, R5-1: a commitment under another lens of the counterparty,
+    one no decision uses, sealed an empty bar the twin agreed with; a
+    refusal the real bar covered then read CLEAN and was never flagged."""
+    decoy = "binding_precedent:acme/decoy:1.0"
+    signer = _signer(ledger, tmp_path)
+    signer.commit(IDENTITY, ROSTER)
+    approved = _decide(ledger, 1, {"x": 1, "y": 1}, "favourable")
+    signer.commit(decoy)
+    refused = _decide(ledger, 2, {"x": 2, "y": 0}, "adverse")
+    assert refused["output"]["bar_not_current"] == ["acme"]          # the decoy holds no approval of the lens
+    signer.commit(IDENTITY)
+    chain, pins = ledger.bar_chain("acme"), signer.pins
+    receipt = {"id": refused["id"], "current_hash": refused["current_hash"], "output": refused["output"]}
+    slip = signer.slip(refused, IDENTITY)
+    lens = f"{bpf.FINDING_WRONG_LENS}: my case was decided under {IDENTITY}, but the bar in force at seq 1 is {decoy}'s"
+    assert bpf.check_slip(slip, chain, pins)["findings"] == [lens]
+    assert bpf.check_slip(slip, chain, pins, receipt)["findings"] == [
+        lens, "BAR_NOT_CURRENT: refused against the bar at seq 1 while an approval made since it was not yet committed"]
+    # the honest commitment under the lens in force clears the flag for the next decision
+    assert "bar_not_current" not in _decide(ledger, 3, {"x": 0, "y": 0}, "adverse")["output"]
+    assert approved["id"] < refused["id"]
+
+
+def test_the_lens_in_force_follows_valid_notices_only(ledger, tmp_path):
+    """Round 5, R5-1: a refusal under the lens a valid notice moved the bar
+    to is under the lens in force; a notice without quorum moves nothing."""
+    v2 = "binding_precedent:acme/precedent:2.0"
+    signer = _signer(ledger, tmp_path)
+    _decide(ledger, 1, {"x": 1, "y": 1}, "favourable")
+    signer.commit(IDENTITY, ROSTER)
+    terms = signer.prepare_notice(IDENTITY, v2, "tightening")
+    signer.record_notice({"r1": bpf.sign(terms, R1[0]), "r2": bpf.sign(terms, R2[0])})
+    chain = ledger.bar_chain("acme")
+    assert bpf.lens_in_force(chain, 0, 0) == IDENTITY and bpf.lens_in_force(chain, 0, 1) == v2
+    unsigned = [dict(chain[0]), dict(chain[1], reviewer_sigs={})]
+    assert bpf.lens_in_force(unsigned, 0, 1) == IDENTITY

@@ -39,6 +39,8 @@ counterparty and the signer's public key, held on the person's own authority):
                              no valid notice retracting it
   BAR_NOT_CURRENT            (with the receipt) refused while an approval made
                              since the bar in force was not yet committed
+  LENS_NOT_IN_FORCE          the bar in force at my decision is another lens's
+                             than the one that decided my case
   VOID                       the chain or a proof does not verify
 
 This file imports only the standard library and `cryptography`, so it can be
@@ -74,6 +76,7 @@ FINDING_OMITTED = "OMITTED"
 FINDING_RAISED = "BAR_RAISED_WITHOUT_NOTICE"
 FINDING_NOT_CLOSED = "BAR_NOT_UPWARD_CLOSED"
 FINDING_NOT_CURRENT = "BAR_NOT_CURRENT"
+FINDING_WRONG_LENS = "LENS_NOT_IN_FORCE"
 
 #: The fields of a notice that its reviewers sign. Its place in the chain
 #: (seq and the digest it follows) is among them, so a signed notice is good
@@ -534,6 +537,27 @@ def retracted_between(bits: Mapping[int, bool], chain: Sequence[Mapping[str, Any
     return False
 
 
+def lens_in_force(chain: Sequence[Mapping[str, Any]], before: int, end: int) -> Any:
+    """The lens whose bar is in force at `end`: the lens of the commitment at
+    `before`, as moved by every valid notice after it and at or before `end`
+    whose from_identity is the lens it moves from (round 5, R5-1)."""
+    roster: Mapping[str, str] = {}
+    lens = None
+    for seq in range(end + 1):
+        entry = chain[seq]
+        if entry["schema"] == ROSTER_SCHEMA:
+            roster = entry.get("roster") or {}
+        elif entry["schema"] == NOTICE_SCHEMA:
+            if (seq > before and entry.get("from_identity") == lens
+                    and notice_valid(entry, roster)):
+                lens = entry.get("to_identity")
+        else:
+            roster = entry.get("roster") or roster
+            if seq <= before:
+                lens = entry.get("lens_identity")
+    return lens
+
+
 # ---------------------------------------------------------------------------
 # The person's check
 # ---------------------------------------------------------------------------
@@ -688,6 +712,13 @@ def _check_slip(slip: Mapping[str, Any], chain: Sequence[Mapping[str, Any]],
         bits[seq] = bit
 
     findings = []
+    # A bar committed under another lens than the one that decided my case
+    # judges nothing about it: a decoy lens of the same counterparty, with an
+    # empty bar, would clear every refusal (round 5, R5-1).
+    in_force = lens_in_force(chain, before, head["seq"])
+    if in_force != slip["lens_identity"]:
+        findings.append(f"{FINDING_WRONG_LENS}: my case was decided under {slip['lens_identity']}, "
+                        f"but the bar in force at seq {head['seq']} is {in_force}'s")
     # The bar in force at my decision is the commitment before it less any
     # cell a valid notice retracted up to the bar head; an approval a valid
     # notice retracted before the bar after was sealed is no omission (R4-5).
