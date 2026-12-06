@@ -500,6 +500,24 @@ def coverage_raised(bits: Mapping[int, bool], chain: Sequence[Mapping[str, Any]]
     return None
 
 
+def retracted_between(bits: Mapping[int, bool], chain: Sequence[Mapping[str, Any]],
+                      start: int, end: int) -> bool:
+    """For one cell, whether a valid notice after `start` and at or before
+    `end` retracted it. `bits` as for coverage_raised; the roster that judges
+    each notice is the one in force at its place."""
+    roster: Mapping[str, str] = {}
+    for seq in range(end + 1):
+        entry = chain[seq]
+        if entry["schema"] == ROSTER_SCHEMA:
+            roster = entry.get("roster") or {}
+        elif entry["schema"] == NOTICE_SCHEMA:
+            if seq > start and bits[seq] and notice_valid(entry, roster):
+                return True
+        else:
+            roster = entry.get("roster") or roster
+    return False
+
+
 # ---------------------------------------------------------------------------
 # The person's check
 # ---------------------------------------------------------------------------
@@ -654,12 +672,16 @@ def _check_slip(slip: Mapping[str, Any], chain: Sequence[Mapping[str, Any]],
         bits[seq] = bit
 
     findings = []
-    if outcome == "adverse" and bits[before]:
+    # The bar in force at my decision is the commitment before it less any
+    # cell a valid notice retracted up to the bar head; an approval a valid
+    # notice retracted before the bar after was sealed is no omission (R4-5).
+    if outcome == "adverse" and bits[before] and not retracted_between(bits, chain, before, head["seq"]):
         findings.append(f"{FINDING_BREAK}: refused, but the bar committed at seq {before} "
                         f"covers my case")
     # An approval the lens recorded as not binding (an acknowledged
     # exception) never joins the bar, so its absence is no omission (R4-7).
-    if outcome == "favourable" and slip["binding"] and not bits[after]:
+    if (outcome == "favourable" and slip["binding"] and not bits[after]
+            and not retracted_between(bits, chain, head["seq"], after)):
         findings.append(f"{FINDING_OMITTED}: approved, but the bar committed at seq {after} "
                         f"does not cover my case")
     if outcome == "adverse":

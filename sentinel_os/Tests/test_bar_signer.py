@@ -42,11 +42,11 @@ def _pin(signer):
     return signer
 
 
-def _decide(ledger, n, bands, outcome):
+def _decide(ledger, n, bands, outcome, identity=IDENTITY):
     record = GovernanceDecisionRecord(
         action_type="governance_decision", node="mortgage", cassette_version="mortgage:t:1",
         input_data={"episode_id": f"E{n}"}, policy_parameters={"governance_trigger": 1},
-        reasoning="test", output={"approved": outcome == "favourable", "live_lenses": {IDENTITY: {
+        reasoning="test", output={"approved": outcome == "favourable", "live_lenses": {identity: {
             "bands": bands, "outcome": outcome, "binding": True, "status": "consistent"}}})
     ledger.append_decision(record)
     return ledger.get_decisions(limit=1)[0]
@@ -486,3 +486,47 @@ def test_reviewers_open_the_retracted_root_before_signing(ledger, tmp_path):
             bpf.retracted_cells(narrow, bad)
     with pytest.raises(ValueError):
         bpf.retracted_cells(dict(narrow, grid={"sizes": "x"}), signer.notice_opening())
+
+
+def test_an_honest_noticed_lowering_reads_no_finding(ledger, tmp_path):
+    """Round 4, R4-5: three false findings around a valid notice."""
+    v2 = "binding_precedent:acme/precedent:2.0"
+
+    def notice(signer, **kw):
+        terms = signer.prepare_notice(IDENTITY, v2, "tightening", **kw)
+        return signer.record_notice({"r1": bpf.sign(terms, R1[0]), "r2": bpf.sign(terms, R2[0])})
+
+    def verdict(signer, row, identity):
+        receipt = {"id": row["id"], "current_hash": row["current_hash"], "output": row["output"]}
+        return bpf.check_slip(signer.slip(row, identity), ledger.bar_chain("acme"), signer.pins, receipt)
+
+    # (a) refused after a notice retracted the cell, before any commitment under 2.0: no BREAK
+    signer = _signer(ledger, tmp_path / "a")
+    _decide(ledger, 1, {"x": 1, "y": 1}, "favourable")
+    signer.commit(IDENTITY, ROSTER)
+    notice(signer)
+    refused = _decide(ledger, 2, {"x": 2, "y": 0}, "adverse", identity=v2)
+    signer.commit(v2, ROSTER)
+    assert verdict(signer, refused, v2) == {"verdict": "CLEAN", "findings": []}
+    # (b) the old lens commits no more once a notice moved the bar off it
+    with pytest.raises(ValueError, match="moved the bar off that lens"):
+        signer.commit(IDENTITY, ROSTER)
+    assert signer.witness_bundle()["chain"] == ledger.bar_chain("acme")
+
+
+def test_an_approval_before_a_notice_is_sealed_under_its_own_lens(ledger, tmp_path):
+    """Round 4, R4-5 (c): the approval is sealed under its lens before the
+    notice, so its slip is CLEAN, and an approval a valid notice retracted
+    before the bar after it was sealed is no omission."""
+    v2 = "binding_precedent:acme/precedent:2.0"
+    signer = _signer(ledger, tmp_path)
+    signer.commit(IDENTITY, ROSTER)
+    approved = _decide(ledger, 1, {"x": 1, "y": 1}, "favourable")
+    terms = signer.prepare_notice(IDENTITY, v2, "tightening", retracted_cells=[(1, 1)])
+    chain = ledger.bar_chain("acme")
+    assert [e["schema"] for e in chain] == [bpf.COMMITMENT_SCHEMA] * 2 and terms["seq"] == 2
+    signer.record_notice({"r1": bpf.sign(terms, R1[0]), "r2": bpf.sign(terms, R2[0])})
+    signer.commit(v2, ROSTER)
+    receipt = {"id": approved["id"], "current_hash": approved["current_hash"], "output": approved["output"]}
+    assert bpf.check_slip(signer.slip(approved, IDENTITY), ledger.bar_chain("acme"), signer.pins,
+                          receipt) == {"verdict": "CLEAN", "findings": []}

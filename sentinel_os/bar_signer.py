@@ -275,6 +275,13 @@ class BarSigner:
         elif roster is not None and dict(roster) != in_force:
             raise ValueError("bar signer: that is not the roster in force; a roster changes only "
                              "by a roster change its quorum signs")
+        # After a notice moves the bar off a lens, that lens commits no more:
+        # its bar would cover again what the notice retracted (R4-5).
+        notices = [e for e in self.chain() if e["schema"] == bpf.NOTICE_SCHEMA]
+        if (notices and notices[-1]["from_identity"] == identity
+                and notices[-1]["to_identity"] != identity):
+            raise ValueError("bar signer: a notice moved the bar off that lens; "
+                             "commit under the lens it moved to")
         rows = self._rows()
         bar = pt.bar_bits(rows, identity, self.profile)
         if bpf.closure_gaps(bar["bits"], self.grid):
@@ -296,6 +303,13 @@ class BarSigner:
         self._own_lens(from_identity)
         self._own_lens(to_identity)
         chain = self.chain()
+        # Seal the decisions made since the last commitment under the lens
+        # they were made under, before the bar moves off it (R4-5).
+        sealed_to = max((e.get("last_row_id", 0) for e in chain
+                         if e["schema"] == bpf.COMMITMENT_SCHEMA), default=0)
+        if chain and max((r["id"] for r in self._rows()), default=0) > sealed_to:
+            self.commit(from_identity)
+            chain = self.chain()
         cells = list(bpf.grid_cells(self.grid["sizes"]))
         if retracted_cells is None:
             last = max(e["seq"] for e in chain if e["schema"] == bpf.COMMITMENT_SCHEMA)
