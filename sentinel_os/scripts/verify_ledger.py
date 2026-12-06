@@ -44,7 +44,7 @@ def main() -> int:
 
     ledger = PostgreSQLLedger(host=host, port=port, dbname=dbname,
                               user=user, password=password,
-                              append_policy_marker=False)
+                              append_policy_marker=False, read_only=True)
     try:
         # non-strict: collect every violation instead of raising on the first
         result = ledger.verify_chain(mode="audit")
