@@ -168,35 +168,41 @@ def check(bundle: Dict[str, Any], pins: Dict[str, str],
                 fail(f"bar: seq {found['seq']} {found['finding']}")
 
     if rows is not None:
-        held = ledger_chain(rows, pins["counterparty"])
-        entries = [_data(row).get("entry") for row in held]
-        if entries != chain:
-            fail(f"ledger: the export holds {len(held)} bar rows for this counterparty "
-                 f"and they are not the bundle's chain")
-        else:
-            bad = next((row.get("id") for row in held
-                        if tc.recompute_current_hash(row) != row.get("current_hash")), None)
-            if bad is not None:
-                fail(f"ledger: bar row {bad} does not recompute to its recorded hash")
+        try:
+            held = ledger_chain(rows, pins["counterparty"])
+            entries = [_data(row).get("entry") for row in held]
+            if entries != chain:
+                fail(f"ledger: the export holds {len(held)} bar rows for this counterparty "
+                     f"and they are not the bundle's chain")
             else:
-                lines.append(f"ledger: ok, the chain is the export's {len(held)} bar rows")
-        heads = head_findings(rows, pins["counterparty"])
-        for found in heads:
-            fail(found)
-        if not heads:
-            lines.append("ledger: ok, every screened decision names the bar head it was made against")
+                bad = next((row.get("id") for row in held
+                            if tc.recompute_current_hash(row) != row.get("current_hash")), None)
+                if bad is not None:
+                    fail(f"ledger: bar row {bad} does not recompute to its recorded hash")
+                else:
+                    lines.append(f"ledger: ok, the chain is the export's {len(held)} bar rows")
+            heads = head_findings(rows, pins["counterparty"])
+            for found in heads:
+                fail(found)
+            if not heads:
+                lines.append("ledger: ok, every screened decision names the bar head it was made against")
+        except Exception as exc:  # a malformed export is a finding, never a crash
+            fail(f"ledger: malformed export ({type(exc).__name__})")
 
     if slip is not None:
-        receipt = None
-        if rows is not None:
-            mine = [row for row in rows if row.get("record_kind") == "governance_decision"
-                    and row.get("current_hash") == (slip or {}).get("decision_row_hash")]
-            receipt = receipt_of(mine[0]) if mine else {"id": None}
-        result = bpf.check_slip(slip, chain, pins, receipt)
-        if result.get("verdict") == bpf.VERDICT_CLEAN:
-            lines.append("slip: CLEAN")
-        else:
-            fail(f"slip: {result.get('verdict')} {'; '.join(result.get('findings') or [])}".rstrip())
+        try:
+            receipt = None
+            if rows is not None:
+                mine = [row for row in rows if row.get("record_kind") == "governance_decision"
+                        and row.get("current_hash") == (slip or {}).get("decision_row_hash")]
+                receipt = receipt_of(mine[0]) if mine else {"id": None}
+            result = bpf.check_slip(slip, chain, pins, receipt)
+            if result.get("verdict") == bpf.VERDICT_CLEAN:
+                lines.append("slip: CLEAN")
+            else:
+                fail(f"slip: {result.get('verdict')} {'; '.join(result.get('findings') or [])}".rstrip())
+        except Exception as exc:  # a malformed slip or export is a finding, never a crash
+            fail(f"slip: VOID malformed input ({type(exc).__name__})")
 
     return {"verdict": INCONSISTENT if reasons else CONSISTENT, "lines": lines, "reasons": reasons}
 
@@ -228,11 +234,16 @@ def main(argv=None) -> int:
     ap.add_argument("--export", help="ledger export JSON (scripts/export_ledger.py) to match the chain against")
     ap.add_argument("--slip", help="one person's slip (JSON) to check against the chain")
     args = ap.parse_args(argv)
-    rows = load_export(args.export) if args.export else None
-    slip = _load(args.slip) if args.slip else None
+    try:
+        rows = load_export(args.export) if args.export else None
+        slip = _load(args.slip) if args.slip else None
+        bundle = _load(args.bundle)
+    except (OSError, ValueError) as exc:   # an unreadable file is a finding, never a traceback
+        print(f"{INCONSISTENT}   cannot read an input file ({type(exc).__name__})")
+        return 1
     pins = {"counterparty": args.counterparty, "signer": args.signer_pub.strip(),
             "witness": args.witness_pub.strip()}
-    result = check(_load(args.bundle), pins, rows, slip)
+    result = check(bundle, pins, rows, slip)
     print("\n".join(report(result)))
     return 0 if result["verdict"] == CONSISTENT else 1
 

@@ -628,9 +628,15 @@ def main(argv: Sequence[str]) -> int:
         return 2
     loaded = []
     for path in argv[1:]:
-        with open(path) as fh:
-            loaded.append(json.load(fh))
-    result = check_slip(*loaded)
+        try:
+            with open(path) as fh:
+                loaded.append(json.load(fh))
+        except (OSError, ValueError) as exc:   # an unreadable file is VOID, never a traceback
+            loaded = None
+            result = _void(f"cannot read {path} ({type(exc).__name__})")
+            break
+    if loaded is not None:
+        result = check_slip(*loaded)
     print(json.dumps(result))
     return 0 if result["verdict"] == VERDICT_CLEAN else 1
 

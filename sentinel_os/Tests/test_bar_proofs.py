@@ -528,3 +528,18 @@ def test_a_grid_with_more_cells_than_the_limit_is_refused(tmp_path):
     twin = BarWitness("acme", SIGNER_PUB, WITNESS_PRIV, str(tmp_path / "twin"))
     with pytest.raises(WitnessRefusal, match="BAD_GRID at seq 0"):
         twin.countersign(body)
+
+
+def test_an_unreadable_file_is_void_never_a_traceback(tmp_path):
+    """Round 4, R4-12."""
+    ch = _base()
+    (tmp_path / "slip.json").write_text("{\"truncated\": ")
+    (tmp_path / "chain.json").write_text(json.dumps(ch.entries))
+    (tmp_path / "pins.json").write_text(json.dumps(PINS))
+    script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bar_proofs.py")
+    run = subprocess.run([sys.executable, "-I", script] + [str(tmp_path / n) for n in  # nosec B603 -- fixed argv, test-built files
+                          ("slip.json", "chain.json", "pins.json", "missing.json")],
+                         capture_output=True, text=True, env={}, check=False)
+    assert run.returncode == 1 and "Traceback" not in run.stderr
+    assert json.loads(run.stdout) == {"verdict": "VOID", "findings": [
+        f"cannot read {tmp_path / 'slip.json'} (JSONDecodeError)"]}

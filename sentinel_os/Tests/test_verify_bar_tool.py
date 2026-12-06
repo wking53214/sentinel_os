@@ -211,3 +211,26 @@ def test_a_slip_is_held_to_its_own_decision_row_in_the_export(sealed):
     slip["signer_sig"] = bpf.sign(bpf.slip_payload(slip), sealed["signer"]._priv)
     out = vb.check(sealed["bundle"], sealed["signer"].pins, sealed["rows"], slip)
     assert out["reasons"] == ["slip: VOID the slip does not match my receipt"]
+
+
+def test_a_malformed_export_or_slip_is_inconsistent_never_a_crash(sealed, tmp_path):
+    """Round 4, R4-12."""
+    bundle, pins = sealed["bundle"], sealed["signer"].pins
+    for rows in ([{"id": 1, "record_kind": "bar_commitment", "data": "{not json"}],
+                 [{"id": 1, "record_kind": "governance_decision", "decision_output": "[1]"}]):
+        out = vb.check(bundle, pins, rows)
+        assert out["verdict"] == vb.INCONSISTENT
+        assert out["reasons"][-1].startswith("ledger: malformed export (")
+    for rows, slip in (([{"record_kind": "governance_decision", "current_hash": None, "decision_output": {}}],
+                        dict(sealed["clean_slip"], decision_row_hash=None)),
+                       ([{"id": 1, "record_kind": "governance_decision", "current_hash": "x"}],
+                        ["not", "a", "slip"])):
+        out = vb.check(bundle, pins, rows, slip)
+        assert out["verdict"] == vb.INCONSISTENT
+        assert out["reasons"][-1].startswith("slip: VOID malformed input (")
+    (tmp_path / "broken.json").write_text("{\"truncated\": ")
+    done = subprocess.run([sys.executable, TOOL, "--bundle", str(tmp_path / "broken.json"),  # nosec B603 -- fixed argument list, no shell
+                           "--signer-pub", pins["signer"], "--witness-pub", pins["witness"],
+                           "--counterparty", "acme"], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 1 and "Traceback" not in done.stderr
+    assert done.stdout.startswith(vb.INCONSISTENT + "   cannot read an input file")
