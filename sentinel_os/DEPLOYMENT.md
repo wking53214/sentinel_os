@@ -256,6 +256,31 @@ If `verify_chain()` / `verify_ledger.py` reports a violation:
    tampered before the dump. Treat a confirmed rewrite as a reportable incident,
    not a footnote.
 
+### Failing over to a standby database
+
+A standby that was behind the primary when it is promoted holds a shorter
+chain. Every row it has is valid, so the chain check passes on its own and the
+missing rows go unnoticed. Only the head anchor remembers how far the primary
+got. In a test on a streaming standby that missed the primary's last 6 rows,
+`verify_ledger.py` reported `TRUNCATED (the chain holds 18 row(s) but the
+anchor sealed 24; 6 row(s) are missing from the tail)` with the primary's anchor
+and `verify_chain OK` without it.
+
+1. **Keep the anchor where it survives losing the primary machine.** An anchor
+   that lives only on the primary host's disk is lost with it, and then a lagging
+   failover verifies clean. Copy it off the host, or keep it on storage the
+   standby's side can read (see `ICEBERG_LEDGER_ANCHOR_PATH` above).
+2. **Copy the anchor before the new writer appends anything.** Do this before
+   the promoted database takes a write (see "Copy the head anchor before
+   anything else" in the operations runbook).
+3. **Verify the promoted database against the old anchor before it takes
+   traffic.** A `TRUNCATED` result names how many tail rows never reached the
+   standby. Those decisions are not in this ledger; look for them on the old
+   primary's disk and in the twin replica before deciding they are gone.
+4. **Consider synchronous replication if losing a decision is not acceptable.**
+   The anchor detects the loss; it does not prevent it. Synchronous
+   replication is a Postgres setting and was not tested here.
+
 ### Growth
 
 The ledger is append-only and never shrinks: one row per governed decision,
