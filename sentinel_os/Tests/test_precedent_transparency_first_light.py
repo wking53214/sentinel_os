@@ -142,8 +142,10 @@ def _run(mode, state_dir):
     deck.insert(v1, MODE_LIVE)
     harness.regulatory_deck = deck
     signer_priv = bpf.generate_keypair()[0]
+    replica = PostgreSQLLedger(**RAW_PG_CONFIG)   # the twin's replica of the rows
     twin = BarWitness(COUNTERPARTY, bpf.public_key_of(signer_priv), bpf.generate_keypair()[0],
-                      os.path.join(state_dir, "twin"), ROSTER)
+                      os.path.join(state_dir, "twin"), ROSTER,
+                      lambda: replica.get_decisions(limit=1_000_000), PROFILE)
     signer = BarSigner(PostgreSQLLedger(**RAW_PG_CONFIG), PROFILE, COUNTERPARTY,
                        signer_priv, os.path.join(state_dir, "signer"), twin)
     # The deployment pins this run's signer and twin keys in the ledger's configuration.

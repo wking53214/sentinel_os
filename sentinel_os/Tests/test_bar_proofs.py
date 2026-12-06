@@ -455,7 +455,6 @@ def test_a_path_shorter_or_longer_than_the_grid_gives_is_void(tmp_path):
     """Round 4, R4-14: one root held cell (1, 1) twice, at its place with bit
     True and one level deeper with bit False, and opened it both ways. A
     path's length is now fixed by the grid's size."""
-    from bar_witness import BarWitness
     i = bpf.cell_index([1, 1], SIZES)
     salts = [bpf.sha256_hex(b"s%d" % k)[:32] for k in range(len(CELLS))]
     honest = [bpf.leaf_hash(c, False, s) for c, s in zip(CELLS, salts)]
@@ -470,7 +469,6 @@ def test_a_path_shorter_or_longer_than_the_grid_gives_is_void(tmp_path):
     path_no = bpf.path_for(deep, 4) + [upper[-1][0], right[-1][0]]
     assert bpf.root_from(yes, i, path_yes) == root == bpf.root_from(no, i, path_no)
     assert len(path_yes) == bpf.tree_depth(len(CELLS)) != len(path_no)
-    twin = BarWitness("acme", SIGNER_PUB, WITNESS_PRIV, str(tmp_path / "twin"), ROSTER)
     entries = []
     for seq, (map_root, last) in enumerate([(bpf.tree_levels(honest)[-1][0], 0), (root, 10), (root, 20)]):
         body = {"schema": bpf.COMMITMENT_SCHEMA, "seq": seq, "counterparty": "acme", "grid": GRID,
@@ -479,8 +477,7 @@ def test_a_path_shorter_or_longer_than_the_grid_gives_is_void(tmp_path):
                 "last_row_id": last}
         body["digest"] = bpf.entry_digest(body)
         body["signer_sig"] = bpf.sign(bpf.entry_body(body), SIGNER_PRIV)
-        body["witness_sig"] = twin.countersign(body)
-        entries.append(body)
+        entries.append(_witness(body))
     seq0 = {"bit": False, "salt": salts[i], "path": bpf.path_for(bpf.tree_levels(honest), i)}
 
     def slip(outcome, head, row_id, before, after, opening):
@@ -531,7 +528,7 @@ def test_a_grid_with_more_cells_than_the_limit_is_refused(tmp_path):
             "roster": ROSTER, "last_row_id": 0}
     body["digest"] = bpf.entry_digest(body)
     body["signer_sig"] = bpf.sign(bpf.entry_body(body), SIGNER_PRIV)
-    twin = BarWitness("acme", SIGNER_PUB, WITNESS_PRIV, str(tmp_path / "twin"), ROSTER)
+    twin = BarWitness("acme", SIGNER_PUB, WITNESS_PRIV, str(tmp_path / "twin"), ROSTER, lambda: [], {})
     with pytest.raises(WitnessRefusal, match="BAD_GRID at seq 0"):
         twin.countersign(body)
 

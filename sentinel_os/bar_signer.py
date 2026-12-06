@@ -228,8 +228,11 @@ class BarSigner:
         nothing at this position, so the pending entry is dropped and the
         signer can seal another; any other failure keeps it pending, since
         the twin may have signed it."""
+        opening = None
+        if entry["schema"] == bpf.COMMITMENT_SCHEMA:
+            opening = (self._read(f"openings_{entry['seq']}.json") or {}).get("opening")
         try:
-            return self.witness.countersign(entry)
+            return self.witness.countersign(entry, opening)
         except WitnessRefusal:
             os.remove(self._path("pending.json"))
             raise

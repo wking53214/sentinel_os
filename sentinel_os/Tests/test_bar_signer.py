@@ -56,15 +56,18 @@ def _decide(ledger, n, bands, outcome, identity=IDENTITY):
 TWIN_PRIV = bpf.generate_keypair()[0]
 
 
-def _twin(tmp_path, signer_priv, state="twin"):
-    """The customer's twin for counterparty acme, bound to one signer key."""
-    return BarWitness("acme", bpf.public_key_of(signer_priv), TWIN_PRIV, str(tmp_path / state), ROSTER)
+def _twin(tmp_path, signer_priv, state="twin", ledger=None, profile=None):
+    """The customer's twin for counterparty acme, bound to one signer key. Its
+    replica of the rows is the ledger's own rows here."""
+    rows = (lambda: ledger.get_decisions(limit=1_000_000)) if ledger is not None else (lambda: [])
+    return BarWitness("acme", bpf.public_key_of(signer_priv), TWIN_PRIV, str(tmp_path / state), ROSTER,
+                      rows, profile or PROFILE)
 
 
 def _signer(ledger, tmp_path, key=None, state="state", profile=None):
     key = key or bpf.generate_keypair()[0]
     return _pin(BarSigner(ledger, profile or PROFILE, "acme", key, str(tmp_path / state),
-                          _twin(tmp_path, key, state="twin-" + state)))
+                          _twin(tmp_path, key, state="twin-" + state, ledger=ledger, profile=profile)))
 
 
 def test_refuses_to_start_without_a_key_or_a_state_directory(ledger, tmp_path):
@@ -265,10 +268,13 @@ def test_the_twin_never_countersigns_two_entries_at_one_position(ledger, tmp_pat
     signer.commit(IDENTITY, ROSTER)
     # The operator seals a second seq 1 to show one person, and asks the twin.
     other = dict(signer.chain()[0])
-    other.update(seq=1, prev_digest=other["digest"], map_root=bpf.sha256_hex(b"lower bar"))
+    opening = [[b, "11" * 16] for b, _ in signer._openings(0)["opening"]]
+    cells = list(bpf.grid_cells(signer.grid["sizes"]))
+    root = bpf.tree_levels([bpf.leaf_hash(c, b, s) for c, (b, s) in zip(cells, opening)])[-1][0]
+    other.update(seq=1, prev_digest=other["digest"], map_root=root)
     other["digest"] = bpf.entry_digest(other)
     other["signer_sig"] = bpf.sign(bpf.entry_body(other), signer._priv)
-    signer.witness.countersign(other)
+    signer.witness.countersign(other, opening)
     with pytest.raises(WitnessRefusal, match="BROKEN_CHAIN"):
         signer.commit(IDENTITY, ROSTER)       # the honest seq 1 is now refused: a fork is visible
     assert len(ledger.bar_chain("acme")) == 1
@@ -357,7 +363,8 @@ def test_a_counterparty_that_could_name_another_directory_is_refused(ledger, tmp
     with pytest.raises(ValueError, match="not a counterparty name"):
         BarSigner(ledger, PROFILE, name, priv, str(tmp_path / "s"), _twin(tmp_path, priv))
     with pytest.raises(ValueError, match="not a counterparty name"):
-        BarWitness(name, bpf.public_key_of(priv), TWIN_PRIV, str(tmp_path / "t"), ROSTER)
+        BarWitness(name, bpf.public_key_of(priv), TWIN_PRIV, str(tmp_path / "t"), ROSTER,
+                   lambda: [], PROFILE)
     entry = {"schema": bpf.COMMITMENT_SCHEMA, "counterparty": name, "seq": 0}
     entry["digest"] = bpf.entry_digest(entry)
     with pytest.raises(ValueError, match="not a counterparty name"):
@@ -542,7 +549,7 @@ def test_the_genesis_roster_is_pinned_by_the_twin_not_chosen_by_the_operator(led
         signer.commit(IDENTITY, own)
     assert ledger.bar_chain("acme") == []
     with pytest.raises(ValueError, match="no genesis roster pinned"):
-        BarWitness("acme", signer.public_key, TWIN_PRIV, str(tmp_path / "t2"), {})
+        BarWitness("acme", signer.public_key, TWIN_PRIV, str(tmp_path / "t2"), {}, lambda: [], PROFILE)
     entry = signer.commit(IDENTITY, ROSTER)
     assert bpf.check_chain([entry], signer.pins) is None
     assert bpf.check_chain([entry], dict(signer.pins, roster=own)) == \
@@ -566,3 +573,35 @@ def test_a_quorum_is_a_majority_of_the_roster():
     assert bpf.quorum_size(roster) == 3 and bpf.quorum_size(ROSTER) == 2
     assert not bpf.quorum_signed(terms, dict(list(sigs.items())[:2]), roster)
     assert bpf.quorum_signed(terms, dict(list(sigs.items())[:3]), roster)
+
+
+def test_the_twin_recomputes_every_commitment_from_its_replica(ledger, tmp_path):
+    """Round 4, R4-3 (owner decision 1(a)): the twin countersigned any bits
+    and any last_row_id; an empty bar read "before" an approval it already
+    held cleared a refusal the approval's bar covered."""
+    signer = _signer(ledger, tmp_path)
+    signer.commit(IDENTITY, ROSTER)
+    approved = _decide(ledger, 1, {"x": 1, "y": 1}, "favourable")
+    n = len(list(bpf.grid_cells(signer.grid["sizes"])))
+    body = {"schema": bpf.COMMITMENT_SCHEMA, "lens_identity": IDENTITY, "roster": ROSTER}
+    with pytest.raises(WitnessRefusal, match="the bar is not current"):
+        signer._seal(dict(body, last_row_id=approved["id"] - 1), [False] * n)
+    with pytest.raises(WitnessRefusal, match="not the bar my replica's rows give"):
+        signer._seal(dict(body, last_row_id=approved["id"]), [False] * n)
+    honest = pt.bar_bits(list(reversed(ledger.get_decisions(limit=100))), IDENTITY, PROFILE)["bits"]
+    first = signer.chain()[-1]
+    linked = dict(first, seq=1, prev_digest=first["digest"], last_row_id=approved["id"])
+    linked["digest"] = bpf.entry_digest(linked)
+    linked["signer_sig"] = bpf.sign(bpf.entry_body(linked), signer._priv)
+    for opening in (None, [[b, "00" * 16] for b in honest]):
+        with pytest.raises(WitnessRefusal, match="not the committed root"):
+            signer.witness.countersign(linked, opening)
+    # a replica that lags refuses, and the signer seals again once it caught up
+    rows = signer.witness._replica_rows
+    signer.witness._replica_rows = lambda: [r for r in rows() if r["id"] < approved["id"]]
+    with pytest.raises(WitnessRefusal, match="has not reached row"):
+        signer.commit(IDENTITY, ROSTER)
+    signer.witness._replica_rows = rows
+    entry = signer.commit(IDENTITY, ROSTER)
+    assert [b for b, _ in signer._openings(entry["seq"])["opening"]] == honest
+    assert len(ledger.bar_chain("acme")) == 2
