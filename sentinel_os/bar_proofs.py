@@ -377,6 +377,7 @@ def check_chain(chain: Sequence[Mapping[str, Any]], pins: Mapping[str, Any]) -> 
     prev = GENESIS
     grid = None
     roster: Optional[Mapping[str, str]] = None
+    last_row = 0
     for position, entry in enumerate(chain):
         if not isinstance(entry, Mapping):
             return f"BROKEN_CHAIN at position {position}"
@@ -409,6 +410,13 @@ def check_chain(chain: Sequence[Mapping[str, Any]], pins: Mapping[str, Any]) -> 
             return "CHAIN_DOES_NOT_START_WITH_A_COMMITMENT"
         named = entry.get("roster")
         if entry["schema"] == COMMITMENT_SCHEMA:
+            # A slip's positions are read from these (decision_positions), so
+            # a commitment that names no row, or an earlier row than the one
+            # before it, could be stepped over (round 4, R4-2).
+            row = entry.get("last_row_id")
+            if not isinstance(row, int) or isinstance(row, bool) or row < last_row:
+                return f"BAD_ROW_ID at seq {position}"
+            last_row = row
             if roster is None:
                 problem = roster_problem(named)
                 if problem:

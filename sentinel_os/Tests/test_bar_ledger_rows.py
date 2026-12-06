@@ -48,7 +48,7 @@ def _entry(counterparty, seq, prev, schema=bpf.COMMITMENT_SCHEMA):
             "prev_digest": prev}
     if schema == bpf.COMMITMENT_SCHEMA:
         body.update(map_root=bpf.sha256_hex(b"root%d" % seq), lens_identity="acme/p:1.0",
-                    roster=ROSTER)
+                    roster=ROSTER, last_row_id=10 * seq)
     else:
         body.update(retracted_root=bpf.sha256_hex(b"r"), from_identity="acme/p:1.0",
                     to_identity="acme/p:2.0", reason="tightening", reviewer_sigs={})

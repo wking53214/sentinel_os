@@ -408,7 +408,8 @@ def test_the_roster_changes_only_by_a_quorum_of_the_roster_it_replaces(notice_by
 def test_the_operator_cannot_install_its_own_roster(how):
     ch = _base()
     if how == "commitment_names_it":
-        body = {"schema": bpf.COMMITMENT_SCHEMA, "lens_identity": "lens:1.0", "roster": NEW_ROSTER}
+        body = {"schema": bpf.COMMITMENT_SCHEMA, "lens_identity": "lens:1.0", "roster": NEW_ROSTER,
+                "last_row_id": 10 * len(ch.entries)}
         ch._seal(body, [tuple(c) in UP_FROM_11 for c in CELLS])
     else:
         signers = {"r1": R1[0]} if how == "one_old_reviewer" else {"r3": R3[0], "r4": R4[0]}
@@ -489,3 +490,19 @@ def test_a_path_shorter_or_longer_than_the_grid_gives_is_void(tmp_path):
     assert bpf.check_slip(approved, entries, PINS)["verdict"] == "CLEAN"
     assert bpf.check_slip(refused, entries, PINS) == {"verdict": "VOID",
                                                       "findings": ["malformed opening at seq 1"]}
+
+
+@pytest.mark.parametrize("row", [None, "20", 1.5, True, -1, 5])
+def test_a_commitment_must_name_a_row_no_earlier_than_the_one_before(row):
+    """Round 4, R4-2: a commitment whose last_row_id was not a whole number
+    was stepped over when a slip's positions were read, hiding a break."""
+    ch = _base()
+    chain = copy.deepcopy(ch.entries)
+    chain[2]["last_row_id"] = row          # seq 1 names row 10
+    prev = chain[1]["digest"]
+    for entry in chain[2:]:
+        entry["prev_digest"] = prev
+        entry["digest"] = prev = bpf.entry_digest(entry)
+        entry["signer_sig"] = bpf.sign(bpf.entry_body(entry), SIGNER_PRIV)
+        _witness(entry)
+    assert bpf.check_chain(chain, PINS) == "BAD_ROW_ID at seq 2"
