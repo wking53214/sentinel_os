@@ -37,6 +37,9 @@ def _witness(entry, priv=None):
     return entry
 
 
+LENS = "binding_precedent:acme/precedent:1.0"
+
+
 def _sign_slip(slip, priv=SIGNER_PRIV):
     slip["signer_sig"] = bpf.sign(bpf.slip_payload(slip), priv)
     return slip
@@ -92,7 +95,8 @@ class Chain:
         # was the entry just before `after`, as the ledger would stamp it.
         head = self.entries[min(max(after - 1, 0), len(self.entries) - 1)]
         row_id = self.entries[before].get("last_row_id", 0) + 1
-        return _sign_slip({"counterparty": "acme", "factors": FACTORS, "cut_points": CUTS,
+        return _sign_slip({"counterparty": "acme", "lens_identity": LENS, "factors": FACTORS,
+                           "cut_points": CUTS,
                            "bands": dict(zip(FACTORS, cell)), "outcome": outcome,
                            "bar_head": {"seq": head["seq"], "digest": head["digest"]},
                            "decision_row_id": row_id,
@@ -480,7 +484,8 @@ def test_a_path_shorter_or_longer_than_the_grid_gives_is_void(tmp_path):
 
     def slip(outcome, head, row_id, before, after, opening):
         proofs = {"0": seq0, **{str(s): opening for s in range(1, after + 1)}}
-        return _sign_slip({"counterparty": "acme", "bands": {"a": 1, "b": 1}, "outcome": outcome,
+        return _sign_slip({"counterparty": "acme", "lens_identity": LENS,
+                           "bands": {"a": 1, "b": 1}, "outcome": outcome,
                            "bar_head": {"seq": head, "digest": entries[head]["digest"]},
                            "decision_row_id": row_id, "before_seq": before, "after_seq": after,
                            "proofs": proofs})

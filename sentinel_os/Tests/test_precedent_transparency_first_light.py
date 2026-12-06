@@ -179,7 +179,7 @@ def _run(mode, state_dir):
     seen["omitted_slip"] = signer._slip(weak_bands, bp.OUTCOME_FAVOURABLE, head["seq"],
                                         signer.chain()[-1]["seq"], None,
                                         {"seq": head["seq"], "digest": head["digest"]},
-                                        head["last_row_id"] + 1)
+                                        head["last_row_id"] + 1, v1.identity)
 
     # (c) version 2.0 with a tighter bar
     deck.remove(v1.identity, removed_by=EXAMINER)

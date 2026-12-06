@@ -503,6 +503,16 @@ def coverage_raised(bits: Mapping[int, bool], chain: Sequence[Mapping[str, Any]]
 # ---------------------------------------------------------------------------
 # The person's check
 # ---------------------------------------------------------------------------
+def identity_counterparty(identity: Any) -> Optional[str]:
+    """The counterparty a lens identity names ("domain:counterparty/name:version"),
+    or None. The same rule as binding_precedent.counterparty_of, repeated here
+    so this file runs on its own; a test holds the two together."""
+    parts = identity.split(":") if isinstance(identity, str) else []
+    if len(parts) != 3 or "/" not in parts[1]:
+        return None
+    return parts[1].split("/", 1)[0]
+
+
 def slip_payload(slip: Mapping[str, Any]) -> Dict[str, Any]:
     """What the signer signs for a slip: every field but its signature,
     under a name no chain entry or countersignature uses."""
@@ -555,6 +565,8 @@ def _check_slip(slip: Mapping[str, Any], chain: Sequence[Mapping[str, Any]],
         return _void("the slip is not for the pinned counterparty")
     if not verify(slip_payload(slip), slip.get("signer_sig"), pins["signer"]):
         return _void("the slip is not signed under the pinned signer key")
+    if identity_counterparty(slip.get("lens_identity")) != pins["counterparty"]:
+        return _void("the slip names no lens of the pinned counterparty")
     head, row_id = slip.get("bar_head"), slip.get("decision_row_id")
     if (not isinstance(head, Mapping) or not isinstance(head.get("seq"), int)
             or isinstance(head.get("seq"), bool) or not isinstance(row_id, int)
@@ -563,10 +575,16 @@ def _check_slip(slip: Mapping[str, Any], chain: Sequence[Mapping[str, Any]],
     if not (0 <= head["seq"] < len(chain)) or chain[head["seq"]]["digest"] != head.get("digest"):
         return _void("the slip's bar head is not an entry of this chain")
     if receipt is not None:
-        heads = (receipt.get("output") or {}).get("bar_heads") or {}
+        output = receipt.get("output") or {}
+        heads = output.get("bar_heads") or {}
+        # The case itself, as the lens sealed it in my row: a slip for my
+        # row with another cell or outcome is not my slip (round 4, R4-1).
+        mine = (output.get("live_lenses") or {}).get(slip["lens_identity"])
         if (receipt.get("id") != row_id
                 or receipt.get("current_hash") != slip.get("decision_row_hash")
-                or heads.get(pins["counterparty"]) != dict(head)):
+                or heads.get(pins["counterparty"]) != dict(head)
+                or not isinstance(mine, Mapping) or mine.get("bands") != slip.get("bands")
+                or mine.get("outcome") != slip.get("outcome")):
             return _void("the slip does not match my receipt")
     grid = chain[0]["grid"]
     try:

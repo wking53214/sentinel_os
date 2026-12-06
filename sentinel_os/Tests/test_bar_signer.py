@@ -11,6 +11,7 @@ import stat
 import pytest
 
 import bar_proofs as bpf
+from regulatory_cassettes import binding_precedent as bp
 import precedent_transparency as pt
 from bar_signer import BarSigner, SignerContinuityError
 from bar_witness import BarWitness, WitnessRefusal
@@ -325,12 +326,12 @@ def test_a_slip_must_use_the_commitments_the_decision_falls_between(ledger, tmp_
     assert (honest["before_seq"], honest["after_seq"]) == (1, 2)
     assert bpf.check_slip(honest, chain, pins)["findings"][0].startswith("BREAK")
     older = signer._slip({"x": 2, "y": 0}, "adverse", 0, 2, refused["current_hash"],
-                         honest["bar_head"], refused["id"])
+                         honest["bar_head"], refused["id"], IDENTITY)
     out = bpf.check_slip(older, chain, pins)
     assert out == {"verdict": "VOID", "findings": [
         "slip names commitments other than the ones my decision falls between"]}
     stale = signer._slip({"x": 2, "y": 0}, "adverse", 0, 2, refused["current_hash"],
-                         {"seq": 0, "digest": chain[0]["digest"]}, refused["id"])
+                         {"seq": 0, "digest": chain[0]["digest"]}, refused["id"], IDENTITY)
     # Recorded gap: without the person's receipt, a head the signer names
     # falsely goes unseen. The receipt (below) and the witness's export
     # check (verify_bar) are what hold it to the row.
@@ -408,3 +409,35 @@ def test_a_float_jsonb_would_rewrite_is_refused(value):
     longer matched its digest and the chain was wedged for good."""
     assert bpf.unstorable({"grid": {"cut_points": {"a": [value, 20]}}})
     assert not bpf.unstorable({"grid": {"cut_points": {"a": [0.5, 20.25, 0.0, 3]}}})
+
+
+def test_a_slip_must_be_the_case_my_row_sealed(ledger, tmp_path):
+    """Round 4, R4-1: a slip for the right row but another cell or outcome
+    read CLEAN with the receipt."""
+    signer = _signer(ledger, tmp_path)
+    signer.commit(IDENTITY, ROSTER)
+    _decide(ledger, 1, {"x": 1, "y": 1}, "favourable")
+    signer.commit(IDENTITY, ROSTER)
+    refused = _decide(ledger, 2, {"x": 2, "y": 0}, "adverse")
+    signer.commit(IDENTITY, ROSTER)
+    chain, pins = ledger.bar_chain("acme"), signer.pins
+    receipt = {"id": refused["id"], "current_hash": refused["current_hash"], "output": refused["output"]}
+    honest = signer.slip(refused, IDENTITY)
+    assert bpf.check_slip(honest, chain, pins, receipt)["findings"][0].startswith("BREAK")
+    for bands, outcome, identity in (({"x": 0, "y": 2}, "adverse", IDENTITY),
+                                     ({"x": 2, "y": 0}, "favourable", IDENTITY),
+                                     ({"x": 2, "y": 0}, "adverse", "binding_precedent:acme/other:1.0")):
+        other = signer._slip(bands, outcome, 1, 2, refused["current_hash"], honest["bar_head"],
+                             refused["id"], identity)
+        assert bpf.check_slip(other, chain, pins, receipt) == {
+            "verdict": "VOID", "findings": ["the slip does not match my receipt"]}
+    elsewhere = signer._slip({"x": 2, "y": 0}, "adverse", 1, 2, refused["current_hash"],
+                             honest["bar_head"], refused["id"], "binding_precedent:zenith/p:1.0")
+    assert bpf.check_slip(elsewhere, chain, pins)["findings"] == [
+        "the slip names no lens of the pinned counterparty"]
+
+
+@pytest.mark.parametrize("identity", ["binding_precedent:acme/p:1.0", "acme/p:1.0", "a:b:c",
+                                      "x:acme_lending/mortgage:2.0", "", None, "a:/b:c"])
+def test_the_checker_reads_a_lens_identity_as_the_lens_does(identity):
+    assert bpf.identity_counterparty(identity) == bp.counterparty_of(identity)

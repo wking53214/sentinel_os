@@ -380,11 +380,11 @@ class BarSigner:
         if positions is None:
             raise ValueError("bar signer: no commitment yet on both sides of this decision")
         return self._slip(entry["bands"], entry["outcome"], positions[0], positions[1],
-                          row.get("current_hash"), dict(head), row["id"])
+                          row.get("current_hash"), dict(head), row["id"], identity)
 
     def _slip(self, bands: Mapping[str, int], outcome: str, before: int, after: int,
               row_hash: Optional[str], bar_head: Mapping[str, Any],
-              row_id: int) -> Dict[str, Any]:
+              row_id: int, identity: str) -> Dict[str, Any]:
         cells = list(bpf.grid_cells(self.grid["sizes"]))
         cell = pt.cell_of(bands, self.profile)
         index = bpf.cell_index(cell, self.grid["sizes"])
@@ -398,7 +398,8 @@ class BarSigner:
             proofs[str(seq)] = {"bit": bool(bit), "salt": salt,
                                 "path": bpf.path_for(levels, index)}
         names = self.grid["factors"]
-        slip = {"counterparty": self.counterparty, "bands": {n: int(bands[n]) for n in names},
+        slip = {"counterparty": self.counterparty, "lens_identity": identity,
+                "bands": {n: int(bands[n]) for n in names},
                 "outcome": outcome, "decision_row_hash": row_hash, "decision_row_id": row_id,
                 "bar_head": dict(bar_head), "before_seq": before, "after_seq": after,
                 "proofs": proofs}
