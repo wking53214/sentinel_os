@@ -145,6 +145,12 @@ def grid_cells(sizes: Sequence[int]) -> Iterator[List[int]]:
 DIRECTIONS = ("higher", "lower")
 
 
+#: The most cells a grid may have. Every check that reads openings walks
+#: every cell, so a grid without a limit could stall the twin or the witness
+#: (round 4, R4-13). A lens grid has a few hundred.
+MAX_CELLS = 1 << 16
+
+
 def grid_problem(grid: Any) -> Optional[str]:
     """None when `grid` is a whole band grid: sorted, distinct factor names,
     and for each its ascending cut points, its direction and its on-cut rule,
@@ -170,6 +176,8 @@ def grid_problem(grid: Any) -> Optional[str]:
             return f"the direction of {name!r} is not one of {DIRECTIONS}"
     if grid.get("sizes") != [len(cuts[n]) + 1 for n in names]:
         return "the grid's sizes do not follow from its cut points"
+    if math.prod(grid["sizes"]) > MAX_CELLS:
+        return f"the grid has more than {MAX_CELLS} cells"
     return None
 
 

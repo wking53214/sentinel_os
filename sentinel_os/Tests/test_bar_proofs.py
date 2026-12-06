@@ -506,3 +506,25 @@ def test_a_commitment_must_name_a_row_no_earlier_than_the_one_before(row):
         entry["signer_sig"] = bpf.sign(bpf.entry_body(entry), SIGNER_PRIV)
         _witness(entry)
     assert bpf.check_chain(chain, PINS) == "BAD_ROW_ID at seq 2"
+
+
+def test_a_grid_with_more_cells_than_the_limit_is_refused(tmp_path):
+    """Round 4, R4-13: the twin countersigned a grid of 2**64 cells, which
+    every check that reads openings would walk cell by cell."""
+    from bar_witness import BarWitness, WitnessRefusal
+    names = [f"f{k:02d}" for k in range(17)]
+    big = {"factors": names, "sizes": [2] * 17, "cut_points": {n: [1] for n in names},
+           "directions": {n: "higher" for n in names}, "on_cut": {n: None for n in names}}
+    assert bpf.grid_problem(big) == f"the grid has more than {bpf.MAX_CELLS} cells"
+    assert bpf.grid_problem(dict(big, factors=names[:16], sizes=[2] * 16,
+                                 cut_points={n: [1] for n in names[:16]},
+                                 directions={n: "higher" for n in names[:16]},
+                                 on_cut={n: None for n in names[:16]})) is None
+    body = {"schema": bpf.COMMITMENT_SCHEMA, "seq": 0, "counterparty": "acme", "grid": big,
+            "prev_digest": bpf.GENESIS, "map_root": "0" * 64, "lens_identity": "lens:1.0",
+            "roster": ROSTER, "last_row_id": 0}
+    body["digest"] = bpf.entry_digest(body)
+    body["signer_sig"] = bpf.sign(bpf.entry_body(body), SIGNER_PRIV)
+    twin = BarWitness("acme", SIGNER_PUB, WITNESS_PRIV, str(tmp_path / "twin"))
+    with pytest.raises(WitnessRefusal, match="BAD_GRID at seq 0"):
+        twin.countersign(body)

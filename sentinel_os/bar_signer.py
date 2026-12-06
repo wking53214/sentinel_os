@@ -104,6 +104,9 @@ class BarSigner:
         self.public_key = bpf.public_key_of(private_key_b64)
         self.name = "bar-signer:" + key_fingerprint(base64.b64decode(self.public_key))
         self.grid = pt.grid_of(profile)
+        problem = bpf.grid_problem(self.grid)
+        if problem:
+            raise ValueError(f"bar signer: {problem}")
         self._dir = private_dir(os.path.join(state_dir, counterparty))
         self._pending_notice: Optional[Dict[str, Any]] = None
         self._pending_roster: Optional[Dict[str, Any]] = None
