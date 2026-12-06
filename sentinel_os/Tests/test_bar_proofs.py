@@ -443,3 +443,49 @@ def test_a_slip_counts_only_when_signed_under_the_pinned_signer_key():
     for bad in (edited, unsigned, forged, as_entry):
         assert bpf.check_slip(bad, ch.entries, PINS) == {
             "verdict": "VOID", "findings": ["the slip is not signed under the pinned signer key"]}
+
+
+def test_a_path_shorter_or_longer_than_the_grid_gives_is_void(tmp_path):
+    """Round 4, R4-14: one root held cell (1, 1) twice, at its place with bit
+    True and one level deeper with bit False, and opened it both ways. A
+    path's length is now fixed by the grid's size."""
+    from bar_witness import BarWitness
+    i = bpf.cell_index([1, 1], SIZES)
+    salts = [bpf.sha256_hex(b"s%d" % k)[:32] for k in range(len(CELLS))]
+    honest = [bpf.leaf_hash(c, False, s) for c, s in zip(CELLS, salts)]
+    empty = bpf.EMPTY_LEAF
+    yes = bpf.leaf_hash(CELLS[i], True, "yes-salt")
+    no = bpf.leaf_hash(CELLS[i], False, "no-salt")
+    deep = bpf.tree_levels(honest[0:4] + [no, empty, empty, empty])
+    upper = bpf.tree_levels([yes] + honest[5:8])
+    right = bpf.tree_levels([honest[8]] + [empty] * 7)
+    root = bpf.node_hash(bpf.node_hash(deep[-1][0], upper[-1][0]), right[-1][0])
+    path_yes = [upper[0][1], upper[1][1], deep[-1][0], right[-1][0]]
+    path_no = bpf.path_for(deep, 4) + [upper[-1][0], right[-1][0]]
+    assert bpf.root_from(yes, i, path_yes) == root == bpf.root_from(no, i, path_no)
+    assert len(path_yes) == bpf.tree_depth(len(CELLS)) != len(path_no)
+    twin = BarWitness("acme", SIGNER_PUB, WITNESS_PRIV, str(tmp_path / "twin"))
+    entries = []
+    for seq, (map_root, last) in enumerate([(bpf.tree_levels(honest)[-1][0], 0), (root, 10), (root, 20)]):
+        body = {"schema": bpf.COMMITMENT_SCHEMA, "seq": seq, "counterparty": "acme", "grid": GRID,
+                "prev_digest": entries[-1]["digest"] if entries else bpf.GENESIS,
+                "map_root": map_root, "lens_identity": "lens:1.0", "roster": ROSTER,
+                "last_row_id": last}
+        body["digest"] = bpf.entry_digest(body)
+        body["signer_sig"] = bpf.sign(bpf.entry_body(body), SIGNER_PRIV)
+        body["witness_sig"] = twin.countersign(body)
+        entries.append(body)
+    seq0 = {"bit": False, "salt": salts[i], "path": bpf.path_for(bpf.tree_levels(honest), i)}
+
+    def slip(outcome, head, row_id, before, after, opening):
+        proofs = {"0": seq0, **{str(s): opening for s in range(1, after + 1)}}
+        return _sign_slip({"counterparty": "acme", "bands": {"a": 1, "b": 1}, "outcome": outcome,
+                           "bar_head": {"seq": head, "digest": entries[head]["digest"]},
+                           "decision_row_id": row_id, "before_seq": before, "after_seq": after,
+                           "proofs": proofs})
+
+    approved = slip("favourable", 0, 5, 0, 1, {"bit": True, "salt": "yes-salt", "path": path_yes})
+    refused = slip("adverse", 1, 15, 1, 2, {"bit": False, "salt": "no-salt", "path": path_no})
+    assert bpf.check_slip(approved, entries, PINS)["verdict"] == "CLEAN"
+    assert bpf.check_slip(refused, entries, PINS) == {"verdict": "VOID",
+                                                      "findings": ["malformed opening at seq 1"]}

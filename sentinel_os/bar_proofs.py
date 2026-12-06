@@ -47,6 +47,7 @@ decision was recorded, or that the factor list is fair.
 import base64
 import hashlib
 import json
+import math
 import sys
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence
 
@@ -232,6 +233,15 @@ def tree_levels(leaves: Sequence[str]) -> List[List[str]]:
         level = [node_hash(level[i], level[i + 1]) for i in range(0, len(level), 2)]
         levels.append(level)
     return levels
+
+
+def tree_depth(n_leaves: int) -> int:
+    """How many levels lie above the leaves of the tree over `n_leaves`
+    leaves (tree_levels pads to a power of two): the length of every path."""
+    depth = 0
+    while (1 << depth) < n_leaves:
+        depth += 1
+    return depth
 
 
 def path_for(levels: Sequence[Sequence[str]], index: int) -> List[str]:
@@ -533,6 +543,10 @@ def _check_slip(slip: Mapping[str, Any], chain: Sequence[Mapping[str, Any]],
     if (chain[before]["schema"] != COMMITMENT_SCHEMA
             or chain[after]["schema"] != COMMITMENT_SCHEMA):
         return _void("slip names a notice where a commitment belongs")
+    # Every path has the depth the grid's size gives, so a cell has one
+    # place in the tree: a shorter or longer path could open it, under the
+    # same root, from a second leaf with the other bit (RT round 4, R4-14).
+    depth = tree_depth(math.prod(sizes))
     bits: Dict[int, bool] = {}
     for seq in range(after + 1):
         entry = chain[seq]
@@ -543,6 +557,7 @@ def _check_slip(slip: Mapping[str, Any], chain: Sequence[Mapping[str, Any]],
             return _void(f"no opening of my cell at seq {seq}")
         bit, salt, path = proof.get("bit"), proof.get("salt"), proof.get("path")
         if (not isinstance(bit, bool) or not isinstance(salt, str) or not isinstance(path, list)
+                or len(path) != depth
                 or not all(isinstance(h, str) and len(h) == 64 for h in path)):
             return _void(f"malformed opening at seq {seq}")
         if root_from(leaf_hash(cell, bit, salt), index, path) != entry_root(entry):
