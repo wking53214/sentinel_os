@@ -8,6 +8,7 @@ boundary: standard library and `cryptography` only, so it can be copied out.
 import ast
 import copy
 import json
+import math
 import os
 import secrets
 import subprocess
@@ -569,3 +570,38 @@ def test_deep_nesting_is_void_never_a_traceback(tmp_path):
                           capture_output=True, text=True, timeout=60, env={}, cwd=str(tmp_path))
     assert "Traceback" not in done.stderr
     assert json.loads(done.stdout)["findings"] == [f"cannot read {tmp_path / 'slip.json'} (RecursionError)"]
+
+
+def test_the_closure_check_is_the_quadratic_one_and_runs_in_linear_time():
+    """Round 5, R5-4: closure_gaps compared every uncovered cell with every
+    covered one, minutes per commitment at the cell cap. It now walks single
+    stronger steps; it must find exactly what the full comparison finds."""
+    import random
+    import time
+
+    def brute(bits, grid):
+        cells = list(bpf.grid_cells(grid["sizes"]))
+        sign = [1 if grid["directions"][n] == "higher" else -1 for n in grid["factors"]]
+        stronger = lambda a, b: all(s * x >= s * y for s, x, y in zip(sign, a, b))  # noqa: E731
+        return sorted(tuple(c) for c, b in zip(cells, bits)
+                      if not b and any(stronger(c, d) for d, e in zip(cells, bits) if e))
+
+    rng = random.Random(7)
+    for sizes, dirs in (([3, 3], ["higher", "higher"]), ([4, 2, 3], ["lower", "higher", "lower"]),
+                        ([2, 5], ["lower", "lower"])):
+        names = [f"f{k}" for k in range(len(sizes))]
+        grid = {"factors": names, "sizes": sizes, "directions": dict(zip(names, dirs))}
+        n = math.prod(sizes)
+        for _ in range(40):
+            bits = [rng.random() < 0.2 for _ in range(n)]
+            gaps = bpf.closure_gaps(bits, grid)
+            assert sorted(tuple(g[0]) for g in gaps) == brute(bits, grid)
+            cells = list(bpf.grid_cells(sizes))
+            for uncovered, covered in gaps:      # each named covered cell is covered and weaker
+                assert bits[cells.index(covered)] and not bits[cells.index(uncovered)]
+    names = [f"f{k:02d}" for k in range(16)]
+    cap = {"factors": names, "sizes": [2] * 16, "directions": {n: "higher" for n in names}}
+    honest = [sum(c) >= 8 for c in bpf.grid_cells([2] * 16)]     # upward closed, half covered
+    started = time.monotonic()
+    assert bpf.closure_gaps(honest, cap) == []
+    assert time.monotonic() - started < 30

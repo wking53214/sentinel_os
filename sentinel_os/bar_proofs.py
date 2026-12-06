@@ -187,30 +187,33 @@ def grid_problem(grid: Any) -> Optional[str]:
     return None
 
 
-def _strength(cell: Sequence[int], grid: Mapping[str, Any]) -> List[int]:
-    """A cell as a vector in which a larger number is always stronger."""
-    return [v if grid["directions"][n] == "higher" else -v
-            for n, v in zip(grid["factors"], cell)]
-
-
 def closure_gaps(bits: Sequence[bool], grid: Mapping[str, Any]) -> List[List[List[int]]]:
     """Every [uncovered cell, covered cell it is at least as strong as]: a
     committed bar must cover every case at least as strong on every factor as
     one it covers, or a refusal of the stronger case would read as no break.
     Empty when the bar is upward closed. Needs every bit, so it is the
-    witness's check (and the signer's), not the person's."""
-    cells = list(grid_cells(grid["sizes"]))
-    strengths = [_strength(c, grid) for c in cells]
-    covered = [i for i, b in enumerate(bits) if b]
-    gaps = []
-    for j, bit in enumerate(bits):
-        if bit:
-            continue
-        under = next((i for i in covered
-                      if all(x >= y for x, y in zip(strengths[j], strengths[i]))), None)
-        if under is not None:
-            gaps.append([cells[j], cells[under]])
-    return gaps
+    witness's check (and the signer's), not the person's.
+
+    The cells at least as strong as a covered one are those reached from it
+    by single steps, each one band stronger on one factor, so a walk over
+    those steps finds them all in cells x factors work, where comparing every
+    uncovered cell with every covered one was quadratic (round 5, R5-4)."""
+    sizes = list(grid["sizes"])
+    cells = list(grid_cells(sizes))
+    strides = [math.prod(sizes[k + 1:]) for k in range(len(sizes))]
+    steps = [1 if grid["directions"][n] == "higher" else -1 for n in grid["factors"]]
+    origin = {i: i for i, b in enumerate(bits) if b}
+    todo = list(origin)
+    while todo:
+        i = todo.pop()
+        cell = cells[i]
+        for k, step in enumerate(steps):
+            if 0 <= cell[k] + step < sizes[k]:
+                j = i + step * strides[k]
+                if j not in origin:
+                    origin[j] = origin[i]
+                    todo.append(j)
+    return [[cells[j], cells[origin[j]]] for j in sorted(origin) if not bits[j]]
 
 
 def cell_index(cell: Sequence[int], sizes: Sequence[int]) -> int:
