@@ -41,9 +41,11 @@ that names its own key proves only that someone signed it, and a chain that
 names its own reviewers proves only that someone chose them. A bundle that names a different key from
 the pinned one is INCONSISTENT.
 
-What this does NOT check. Whether the rows are the ledger's rows: run
-tools/verify_receipts.py on the same export first, which checks every row
-hash, the chain links, the head anchor and the signatures. Whether the bar
+What this does NOT check. Whether the rows are the ledger's rows: with
+--export it walks the export's hash chain (every link and every row hash)
+before reading any receipt or bar head, but whether that chain is the
+ledger's own, to its head, needs the head anchor and the signatures: run
+tools/verify_receipts.py on the same export first. Whether the bar
 each commitment seals is the bar the decision rows hold: that needs every
 decision row and the lens profile, and is the signer's own computation
 (precedent_transparency.bar_bits), which an examiner with the full export
@@ -99,6 +101,23 @@ def _output(row: Dict[str, Any]) -> Dict[str, Any]:
 def receipt_of(row: Dict[str, Any]) -> Dict[str, Any]:
     """A decision row as the receipt bar_proofs.check_slip holds a slip to."""
     return {"id": int(row["id"]), "current_hash": row.get("current_hash"), "output": _output(row)}
+
+
+def export_chain_problem(rows: List[Dict[str, Any]]) -> Optional[str]:
+    """Where the export stops being one hash chain from genesis, or None:
+    every row links to the one before and hashes to its recorded hash. A row
+    rewritten and re-hashed in place breaks the next link, so no receipt or
+    bar head is read from an export that fails this (round 5, R5-5). Whether
+    the chain is the ledger's own, to its head, is the anchor's question
+    (tools/verify_receipts.py)."""
+    prev = "genesis"
+    for row in sorted(rows, key=lambda r: int(r["id"])):
+        if row.get("previous_hash") != prev:
+            return f"row {row.get('id')} does not link to the row before it"
+        if tc.recompute_current_hash(row) != row.get("current_hash"):
+            return f"row {row.get('id')} does not recompute to its recorded hash"
+        prev = row["current_hash"]
+    return None
 
 
 def head_findings(rows: List[Dict[str, Any]], counterparty: str) -> List[str]:
@@ -191,6 +210,11 @@ def check(bundle: Dict[str, Any], pins: Dict[str, str],
                 fail(found)
             if not heads:
                 lines.append("ledger: ok, every screened decision names the bar head it was made against")
+            broken_export = export_chain_problem(rows)
+            if broken_export:
+                fail(f"ledger: the export is not one hash chain: {broken_export}")
+            else:
+                lines.append("ledger: ok, the export is one hash chain from genesis")
         except Exception as exc:  # a malformed export is a finding, never a crash
             fail(f"ledger: malformed export ({type(exc).__name__})")
 
@@ -206,6 +230,8 @@ def check(bundle: Dict[str, Any], pins: Dict[str, str],
                 if mine and tc.recompute_current_hash(mine[0]) != mine[0].get("current_hash"):
                     result = bpf._void(f"my decision row {mine[0].get('id')} does not recompute "
                                        f"to its recorded hash")
+                elif export_chain_problem(rows):
+                    result = bpf._void("the export is not one hash chain, so it holds no receipt")
                 else:
                     result = bpf.check_slip(slip, chain, pins, receipt)
             else:

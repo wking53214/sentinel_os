@@ -81,7 +81,7 @@ def test_an_honest_bundle_is_consistent_with_its_ledger(sealed):
     out = vb.check(sealed["bundle"], sealed["signer"].pins, sealed["rows"], sealed["clean_slip"])
     assert out["verdict"] == vb.CONSISTENT, out["reasons"]
     assert [line.split(":")[0] for line in out["lines"]] == ["chain", "openings", "bar", "ledger", "ledger",
-                                                             "slip"]
+                                                             "ledger", "slip"]
 
 
 def test_a_broken_promise_on_a_slip_is_reported(sealed):
@@ -274,3 +274,25 @@ def test_deep_nesting_is_inconsistent_never_a_crash(sealed, tmp_path):
                           capture_output=True, text=True, timeout=60)
     assert done.returncode == 1 and "Traceback" not in done.stderr
     assert done.stdout.startswith(vb.INCONSISTENT + "   cannot read an input file (RecursionError)")
+
+
+def test_a_rewritten_and_rehashed_receipt_row_is_refused(sealed):
+    """Round 5, R5-5: the receipt row was held only to its own hash, so a
+    row rewritten to a stale head and re-hashed passed. The export must be
+    one hash chain before any row in it is a receipt."""
+    import twin_custody as tc
+    rows = copy.deepcopy(sealed["rows"])
+    slip = sealed["break_slip"]
+    row = next(r for r in rows if r["current_hash"] == slip["decision_row_hash"])
+    output = row["decision_output"] if isinstance(row["decision_output"], dict) else json.loads(row["decision_output"])
+    stale = {"seq": 0, "digest": sealed["bundle"]["chain"][0]["digest"]}
+    output["bar_heads"]["acme"] = stale
+    row["decision_output"] = output
+    row["current_hash"] = tc.recompute_current_hash(row)
+    assert vb.export_chain_problem(sealed["rows"]) is None
+    assert vb.export_chain_problem(rows).endswith("does not link to the row before it")
+    forged = sealed["signer"]._slip({"x": 2, "y": 0}, "adverse", 0, 2, row["current_hash"], stale,
+                                    int(row["id"]), IDENTITY)
+    out = vb.check(sealed["bundle"], sealed["signer"].pins, rows, forged)
+    assert out["reasons"][-1] == "slip: VOID the export is not one hash chain, so it holds no receipt"
+    assert any(r.startswith("ledger: the export is not one hash chain: row ") for r in out["reasons"])
