@@ -685,3 +685,32 @@ def test_the_lens_in_force_follows_valid_notices_only(ledger, tmp_path):
     assert bpf.lens_in_force(chain, 0, 0) == IDENTITY and bpf.lens_in_force(chain, 0, 1) == v2
     unsigned = [dict(chain[0]), dict(chain[1], reviewer_sigs={})]
     assert bpf.lens_in_force(unsigned, 0, 1) == IDENTITY
+
+
+def test_an_approval_sealed_consistent_but_not_binding_still_joins_the_bar(ledger, tmp_path):
+    """Round 5, R5-2: the bar read each row's recorded binding, so an
+    approval the rule makes binding, sealed with binding False, never joined
+    it and a stronger refusal read CLEAN."""
+    signer = _signer(ledger, tmp_path)
+    signer.commit(IDENTITY, ROSTER)
+    record = GovernanceDecisionRecord(
+        action_type="governance_decision", node="mortgage", cassette_version="mortgage:t:1",
+        input_data={"episode_id": "E1"}, policy_parameters={"governance_trigger": 1},
+        reasoning="test", output={"approved": True, "live_lenses": {IDENTITY: {
+            "bands": {"x": 1, "y": 1}, "outcome": "favourable", "binding": False,
+            "status": "consistent"}}})
+    ledger.append_decision(record)
+    refused = _decide(ledger, 2, {"x": 2, "y": 0}, "adverse")
+    assert refused["output"]["bar_not_current"] == ["acme"]           # the ledger counts it too
+    signer.commit(IDENTITY)
+    later = _decide(ledger, 3, {"x": 2, "y": 0}, "adverse")
+    signer.commit(IDENTITY)
+    receipt = {"id": later["id"], "current_hash": later["current_hash"], "output": later["output"]}
+    found = bpf.check_slip(signer.slip(later, IDENTITY), ledger.bar_chain("acme"), signer.pins, receipt)
+    assert found["findings"][0].startswith("BREAK")
+    profile = {"bar_moving_reasons": ["policy_bar_lowered"]}
+    assert [pt.implied_binding(e, profile) for e in (
+        {"status": "consistent", "binding": False},
+        {"status": "exception_acknowledged", "reason": "policy_bar_lowered"},
+        {"status": "exception_acknowledged", "reason": "hardship", "binding": True},
+        {"status": "break_unexplained", "binding": True})] == [True, True, False, False]

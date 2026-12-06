@@ -44,6 +44,21 @@ def cell_of(bands: Mapping[str, int], profile: Mapping[str, Any]) -> List[int]:
     return [int(bands[n]) for n in grid_of(profile)["factors"]]
 
 
+def implied_binding(entry: Mapping[str, Any], profile: Mapping[str, Any]) -> bool:
+    """Whether the rule (binding_precedent.evaluate) makes an entry with this
+    status binding: a consistent entry always, an acknowledged exception only
+    for a bar-moving reason, anything else never. The row's own recorded
+    binding is not read, so an approval sealed as consistent but not binding
+    still joins the bar (round 5, R5-2). A status the operator faked needs
+    the full replay (binding_precedent.recheck_rows)."""
+    status = entry.get("status")
+    if status == bp.STATUS_CONSISTENT:
+        return True
+    if status == bp.STATUS_EXCEPTION_ACKNOWLEDGED:
+        return entry.get("reason") in (profile.get("bar_moving_reasons") or [])
+    return False
+
+
 def bar_bits(rows: Iterable[Mapping[str, Any]], identity: str,
              profile: Mapping[str, Any]) -> Dict[str, Any]:
     """The coverage bit of every grid cell under `identity`, from rows.
@@ -53,7 +68,7 @@ def bar_bits(rows: Iterable[Mapping[str, Any]], identity: str,
     """
     index = bp.PrecedentIndex(identity, profile)
     for entry in bp.precedents_from_rows(rows, identity):
-        index.add(entry)
+        index.add(dict(entry, binding=implied_binding(entry, profile)))
     floor = list(index._favourable) + list(index._baseline)
     grid = grid_of(profile)
     bits = []

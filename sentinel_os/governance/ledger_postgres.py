@@ -1181,7 +1181,8 @@ class PostgreSQLLedger:
                 lenses = (self._as_json(raw) or {}).get("live_lenses") if raw is not None else None
                 if isinstance(lenses, dict) and any(
                         counterparty_of(identity) == counterparty and isinstance(entry, dict)
-                        and entry.get("binding") is True and entry.get("outcome") == "favourable"
+                        and entry.get("outcome") == "favourable"
+                        and (entry.get("binding") is True or entry.get("status") == "consistent")
                         and (row_id > sealed_to or identity != sealed_lens)
                         for identity, entry in lenses.items()):
                     stale.append(counterparty)
