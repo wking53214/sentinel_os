@@ -144,7 +144,10 @@ def check(bundle: Dict[str, Any], pins: Dict[str, str],
     named_witness = bundle.get("witness_public_key")
     if named_witness is not None and named_witness != (pins or {}).get("witness"):
         fail("chain: the bundle names a witness key other than the pinned one")
-    broken = bpf.check_chain(chain, pins)
+    try:
+        broken = bpf.check_chain(chain, pins)
+    except Exception as exc:  # a malformed chain is a finding, never a crash (R5-3)
+        broken = f"malformed chain ({type(exc).__name__})"
     if broken:
         fail(f"chain: {broken}")
     else:
@@ -252,7 +255,7 @@ def main(argv=None) -> int:
         slip = _load(args.slip) if args.slip else None
         bundle = _load(args.bundle)
         roster = _load(args.roster)
-    except (OSError, ValueError) as exc:   # an unreadable file is a finding, never a traceback
+    except (OSError, ValueError, RecursionError) as exc:   # an unreadable file is a finding, never a traceback
         print(f"{INCONSISTENT}   cannot read an input file ({type(exc).__name__})")
         return 1
     pins = {"counterparty": args.counterparty, "signer": args.signer_pub.strip(),

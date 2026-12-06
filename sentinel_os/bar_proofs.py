@@ -391,23 +391,30 @@ def unstorable(value: Any) -> bool:
     NUL or an unpaired surrogate in a string or key, a float that is not
     finite, is negative zero or is written with an exponent, or a key that is
     not a string. Such an entry is refused before anyone signs or records it
-    (round 4, R4-8 and R4-9)."""
-    if isinstance(value, str):
-        if "\x00" in value:
-            return True
-        try:
-            value.encode("utf-8")
-        except UnicodeEncodeError:
-            return True
-        return False
-    if isinstance(value, float):
-        text = json.dumps(value)
-        return (not math.isfinite(value) or (value == 0 and math.copysign(1.0, value) < 0)
-                or "e" in text or "E" in text)
-    if isinstance(value, Mapping):
-        return any(not isinstance(k, str) or unstorable(k) or unstorable(v) for k, v in value.items())
-    if isinstance(value, (list, tuple)):
-        return any(unstorable(v) for v in value)
+    (round 4, R4-8 and R4-9). It walks the value with its own stack, so no
+    depth of nesting makes it raise (round 5, R5-3)."""
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            if "\x00" in item:
+                return True
+            try:
+                item.encode("utf-8")
+            except UnicodeEncodeError:
+                return True
+        elif isinstance(item, float):
+            text = json.dumps(item)
+            if (not math.isfinite(item) or (item == 0 and math.copysign(1.0, item) < 0)
+                    or "e" in text or "E" in text):
+                return True
+        elif isinstance(item, Mapping):
+            for k, v in item.items():
+                if not isinstance(k, str):
+                    return True
+                stack.extend((k, v))
+        elif isinstance(item, (list, tuple)):
+            stack.extend(item)
     return False
 
 
@@ -754,7 +761,7 @@ def main(argv: Sequence[str]) -> int:
         try:
             with open(path) as fh:
                 loaded.append(json.load(fh))
-        except (OSError, ValueError) as exc:   # an unreadable file is VOID, never a traceback
+        except (OSError, ValueError, RecursionError) as exc:   # an unreadable file is VOID, never a traceback
             loaded = None
             result = _void(f"cannot read {path} ({type(exc).__name__})")
             break

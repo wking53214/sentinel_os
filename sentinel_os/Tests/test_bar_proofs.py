@@ -548,3 +548,24 @@ def test_an_unreadable_file_is_void_never_a_traceback(tmp_path):
     assert run.returncode == 1 and "Traceback" not in run.stderr
     assert json.loads(run.stdout) == {"verdict": "VOID", "findings": [
         f"cannot read {tmp_path / 'slip.json'} (JSONDecodeError)"]}
+
+
+def test_deep_nesting_is_void_never_a_traceback(tmp_path):
+    """Round 5, R5-3: RecursionError escaped the person's command line and
+    the recursive unstorable."""
+    deep = []
+    for _ in range(5000):
+        deep = [deep]
+    assert bpf.unstorable(deep) is False and bpf.unstorable([[["\x00"]]]) is True
+    ch = _base()
+    entry = dict(ch.entries[0], reason=deep)
+    assert bpf.check_chain([entry], PINS) is not None          # an answer, not an exception
+    (tmp_path / "slip.json").write_text("[" * 100_000 + "]" * 100_000)
+    (tmp_path / "chain.json").write_text(json.dumps(ch.entries))
+    (tmp_path / "pins.json").write_text(json.dumps(PINS))
+    script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bar_proofs.py")
+    done = subprocess.run([sys.executable, "-I", script] + [str(tmp_path / n) for n in  # nosec B603 -- fixed argument list, no shell
+                           ("slip.json", "chain.json", "pins.json")],
+                          capture_output=True, text=True, timeout=60, env={}, cwd=str(tmp_path))
+    assert "Traceback" not in done.stderr
+    assert json.loads(done.stdout)["findings"] == [f"cannot read {tmp_path / 'slip.json'} (RecursionError)"]

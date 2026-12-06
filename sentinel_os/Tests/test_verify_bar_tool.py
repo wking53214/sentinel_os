@@ -255,3 +255,22 @@ def test_an_edited_receipt_row_is_refused(sealed):
         == "slip: VOID the slip does not match my receipt"
     out = vb.check(sealed["bundle"], sealed["signer"].pins, rows, stale_slip)
     assert out["reasons"][-1] == f"slip: VOID my decision row {row['id']} does not recompute to its recorded hash"
+
+
+def test_deep_nesting_is_inconsistent_never_a_crash(sealed, tmp_path):
+    """Round 5, R5-3."""
+    deep = []
+    for _ in range(600):
+        deep = [deep]
+    bundle = copy.deepcopy(sealed["bundle"])
+    bundle["chain"][0]["reason"] = deep
+    out = vb.check(bundle, sealed["signer"].pins)
+    assert out["verdict"] == vb.INCONSISTENT and out["reasons"][0].startswith("chain: ")
+    (tmp_path / "deep.json").write_text("[" * 100_000 + "]" * 100_000)
+    pins = sealed["signer"].pins
+    done = subprocess.run([sys.executable, TOOL, "--bundle", str(tmp_path / "deep.json"),  # nosec B603 -- fixed argument list, no shell
+                           "--signer-pub", pins["signer"], "--witness-pub", pins["witness"],
+                           "--counterparty", "acme", "--roster", _write(tmp_path, "roster.json", ROSTER)],
+                          capture_output=True, text=True, timeout=60)
+    assert done.returncode == 1 and "Traceback" not in done.stderr
+    assert done.stdout.startswith(vb.INCONSISTENT + "   cannot read an input file (RecursionError)")
