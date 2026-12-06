@@ -118,8 +118,10 @@ cassette labels carry, so no cassette version label changed (`test_cassette_vers
    in `test_a_slip_must_use_the_commitments_the_decision_falls_between`). The receipt is the person's own decision
    row, which carries the head in its hashed output; with it, or with `tools/verify_bar.py --export`, the head is held
    to the row. Since Step 32 (R4-10) `tools/verify_bar.py --export` refuses a receipt row whose hash does not
-   recompute. `check_slip` takes the receipt as given: a person must first check their row against the anchored
-   chain (`tools/verify_receipts.py`). How a person obtains their row is outside this work, and the harness does not
+   recompute, and since Step 44 (R5-5) it reads no receipt or bar head from an export that is not one hash chain
+   from genesis (every link, every row hash). Whether that chain is the ledger's own, to its head, needs the head
+   anchor: `tools/verify_receipts.py`. `check_slip` takes the receipt as given: a person must first check their row
+   against the anchored chain. How a person obtains their row is outside this work, and the harness does not
    yet hand it to them.
 10. The twin's countersignature defeats a split view only while the twin's key is outside the operator's hands. How
     the signer reaches the twin (the transport) is not built; the tests call it in process.
@@ -130,7 +132,8 @@ cassette labels carry, so no cassette version label changed (`test_cassette_vers
     approval under a lens of the counterparty after its last commitment, including one the bar already covered, and
     an honest refusal stamped between an approval and the commitment the signer makes right after it is flagged too.
     The finding says the bar a refusal was judged against was not current, not that the refusal broke precedent; it
-    needs the receipt.
+    needs the receipt. Since Step 40 it also counts an approval in the last commitment's window made under a lens
+    other than the one that commitment sealed, and since Step 41 a consistent approval whatever its recorded binding.
 14. The twin refuses a commitment while its replica lags the signer, or has moved past it (a decision landed between
     the signer's read and the countersignature). The signer drops the entry; nothing commits again on its own.
 15. A person's own bits across commitments, with upward closure and each commitment's `last_row_id`, can tell them
@@ -139,13 +142,27 @@ cassette labels carry, so no cassette version label changed (`test_cassette_vers
     `bar_proofs.retracted_cells`, Step 33, R4-15), but nothing makes them: a reviewer who signs the terms unopened
     signs what the root says, not what the reason says.
 17. An approval the lens recorded as not binding (an acknowledged exception) never joins the bar and reads no OMITTED
-    (Step 31, R4-7). Whether an exception was justified is the reviewers' matter and is not checked here.
+    (Step 31, R4-7). Whether an exception was justified is the reviewers' matter and is not checked here. Since
+    Step 41 (R5-2) the bar reads binding from the entry's status as the rule does, not from the recorded flag; an
+    entry whose status itself was faked is caught only by the full replay (`binding_precedent.recheck_rows`, run by
+    the twin's `witness_checks` and `tools/verify_precedent.py`), not by the bar.
+18. The chain may still change lens without a notice: that stays a recorded raise, which the witness reports (first
+    light tests 4 and 6). Since Step 40 (R5-1) a refusal judged against a bar of another lens than the one that
+    decided it reads `LENS_NOT_IN_FORCE`; the twin does not pin which lens identity it watches.
+19. A lens change races with approvals. A notice's signed terms fix its place in the chain, so committing an
+    approval made while reviewers sign moves that place and voids their signatures; not committing it leaves it
+    outside every commitment under its lens, so it later reads OMITTED (and refusals meanwhile are flagged). The
+    honest operator prepares the notice with no approvals in flight. Not built: a notice that names a row range.
+20. The twin holds one lens profile for every lens identity of its counterparty. A new version that keeps the grid
+    but changes, say, the baseline bar or the outcome fields is refused when the honest signer commits under it
+    until the twin is given that version's profile. Not built: a profile per identity in the twin.
 
 ## Not independently checked
 
 No verifier other than the author has tested Steps 1 to 8. The Phase 0 conditions still stand before any merge: a
 third red-team round, no customer claims before a pilot, and an attorney's patent search. Rounds 3 and 4 were run;
-round 4 found 15 issues, fixed in Steps 25 to 39 below, and a fifth round runs before any pull request.
+round 4 found 15 issues, fixed in Steps 25 to 39 below; round 5 found 5 more, fixed in Steps 40 to 44, and a sixth
+round runs before any pull request.
 
 ## Red-team round 3 fixes (December 5, 2026)
 
@@ -273,4 +290,35 @@ All are in files this work created. No assertion was weakened; each edit supplie
 After each of Steps 25 to 38: the six bar test files (166 passed after Step 38), and after Steps 35 and 37, which
 changed `governance/ledger_postgres.py`, every test that imports a changed module (586 passed), with PostgreSQL and
 Redis up and any skip counted as a failure; `ruff check . ../tools` clean; `bandit -r . -c bandit.yaml` exit 0.
+`tools/doc_freshness.py` is FRESH with this record's commit.
+
+## Red-team round 5 fixes (December 6, 2026)
+
+A fresh reviewer, given the code after Step 39, the same threat model and rounds 3 and 4's findings, reported 5 new
+findings (R5-1 High, R5-2 to R5-5 Low) and reran round 4's attacks: 12 of 15 no longer work, and the 3 that do
+(R4-10, R4-11, R4-15) are limits 9, 15 and 16. The report and its attack tests are kept privately, outside this
+repository. The owner chose to fix all five, one step each, then run a sixth round before any pull request.
+
+| Step | Finding | What changed |
+|---|---|---|
+| 40 | R5-1 | `bar_proofs.lens_in_force`; a refusal judged under another lens than the bar in force reads `LENS_NOT_IN_FORCE`; the ledger's `bar_not_current` stamp counts an approval in the last commitment's window under another lens. |
+| 41 | R5-2 | The bar reads binding from the entry's status as the rule does (`precedent_transparency.implied_binding`); the stamp counts a consistent approval whatever its recorded binding. |
+| 42 | R5-3 | Deep nesting is VOID or INCONSISTENT: `unstorable` walks with its own stack, `verify_bar` guards `check_chain`, both command lines catch RecursionError. |
+| 43 | R5-4 | The closure check walks single stronger steps (cells x factors), not every pair. |
+| 44 | R5-5 | `tools/verify_bar.py --export` reads no receipt or bar head from an export that is not one hash chain from genesis. |
+| 45 | | Documentation (this section, limits 9, 13 and 17, new limits 18 to 20, the `COMPLIANCE.md` stamp). |
+
+No column, record kind or hashed field was added in round 5.
+
+### Pre-existing tests edited (rule 6), by step
+
+- Step 40: `test_bar_proofs.py`'s chain helper and hand-built entries use real lens identities of acme (`LENS`,
+  `LENS2`) in place of `"lens:1.0"` and `"lens:2.0"`, and its slips name the lens in force at their head.
+- Step 44: `test_an_honest_bundle_is_consistent_with_its_ledger` expects the new ledger line.
+
+### Gates
+
+After each of Steps 40 to 44: the bar test files (all six after Steps 40, 41 and 44) and, after Steps 40 and 41,
+which changed `governance/ledger_postgres.py`, every test that imports a changed module (586 passed), with PostgreSQL
+and Redis up and any skip counted as a failure; `ruff check . ../tools` clean; `bandit -r . -c bandit.yaml` exit 0.
 `tools/doc_freshness.py` is FRESH with this record's commit.
