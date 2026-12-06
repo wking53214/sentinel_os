@@ -11,7 +11,8 @@ the chain.
 The run, once per way the version change is announced (no notice, a notice
 signed by the roster in force, a notice signed by keys outside it):
 
-  honest     480 decisions under one monotone rule, a commitment every 25.
+  honest     480 decisions under one monotone rule, a commitment after every
+             approval and every 25 decisions.
   fault (a)  a denial at least as strong as an approved precedent. Recorded.
   fault (b)  an approval that lowers the bar, handed to the person with no
              row behind it; then an equal case denied.
@@ -157,7 +158,9 @@ def _run(mode, state_dir):
     def decide(eid, fields, decision, kind, identity):
         seen["results"][eid] = harness.process(_episode(eid, fields, decision), issue_count=1)
         seen["cases"][eid] = {"kind": kind, "identity": identity}
-        if len(seen["results"]) % COMMIT_EVERY == 0:
+        # The honest operator commits after every approval (owner decision
+        # 3(a), Step 38), and every COMMIT_EVERY decisions besides.
+        if decision == "approve" or len(seen["results"]) % COMMIT_EVERY == 0:
             signer.commit(identity, ROSTER)
 
     for i in range(HONEST_V1):
@@ -426,3 +429,13 @@ def test_11_a_roster_changes_only_by_its_own_quorum(light):
         assert chain[-1]["roster"] == change["successor"]
         assert bpf.check_chain(chain, light[mode]["pins"]) is None
         assert change["verify_chain"]["ok"] is True
+
+
+def test_12_an_operator_that_commits_after_each_approval_draws_no_bar_not_current(light):
+    """Owner decision 3(a): committing after every approval keeps the bar a
+    refusal is judged against current, so no refusal is flagged."""
+    for mode in MODES:
+        seen = light[mode]
+        flagged = [eid for eid, receipt in seen["receipts"].items()
+                   if COUNTERPARTY in (receipt["output"].get("bar_not_current") or [])]
+        assert flagged == [], (mode, flagged)
