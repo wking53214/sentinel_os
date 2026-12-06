@@ -31,12 +31,14 @@ It prints one line per question and ends with exactly one of
 Exit code zero only on CONSISTENT.
 
     python3 tools/verify_bar.py --bundle bundle.json --counterparty acme \\
-        --signer-pub <key> --witness-pub <twin key>
+        --signer-pub <key> --witness-pub <twin key> --roster roster.json
     python3 tools/verify_bar.py --bundle bundle.json --counterparty acme \\
-        --signer-pub <key> --witness-pub <twin key> --export ledger.json --slip slip.json
+        --signer-pub <key> --witness-pub <twin key> --roster roster.json \\
+        --export ledger.json --slip slip.json
 
-The key is never read from the bundle: a bundle that names its own key
-proves only that someone signed it. A bundle that names a different key from
+The keys and the genesis roster are never read from the bundle: a bundle
+that names its own key proves only that someone signed it, and a chain that
+names its own reviewers proves only that someone chose them. A bundle that names a different key from
 the pinned one is INCONSISTENT.
 
 What this does NOT check. Whether the rows are the ledger's rows: run
@@ -239,6 +241,9 @@ def main(argv=None) -> int:
                     help="base64 Ed25519 public key of the customer's twin that countersigns the chain")
     ap.add_argument("--counterparty", required=True,
                     help="the counterparty whose bar this is, pinned by you, never read from the bundle")
+    ap.add_argument("--roster", required=True,
+                    help="JSON file mapping each genesis reviewer to their base64 public key, as the "
+                         "twin's configuration pins it, never read from the bundle")
     ap.add_argument("--export", help="ledger export JSON (scripts/export_ledger.py) to match the chain against")
     ap.add_argument("--slip", help="one person's slip (JSON) to check against the chain")
     args = ap.parse_args(argv)
@@ -246,11 +251,12 @@ def main(argv=None) -> int:
         rows = load_export(args.export) if args.export else None
         slip = _load(args.slip) if args.slip else None
         bundle = _load(args.bundle)
+        roster = _load(args.roster)
     except (OSError, ValueError) as exc:   # an unreadable file is a finding, never a traceback
         print(f"{INCONSISTENT}   cannot read an input file ({type(exc).__name__})")
         return 1
     pins = {"counterparty": args.counterparty, "signer": args.signer_pub.strip(),
-            "witness": args.witness_pub.strip()}
+            "witness": args.witness_pub.strip(), "roster": roster}
     result = check(bundle, pins, rows, slip)
     print("\n".join(report(result)))
     return 0 if result["verdict"] == CONSISTENT else 1

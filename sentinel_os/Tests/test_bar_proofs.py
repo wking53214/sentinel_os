@@ -28,7 +28,7 @@ R1 = bpf.generate_keypair()
 R2 = bpf.generate_keypair()
 ROSTER = {"r1": R1[1], "r2": R2[1]}
 WITNESS_PRIV, WITNESS_PUB = bpf.generate_keypair()
-PINS = {"counterparty": "acme", "signer": SIGNER_PUB, "witness": WITNESS_PUB}
+PINS = {"counterparty": "acme", "signer": SIGNER_PUB, "witness": WITNESS_PUB, "roster": ROSTER}
 
 
 def _witness(entry, priv=None):
@@ -470,7 +470,7 @@ def test_a_path_shorter_or_longer_than_the_grid_gives_is_void(tmp_path):
     path_no = bpf.path_for(deep, 4) + [upper[-1][0], right[-1][0]]
     assert bpf.root_from(yes, i, path_yes) == root == bpf.root_from(no, i, path_no)
     assert len(path_yes) == bpf.tree_depth(len(CELLS)) != len(path_no)
-    twin = BarWitness("acme", SIGNER_PUB, WITNESS_PRIV, str(tmp_path / "twin"))
+    twin = BarWitness("acme", SIGNER_PUB, WITNESS_PRIV, str(tmp_path / "twin"), ROSTER)
     entries = []
     for seq, (map_root, last) in enumerate([(bpf.tree_levels(honest)[-1][0], 0), (root, 10), (root, 20)]):
         body = {"schema": bpf.COMMITMENT_SCHEMA, "seq": seq, "counterparty": "acme", "grid": GRID,
@@ -531,7 +531,7 @@ def test_a_grid_with_more_cells_than_the_limit_is_refused(tmp_path):
             "roster": ROSTER, "last_row_id": 0}
     body["digest"] = bpf.entry_digest(body)
     body["signer_sig"] = bpf.sign(bpf.entry_body(body), SIGNER_PRIV)
-    twin = BarWitness("acme", SIGNER_PUB, WITNESS_PRIV, str(tmp_path / "twin"))
+    twin = BarWitness("acme", SIGNER_PUB, WITNESS_PRIV, str(tmp_path / "twin"), ROSTER)
     with pytest.raises(WitnessRefusal, match="BAD_GRID at seq 0"):
         twin.countersign(body)
 

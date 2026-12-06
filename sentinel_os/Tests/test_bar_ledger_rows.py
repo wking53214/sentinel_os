@@ -26,7 +26,7 @@ SIGNER = "bar-signer:test"
 GRID = {"factors": ["a"], "sizes": [2], "cut_points": {"a": [10]},
         "directions": {"a": "higher"}, "on_cut": {"a": None}}
 ROSTER = {"r1": bpf.generate_keypair()[1], "r2": bpf.generate_keypair()[1]}
-PINNED = {cp: {"signer": SIGNER_PUB, "witness": WITNESS_PUB} for cp in ("acme", "zenith")}
+PINNED = {cp: {"signer": SIGNER_PUB, "witness": WITNESS_PUB, "roster": ROSTER} for cp in ("acme", "zenith")}
 
 
 @pytest.fixture

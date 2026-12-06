@@ -61,18 +61,25 @@ class WitnessRefusal(RuntimeError):
 
 class BarWitness:
     def __init__(self, counterparty: str, signer_public_key: str,
-                 private_key_b64: str, state_dir: str):
+                 private_key_b64: str, state_dir: str, genesis_roster: Mapping[str, str]):
+        """`genesis_roster` is the reviewers this twin's own configuration
+        names for the counterparty; the first commitment must name exactly
+        them (round 4, R4-6). There is no default."""
         problem = bpf.counterparty_problem(counterparty)
         if problem:
             raise ValueError(f"bar witness: {problem}")
+        problem = bpf.roster_problem(genesis_roster)
+        if problem:
+            raise ValueError(f"bar witness: no genesis roster pinned ({problem})")
         if not private_key_b64:
             raise RuntimeError("bar witness: no key")
         if not state_dir:
             raise RuntimeError("bar witness: no state directory")
         self._priv = private_key_b64
         self.public_key = bpf.public_key_of(private_key_b64)
+        self.genesis_roster = dict(genesis_roster)
         self.pins = {"counterparty": counterparty, "signer": signer_public_key,
-                     "witness": self.public_key}
+                     "witness": self.public_key, "roster": dict(genesis_roster)}
         self._dir = private_dir(os.path.join(state_dir, counterparty))
 
     def _path(self) -> str:

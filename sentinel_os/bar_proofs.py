@@ -327,15 +327,21 @@ def roster_problem(roster: Any) -> Optional[str]:
     return None
 
 
+def quorum_size(roster: Mapping[str, str]) -> int:
+    """A majority of the roster, and never fewer than NOTICE_QUORUM: two
+    names on a larger roster cannot speak for it (round 4, R4-6)."""
+    return max(NOTICE_QUORUM, len(roster) // 2 + 1)
+
+
 def quorum_signed(terms: Any, sigs: Any, roster: Mapping[str, str]) -> bool:
-    """True when NOTICE_QUORUM distinct reviewer keys of `roster` signed
-    `terms`. Keys are counted, not names, and a roster that lists one key
-    twice counts for nothing."""
+    """True when a quorum (quorum_size) of distinct reviewer keys of `roster`
+    signed `terms`. Keys are counted, not names, and a roster that lists one
+    key twice counts for nothing."""
     if roster_problem(roster) or not isinstance(sigs, dict):
         return False
     good = {roster[name] for name, sig in sigs.items()
             if isinstance(name, str) and name in roster and verify(terms, sig, roster[name])}
-    return len(good) >= NOTICE_QUORUM
+    return len(good) >= quorum_size(roster)
 
 
 def notice_valid(notice: Mapping[str, Any], roster: Mapping[str, str]) -> bool:
@@ -354,8 +360,10 @@ def roster_terms(entry: Mapping[str, Any]) -> Dict[str, Any]:
 def pins_problem(pins: Any) -> Optional[str]:
     """None when `pins` names what a checker holds on its own authority: the
     counterparty whose bar it is checking, the signer's public key and the
-    public key of the customer's twin that countersigns every entry. A key or
-    a counterparty read from the chain or the slip proves nothing."""
+    public key of the customer's twin that countersigns every entry, and the
+    genesis roster of reviewers, from the twin's configuration and not the
+    lender's (round 4, R4-6). A key, a counterparty or a roster read from the
+    chain or the slip proves nothing."""
     if not isinstance(pins, Mapping):
         return "the pins are not a mapping"
     counterparty = pins.get("counterparty")
@@ -365,6 +373,9 @@ def pins_problem(pins: Any) -> Optional[str]:
         return "the pins name no signer key"
     if not isinstance(pins.get("witness"), str) or not pins["witness"]:
         return "the pins name no witness key"
+    problem = roster_problem(pins.get("roster"))
+    if problem:
+        return f"the pins name no genesis roster ({problem})"
     return None
 
 
@@ -457,6 +468,8 @@ def check_chain(chain: Sequence[Mapping[str, Any]], pins: Mapping[str, Any]) -> 
                 problem = roster_problem(named)
                 if problem:
                     return f"BAD_ROSTER at seq {position}: {problem}"
+                if dict(named) != dict(pins["roster"]):
+                    return f"BAD_ROSTER at seq {position}: the genesis roster is not the pinned one"
                 roster = named
             elif named is not None and named != roster:
                 return f"ROSTER_CHANGED_WITHOUT_QUORUM at seq {position}"

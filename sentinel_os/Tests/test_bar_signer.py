@@ -37,7 +37,8 @@ def _pin(signer):
     counterparty: a second signer key is then one the ledger does not trust."""
     pinned = json.loads(os.environ.get(BAR_PINNED_KEYS_ENV) or "{}")
     pinned.setdefault(signer.counterparty, {"signer": signer.public_key,
-                                            "witness": signer.witness.public_key})
+                                            "witness": signer.witness.public_key,
+                                            "roster": signer.witness.genesis_roster})
     os.environ[BAR_PINNED_KEYS_ENV] = json.dumps(pinned)
     return signer
 
@@ -57,7 +58,7 @@ TWIN_PRIV = bpf.generate_keypair()[0]
 
 def _twin(tmp_path, signer_priv, state="twin"):
     """The customer's twin for counterparty acme, bound to one signer key."""
-    return BarWitness("acme", bpf.public_key_of(signer_priv), TWIN_PRIV, str(tmp_path / state))
+    return BarWitness("acme", bpf.public_key_of(signer_priv), TWIN_PRIV, str(tmp_path / state), ROSTER)
 
 
 def _signer(ledger, tmp_path, key=None, state="state", profile=None):
@@ -356,7 +357,7 @@ def test_a_counterparty_that_could_name_another_directory_is_refused(ledger, tmp
     with pytest.raises(ValueError, match="not a counterparty name"):
         BarSigner(ledger, PROFILE, name, priv, str(tmp_path / "s"), _twin(tmp_path, priv))
     with pytest.raises(ValueError, match="not a counterparty name"):
-        BarWitness(name, bpf.public_key_of(priv), TWIN_PRIV, str(tmp_path / "t"))
+        BarWitness(name, bpf.public_key_of(priv), TWIN_PRIV, str(tmp_path / "t"), ROSTER)
     entry = {"schema": bpf.COMMITMENT_SCHEMA, "counterparty": name, "seq": 0}
     entry["digest"] = bpf.entry_digest(entry)
     with pytest.raises(ValueError, match="not a counterparty name"):
@@ -530,3 +531,38 @@ def test_an_approval_before_a_notice_is_sealed_under_its_own_lens(ledger, tmp_pa
     receipt = {"id": approved["id"], "current_hash": approved["current_hash"], "output": approved["output"]}
     assert bpf.check_slip(signer.slip(approved, IDENTITY), ledger.bar_chain("acme"), signer.pins,
                           receipt) == {"verdict": "CLEAN", "findings": []}
+
+
+def test_the_genesis_roster_is_pinned_by_the_twin_not_chosen_by_the_operator(ledger, tmp_path):
+    """Round 4, R4-6: the first commitment named whatever reviewers the
+    operator chose, and every notice after was then its own call."""
+    own = {"o1": bpf.generate_keypair()[1], "o2": bpf.generate_keypair()[1]}
+    signer = _signer(ledger, tmp_path)
+    with pytest.raises(WitnessRefusal, match="genesis roster is not the pinned one"):
+        signer.commit(IDENTITY, own)
+    assert ledger.bar_chain("acme") == []
+    with pytest.raises(ValueError, match="no genesis roster pinned"):
+        BarWitness("acme", signer.public_key, TWIN_PRIV, str(tmp_path / "t2"), {})
+    entry = signer.commit(IDENTITY, ROSTER)
+    assert bpf.check_chain([entry], signer.pins) is None
+    assert bpf.check_chain([entry], dict(signer.pins, roster=own)) == \
+        "BAD_ROSTER at seq 0: the genesis roster is not the pinned one"
+    assert bpf.check_chain([entry], {k: v for k, v in signer.pins.items() if k != "roster"}) \
+        .startswith("BAD_PINS: the pins name no genesis roster")
+    # the ledger holds its own copy of the pin, and refuses an entry without one
+    pinned = json.loads(os.environ[BAR_PINNED_KEYS_ENV])
+    del pinned["acme"]["roster"]
+    os.environ[BAR_PINNED_KEYS_ENV] = json.dumps(pinned)
+    with pytest.raises(ValueError, match="no genesis roster is pinned"):
+        signer.commit(IDENTITY, ROSTER)
+
+
+def test_a_quorum_is_a_majority_of_the_roster():
+    """Round 4, R4-6: two names on a larger roster spoke for all of it."""
+    keys = [bpf.generate_keypair() for _ in range(5)]
+    roster = {f"r{i}": pub for i, (_, pub) in enumerate(keys)}
+    terms = {"anything": 1}
+    sigs = {f"r{i}": bpf.sign(terms, priv) for i, (priv, _) in enumerate(keys)}
+    assert bpf.quorum_size(roster) == 3 and bpf.quorum_size(ROSTER) == 2
+    assert not bpf.quorum_signed(terms, dict(list(sigs.items())[:2]), roster)
+    assert bpf.quorum_signed(terms, dict(list(sigs.items())[:3]), roster)

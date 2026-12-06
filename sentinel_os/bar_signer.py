@@ -86,7 +86,8 @@ class BarSigner:
                  private_key_b64: str, state_dir: str, witness):
         """`witness` is the customer's twin (bar_witness.BarWitness, or a
         client with its countersign() and public_key): every entry is
-        countersigned by it before it is recorded. There is no default."""
+        countersigned by it before it is recorded, and its genesis_roster is
+        the roster the first commitment must name. There is no default."""
         problem = bpf.counterparty_problem(counterparty)
         if problem:
             raise ValueError(f"bar signer: {problem}")
@@ -112,10 +113,11 @@ class BarSigner:
         self._pending_roster: Optional[Dict[str, Any]] = None
 
     @property
-    def pins(self) -> Dict[str, str]:
-        """What a checker pins for this counterparty (bar_proofs.check_chain)."""
+    def pins(self) -> Dict[str, Any]:
+        """What a checker pins for this counterparty (bar_proofs.check_chain).
+        The genesis roster is the twin's, not this signer's choice (R4-6)."""
         return {"counterparty": self.counterparty, "signer": self.public_key,
-                "witness": self.witness.public_key}
+                "witness": self.witness.public_key, "roster": dict(self.witness.genesis_roster)}
 
     @classmethod
     def from_env(cls, ledger, profile: Mapping[str, Any], counterparty: str, witness,

@@ -112,7 +112,7 @@ def test_a_raised_bar_without_notice_is_found(sealed):
         chain.append(_resign(e, priv, wpriv))
         openings.append(opening)
     out = vb.check({"chain": chain, "openings": openings},
-                   {"counterparty": "acme", "signer": pub, "witness": wpub})
+                   {"counterparty": "acme", "signer": pub, "witness": wpub, "roster": ROSTER})
     assert out["verdict"] == vb.INCONSISTENT
     assert len(out["reasons"]) == 4
     assert all(bpf.FINDING_RAISED in r for r in out["reasons"])
@@ -143,7 +143,8 @@ def test_the_tool_runs_as_a_command_and_exits_zero_only_when_consistent(sealed, 
     pub = sealed["signer"].public_key
     args = [sys.executable, TOOL, "--bundle", _write(tmp_path, "bundle.json", sealed["bundle"]),
             "--signer-pub", pub, "--witness-pub", sealed["signer"].witness.public_key,
-            "--counterparty", "acme", "--export", _write(tmp_path, "ledger.json", sealed["export"])]
+            "--counterparty", "acme", "--roster", _write(tmp_path, "roster.json", ROSTER),
+            "--export", _write(tmp_path, "ledger.json", sealed["export"])]
     done = subprocess.run(args + ["--slip", _write(tmp_path, "ok.json", sealed["clean_slip"])],  # nosec B603 -- fixed argument list, no shell
                           capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stdout + done.stderr
@@ -179,7 +180,7 @@ def test_a_commitment_that_is_not_upward_closed_is_inconsistent(sealed):
         entry["prev_digest"] = prev
         prev = _resign(entry, priv, wpriv)["digest"]
     bundle["signer_public_key"], bundle["witness_public_key"] = pub, wpub
-    out = vb.check(bundle, {"counterparty": "acme", "signer": pub, "witness": wpub})
+    out = vb.check(bundle, {"counterparty": "acme", "signer": pub, "witness": wpub, "roster": ROSTER})
     assert out["verdict"] == vb.INCONSISTENT
     assert any(r.startswith(f"bar: seq {last} BAR_NOT_UPWARD_CLOSED") for r in out["reasons"])
 
@@ -231,7 +232,8 @@ def test_a_malformed_export_or_slip_is_inconsistent_never_a_crash(sealed, tmp_pa
     (tmp_path / "broken.json").write_text("{\"truncated\": ")
     done = subprocess.run([sys.executable, TOOL, "--bundle", str(tmp_path / "broken.json"),  # nosec B603 -- fixed argument list, no shell
                            "--signer-pub", pins["signer"], "--witness-pub", pins["witness"],
-                           "--counterparty", "acme"], capture_output=True, text=True, timeout=60)
+                           "--counterparty", "acme", "--roster", str(tmp_path / "broken.json")],
+                          capture_output=True, text=True, timeout=60)
     assert done.returncode == 1 and "Traceback" not in done.stderr
     assert done.stdout.startswith(vb.INCONSISTENT + "   cannot read an input file")
 
