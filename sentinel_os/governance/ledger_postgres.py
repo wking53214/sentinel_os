@@ -1155,41 +1155,48 @@ class PostgreSQLLedger:
 
     def _bar_not_current_with(self, cursor, counterparties: Any) -> List[str]:
         """The counterparties, of `counterparties`, with a binding approval
-        under one of their lenses that their last commitment does not hold:
-        recorded after its last_row_id, or in its window (after the
-        commitment before it) under a lens other than the one it sealed. A
-        decision stamped now is judged against a bar that does not hold that
-        approval (round 4, R4-4; owner decision 3(a); round 5, R5-1, a
-        commitment under a decoy lens). Report mode never blocks, so this is
-        a flag on the decision, not a refusal."""
-        from regulatory_cassettes.binding_precedent import counterparty_of  # lazy: lens module
+        under the lens in force that their last commitment does not hold:
+        recorded after its last_row_id. A decision stamped now is judged
+        against a bar that does not hold that approval (round 4, R4-4; owner
+        decision 3(a)). Round 6 (R6-1, R6-2; Step 47): only the lens in force
+        counts, since the watch is pinned and a commitment cannot name another
+        lens, so an approval under another lens of the counterparty neither
+        raises nor hides a flag. Report mode never blocks, so this is a flag
+        on the decision, not a refusal."""
+        from bar_proofs import lens_now  # lazy: cold path
         stale: List[str] = []
         for counterparty in sorted(counterparties):
             cursor.execute("""
-                SELECT data FROM ledger_entries
+                SELECT id, data FROM ledger_entries
                 WHERE record_kind = %s AND data->>'bar_counterparty' = %s
-                ORDER BY id DESC LIMIT 2
+                ORDER BY id DESC LIMIT 1
             """, (BAR_COMMITMENT_RECORD_KIND, counterparty))
-            found = [self._as_json(raw)["entry"] for (raw,) in cursor.fetchall()]
-            if not found:
+            found = cursor.fetchone()
+            if found is None:
                 continue
-            sealed_to, sealed_lens = found[0].get("last_row_id"), found[0].get("lens_identity")
+            last_id, raw = found
+            sealed_to = self._as_json(raw)["entry"].get("last_row_id")
             sealed_to = sealed_to if isinstance(sealed_to, int) else 0
-            window = found[1].get("last_row_id") if len(found) > 1 else 0
-            window = window if isinstance(window, int) else 0
+            # The lens in force: the chain from its last commitment on, folded.
             cursor.execute("""
-                SELECT id, decision_output FROM ledger_entries
+                SELECT data FROM ledger_entries
+                WHERE record_kind = ANY(%s) AND data->>'bar_counterparty' = %s AND id >= %s
+                ORDER BY id ASC
+            """, (list(BAR_RECORD_KINDS), counterparty, last_id))
+            lens = lens_now([self._as_json(row)["entry"] for (row,) in cursor.fetchall()],
+                            counterparty)
+            if lens is None:
+                continue
+            cursor.execute("""
+                SELECT decision_output FROM ledger_entries
                 WHERE record_kind = 'governance_decision' AND id > %s
                 ORDER BY id ASC
-            """, (min(window, sealed_to),))
-            for row_id, raw in cursor.fetchall():
+            """, (sealed_to,))
+            for (raw,) in cursor.fetchall():
                 lenses = (self._as_json(raw) or {}).get("live_lenses") if raw is not None else None
-                if isinstance(lenses, dict) and any(
-                        counterparty_of(identity) == counterparty and isinstance(entry, dict)
-                        and entry.get("outcome") == "favourable"
-                        and (entry.get("binding") is True or entry.get("status") == "consistent")
-                        and (row_id > sealed_to or identity != sealed_lens)
-                        for identity, entry in lenses.items()):
+                entry = lenses.get(lens) if isinstance(lenses, dict) else None
+                if (isinstance(entry, dict) and entry.get("outcome") == "favourable"
+                        and (entry.get("binding") is True or entry.get("status") == "consistent")):
                     stale.append(counterparty)
                     break
         return stale
