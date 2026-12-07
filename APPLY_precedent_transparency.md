@@ -83,7 +83,8 @@ cassette labels carry, so no cassette version label changed (`test_cassette_vers
 ## Known limits
 
 1. One signer per counterparty is assumed. Since Step 18 the next-entry check runs under the append lock, so two
-   writers racing for one position cannot both be recorded (until then they could; RT-12).
+   writers racing for one position cannot both be recorded (until then they could; RT-12). Since Step 49 the write check reads only the chain's tail (the last commitment and what
+   follows it), under the same lock; `verify_chain` and `tools/verify_bar.py` are what audit the stored history.
 2. Since Step 19 the ledger records an entry only when the counterparty's whole chain, ending with it, passes
    `check_chain` under the signer and twin keys pinned in its own configuration (`ICEBERG_BAR_PINNED_KEYS`), with no
    default. Until then it checked no signature, and one entry with a garbage signature froze the signer for good
@@ -120,7 +121,8 @@ cassette labels carry, so no cassette version label changed (`test_cassette_vers
    to the row. Since Step 32 (R4-10) `tools/verify_bar.py --export` refuses a receipt row whose hash does not
    recompute, and since Step 44 (R5-5) it reads no receipt or bar head from an export that is not one hash chain
    from genesis (every link, every row hash). Whether that chain is the ledger's own, to its head, needs the head
-   anchor: `tools/verify_receipts.py`. `check_slip` takes the receipt as given: a person must first check their row
+   anchor: `tools/verify_receipts.py`; since Step 50 (R6-5) `tools/verify_bar.py --export` needs `--anchor` and
+   `--trusted-fingerprints` and holds the export to that same anchored check. `check_slip` takes the receipt as given: a person must first check their row
    against the anchored chain. How a person obtains their row is outside this work, and the harness does not
    yet hand it to them.
 10. The twin's countersignature defeats a split view only while the twin's key is outside the operator's hands. How
@@ -148,7 +150,9 @@ cassette labels carry, so no cassette version label changed (`test_cassette_vers
     the twin's `witness_checks` and `tools/verify_precedent.py`), not by the bar.
 18. The chain may still change lens without a notice: that stays a recorded raise, which the witness reports (first
     light tests 4 and 6). Since Step 40 (R5-1) a refusal judged against a bar of another lens than the one that
-    decided it reads `LENS_NOT_IN_FORCE`; the twin does not pin which lens identity it watches.
+    decided it reads `LENS_NOT_IN_FORCE`; since Step 46 (R6-1) the twin, the ledger and every checker pin the watched lens. A commitment under another lens is
+    refused, and only a valid notice from the lens in force moves the watch. A raise a chain shows without a notice is
+    still reported as a raise.
 19. A lens change races with approvals. A notice's signed terms fix its place in the chain, so committing an
     approval made while reviewers sign moves that place and voids their signatures; not committing it leaves it
     outside every commitment under its lens, so it later reads OMITTED (and refusals meanwhile are flagged). The
@@ -156,6 +160,15 @@ cassette labels carry, so no cassette version label changed (`test_cassette_vers
 20. The twin holds one lens profile for every lens identity of its counterparty. A new version that keeps the grid
     but changes, say, the baseline bar or the outcome fields is refused when the honest signer commits under it
     until the twin is given that version's profile. Not built: a profile per identity in the twin.
+21. (Round 6, R6-3; owner decision pending.) A decision evaluated under the lens in force before a notice moved the
+    watch, and stamped after the notice, reads `LENS_NOT_IN_FORCE` (or `BAR_NOT_CURRENT`). The ledger stamps after
+    evaluation, and the decision row does not record when it was evaluated, so no slip rule can tell an honest decision
+    in flight across the change from one made under the wrong lens. Not built. Options: (a) keep this a documented limit,
+    with the operating rule that no decision is in flight between `prepare_notice` and `record_notice`; (b) record in each
+    decision's hashed output the chain position it was evaluated at, and judge it against the lens in force there (a
+    change to every new decision row, and to the harness that writes them). Report mode rules out blocking decisions while
+    a notice is pending. Recommendation: (a) now, and (b) before a pilot if operations cannot keep decisions quiet across
+    a notice.
 
 ## Not independently checked
 
@@ -338,6 +351,13 @@ attack tests are kept privately, outside this repository.
 | 50 | R6-5 | `tools/verify_bar.py` holds an export to the ledger's own head: with `--anchor` and `--trusted-fingerprints` (and `--key-file` or the environment key) it runs the same check as `tools/verify_receipts.py`. `--export` without them is refused on the command line (exit 2). Without an anchor the output says the export is not shown to be the ledger's own. A rewritten export re-hashed row by row passes the keyless walk and fails the anchor. |
 | 51 | R6-6 | A malformed export (not an object, a row with no usable id, no rows list) is a verdict on both command lines, never a traceback: `tools/verify_bar.py` prints `INCONSISTENT   ledger: the export cannot be read (...)`, `tools/verify_receipts.py` prints `TAMPERED row=- ...`. `load_export` raises `ValueError` instead of `SystemExit`. A key file that cannot be read is a finding in `verify_bar`. |
 | 52 | R6-7 | A malformed replica row (a lens entry without its bands, or a row without an id) is a refusal, never a crash: the twin refuses to countersign with `... cannot be read from my replica's rows (...)`; the signer refuses to commit with `... the bar cannot be read from the ledger's rows (...)`. No row is skipped, so a twin that cannot read its rows does not sign for them. |
+
+Status after Step 52: R6-1 closed (Steps 46 and 47); R6-2 closed by construction (Step 47: one watched lens, so an
+approval under another lens neither flags nor hides); R6-4 closed (Step 48); the lock finding closed (Step 49); R6-5,
+R6-6 and R6-7 closed (Steps 50 to 52). R6-3 is open and is the owner's decision (limit 21). Limits 1, 9 and 18 were
+updated for Steps 46, 49 and 50. Deployment: the pinned keys (`ICEBERG_BAR_PINNED_KEYS`) carry a `lens` entry per
+counterparty, and `tools/verify_bar.py` takes `--lens`, and with `--export` also `--anchor` and `--trusted-fingerprints`.
+A chain committed before Step 48 under a profile with bar-moving reasons has another grid and must be genesised again.
 
 ### Pre-existing tests edited (rule 6), by step
 
