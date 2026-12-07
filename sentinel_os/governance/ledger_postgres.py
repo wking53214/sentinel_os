@@ -192,12 +192,14 @@ BAR_PINNED_KEYS_ENV = "ICEBERG_BAR_PINNED_KEYS"
 
 
 def bar_pinned_keys(counterparty: str) -> Dict[str, Any]:
-    """The signer and twin public keys and the genesis reviewer roster pinned
-    for `counterparty`'s bar chain, from ICEBERG_BAR_PINNED_KEYS: JSON mapping
-    each counterparty to {"signer": <base64 key>, "witness": <base64 key>,
-    "roster": {<reviewer>: <base64 key>, ...}}. Read when an entry is
-    recorded. There is no default: unset, unreadable, or without both keys
-    and a roster for this counterparty, it raises and nothing is recorded."""
+    """The signer and twin public keys, the genesis reviewer roster and the
+    watched lens pinned for `counterparty`'s bar chain, from
+    ICEBERG_BAR_PINNED_KEYS: JSON mapping each counterparty to {"signer":
+    <base64 key>, "witness": <base64 key>, "roster": {<reviewer>: <base64
+    key>, ...}, "lens": <lens identity of the counterparty>}. Read when an
+    entry is recorded. There is no default: unset, unreadable, or without
+    both keys, a roster and a lens for this counterparty, it raises and
+    nothing is recorded."""
     raw = os.environ.get(BAR_PINNED_KEYS_ENV, "")
     try:
         pinned = json.loads(raw) if raw.strip() else {}
@@ -208,12 +210,15 @@ def bar_pinned_keys(counterparty: str) -> Dict[str, Any]:
             or not all(isinstance(keys.get(k), str) and keys[k].strip() for k in ("signer", "witness"))):
         raise ValueError(f"record_bar_entry: no signer and twin keys are pinned for "
                          f"{counterparty!r} in {BAR_PINNED_KEYS_ENV}; nothing recorded")
-    from bar_proofs import roster_problem
+    from bar_proofs import identity_counterparty, roster_problem
     if roster_problem(keys.get("roster")):
         raise ValueError(f"record_bar_entry: no genesis roster is pinned for {counterparty!r} "
                          f"in {BAR_PINNED_KEYS_ENV}; nothing recorded")
+    if identity_counterparty(keys.get("lens")) != counterparty:
+        raise ValueError(f"record_bar_entry: no watched lens is pinned for {counterparty!r} "
+                         f"in {BAR_PINNED_KEYS_ENV}; nothing recorded")
     return {"signer": keys["signer"].strip(), "witness": keys["witness"].strip(),
-            "roster": dict(keys["roster"])}
+            "roster": dict(keys["roster"]), "lens": keys["lens"]}
 
 
 class PostgreSQLLedger:

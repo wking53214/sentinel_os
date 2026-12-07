@@ -371,8 +371,9 @@ def pins_problem(pins: Any) -> Optional[str]:
     counterparty whose bar it is checking, the signer's public key and the
     public key of the customer's twin that countersigns every entry, and the
     genesis roster of reviewers, from the twin's configuration and not the
-    lender's (round 4, R4-6). A key, a counterparty or a roster read from the
-    chain or the slip proves nothing."""
+    lender's (round 4, R4-6), and the lens identity whose bar is watched,
+    pinned the same way (round 6, R6-1). A key, a counterparty, a roster or a
+    lens read from the chain or the slip proves nothing."""
     if not isinstance(pins, Mapping):
         return "the pins are not a mapping"
     counterparty = pins.get("counterparty")
@@ -385,6 +386,8 @@ def pins_problem(pins: Any) -> Optional[str]:
     problem = roster_problem(pins.get("roster"))
     if problem:
         return f"the pins name no genesis roster ({problem})"
+    if identity_counterparty(pins.get("lens")) != counterparty:
+        return "the pins name no lens of the counterparty"
     return None
 
 
@@ -430,7 +433,13 @@ def check_chain(chain: Sequence[Mapping[str, Any]], pins: Mapping[str, Any]) -> 
     The first entry is a commitment naming the genesis roster. Every later
     commitment that names a roster names the one in force. A roster entry
     (ROSTER_SCHEMA) replaces it only when a quorum of the roster it replaces
-    signed its terms, so the operator cannot install reviewers of its own."""
+    signed its terms, so the operator cannot install reviewers of its own.
+
+    The lens is pinned too (round 6, R6-1). The first commitment names the
+    pinned lens, and every later commitment names the lens in force: the
+    pinned one, moved only by a valid notice from it (lens_step). So a
+    commitment under any other identity, a decoy, is refused everywhere the
+    chain is checked."""
     problem = pins_problem(pins)
     if problem:
         return f"BAD_PINS: {problem}"
@@ -438,6 +447,7 @@ def check_chain(chain: Sequence[Mapping[str, Any]], pins: Mapping[str, Any]) -> 
     prev = GENESIS
     grid = None
     roster: Optional[Mapping[str, str]] = None
+    lens: Optional[str] = None
     last_row = 0
     for position, entry in enumerate(chain):
         if not isinstance(entry, Mapping):
@@ -496,10 +506,59 @@ def check_chain(chain: Sequence[Mapping[str, Any]], pins: Mapping[str, Any]) -> 
             if not quorum_signed(roster_terms(entry), entry.get("reviewer_sigs"), roster):
                 return f"ROSTER_CHANGED_WITHOUT_QUORUM at seq {position}"
             roster = named
+        if (entry["schema"] == COMMITMENT_SCHEMA and lens is None
+                and entry["lens_identity"] != pins["lens"]):
+            return f"BAD_LENS at seq {position}: the genesis lens is not the pinned one"
+        lens, problem = lens_step(lens, entry, roster, pins["counterparty"])
+        if problem:
+            return f"{problem} at seq {position}"
         prev = entry["digest"]
     if not chain:
         return "CHAIN_DOES_NOT_START_WITH_A_COMMITMENT"
     return None
+
+
+def lens_step(lens: Optional[str], entry: Mapping[str, Any], roster: Optional[Mapping[str, str]],
+              counterparty: str) -> "tuple[Optional[str], Optional[str]]":
+    """The lens in force after `entry`, and the problem with it or None.
+
+    `lens` is the lens in force before the entry (None before the first
+    commitment) and `roster` the roster in force before it. A commitment must
+    name the lens in force. A notice moves the bar only when a quorum of the
+    roster signed its terms, and then only from the lens in force, to a lens
+    of the same counterparty. A notice without a quorum moves nothing and is
+    no problem here: coverage_raised and retracted_between already decline
+    it. Round 6, R6-1: nothing else moves the lens, so the lens cannot be
+    chosen per commitment."""
+    if entry.get("schema") == COMMITMENT_SCHEMA:
+        if lens is not None and entry.get("lens_identity") != lens:
+            return lens, "LENS_NOT_IN_FORCE"
+        return entry.get("lens_identity"), None
+    if entry.get("schema") == NOTICE_SCHEMA and notice_valid(entry, roster or {}):
+        if identity_counterparty(entry.get("to_identity")) != counterparty:
+            return lens, "BAD_LENS"
+        if lens is None or entry.get("from_identity") != lens:
+            return lens, "NOTICE_NOT_FROM_LENS_IN_FORCE"
+        return entry["to_identity"], None
+    return lens, None
+
+
+def lens_now(chain: Sequence[Mapping[str, Any]], counterparty: str) -> Optional[str]:
+    """The lens in force at the end of `chain`, as lens_step moves it, or None
+    when the chain is empty or does not fold cleanly (check_chain says why).
+    The chain is taken as checked; a window of entries that starts at a
+    commitment folds the same way, since every commitment names its roster."""
+    lens: Optional[str] = None
+    roster: Optional[Mapping[str, str]] = None
+    for entry in chain:
+        if entry.get("schema") == ROSTER_SCHEMA:
+            roster = entry.get("roster")
+        elif entry.get("schema") == COMMITMENT_SCHEMA:
+            roster = entry.get("roster") or roster
+        lens, problem = lens_step(lens, entry, roster, counterparty)
+        if problem:
+            return None
+    return lens
 
 
 def coverage_raised(bits: Mapping[int, bool], chain: Sequence[Mapping[str, Any]],

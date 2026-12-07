@@ -31,14 +31,16 @@ It prints one line per question and ends with exactly one of
 Exit code zero only on CONSISTENT.
 
     python3 tools/verify_bar.py --bundle bundle.json --counterparty acme \\
-        --signer-pub <key> --witness-pub <twin key> --roster roster.json
+        --signer-pub <key> --witness-pub <twin key> --roster roster.json --lens <lens>
     python3 tools/verify_bar.py --bundle bundle.json --counterparty acme \\
-        --signer-pub <key> --witness-pub <twin key> --roster roster.json \\
+        --signer-pub <key> --witness-pub <twin key> --roster roster.json --lens <lens> \\
         --export ledger.json --slip slip.json
 
-The keys and the genesis roster are never read from the bundle: a bundle
-that names its own key proves only that someone signed it, and a chain that
-names its own reviewers proves only that someone chose them. A bundle that names a different key from
+The keys, the genesis roster and the watched lens are never read from the
+bundle: a bundle that names its own key proves only that someone signed it,
+a chain that names its own reviewers proves only that someone chose them, and
+a chain that names its own lens proves only that someone chose which bar to
+watch (round 6, R6-1). A bundle that names a different key from
 the pinned one is INCONSISTENT.
 
 What this does NOT check. Whether the rows are the ledger's rows: with
@@ -273,6 +275,8 @@ def main(argv=None) -> int:
     ap.add_argument("--roster", required=True,
                     help="JSON file mapping each genesis reviewer to their base64 public key, as the "
                          "twin's configuration pins it, never read from the bundle")
+    ap.add_argument("--lens", required=True,
+                    help="the lens identity whose bar is watched, pinned by you, never read from the bundle")
     ap.add_argument("--export", help="ledger export JSON (scripts/export_ledger.py) to match the chain against")
     ap.add_argument("--slip", help="one person's slip (JSON) to check against the chain")
     args = ap.parse_args(argv)
@@ -285,7 +289,7 @@ def main(argv=None) -> int:
         print(f"{INCONSISTENT}   cannot read an input file ({type(exc).__name__})")
         return 1
     pins = {"counterparty": args.counterparty, "signer": args.signer_pub.strip(),
-            "witness": args.witness_pub.strip(), "roster": roster}
+            "witness": args.witness_pub.strip(), "roster": roster, "lens": args.lens.strip()}
     result = check(bundle, pins, rows, slip)
     print("\n".join(report(result)))
     return 0 if result["verdict"] == CONSISTENT else 1

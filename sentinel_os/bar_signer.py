@@ -115,9 +115,19 @@ class BarSigner:
     @property
     def pins(self) -> Dict[str, Any]:
         """What a checker pins for this counterparty (bar_proofs.check_chain).
-        The genesis roster is the twin's, not this signer's choice (R4-6)."""
+        The genesis roster and the watched lens are the twin's, not this
+        signer's choice (R4-6, R6-1)."""
         return {"counterparty": self.counterparty, "signer": self.public_key,
-                "witness": self.witness.public_key, "roster": dict(self.witness.genesis_roster)}
+                "witness": self.witness.public_key, "roster": dict(self.witness.genesis_roster),
+                "lens": self.witness.genesis_lens}
+
+    def lens_in_force(self, chain: Optional[List[Dict[str, Any]]] = None) -> Optional[str]:
+        """The lens whose bar this counterparty's chain holds now: the pinned
+        lens, as valid notices from it have moved it (bar_proofs.lens_now)."""
+        chain = self.chain() if chain is None else chain
+        if not chain:
+            return self.witness.genesis_lens
+        return bpf.lens_now(chain, self.counterparty)
 
     @classmethod
     def from_env(cls, ledger, profile: Mapping[str, Any], counterparty: str, witness,
@@ -282,11 +292,18 @@ class BarSigner:
                              "by a roster change its quorum signs")
         # After a notice moves the bar off a lens, that lens commits no more:
         # its bar would cover again what the notice retracted (R4-5).
+        # The watched lens is pinned by the twin; only a valid notice from it
+        # moves the watch (round 6, R6-1). A notice that moved nothing (no
+        # quorum) leaves the lens in force as it was, so commits under it stay open.
+        lens = self.lens_in_force()
         notices = [e for e in self.chain() if e["schema"] == bpf.NOTICE_SCHEMA]
         if (notices and notices[-1]["from_identity"] == identity
-                and notices[-1]["to_identity"] != identity):
+                and notices[-1]["to_identity"] != identity and lens != identity):
             raise ValueError("bar signer: a notice moved the bar off that lens; "
                              "commit under the lens it moved to")
+        if identity != lens:
+            raise ValueError(f"bar signer: the bar is watched under {lens!r}; commit under that "
+                             f"lens, or move the watch with a notice from it")
         rows = self._rows()
         bar = pt.bar_bits(rows, identity, self.profile)
         if bpf.closure_gaps(bar["bits"], self.grid):
@@ -308,6 +325,8 @@ class BarSigner:
         self._own_lens(from_identity)
         self._own_lens(to_identity)
         chain = self.chain()
+        if self.lens_in_force(chain) != from_identity:
+            raise ValueError("bar signer: a notice moves the watch from the lens in force only")
         # Seal the decisions made since the last commitment under the lens
         # they were made under, before the bar moves off it (R4-5).
         sealed_to = max((e.get("last_row_id", 0) for e in chain

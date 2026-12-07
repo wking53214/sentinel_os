@@ -112,10 +112,13 @@ def test_a_raised_bar_without_notice_is_found(sealed):
         chain.append(_resign(e, priv, wpriv))
         openings.append(opening)
     out = vb.check({"chain": chain, "openings": openings},
-                   {"counterparty": "acme", "signer": pub, "witness": wpub, "roster": ROSTER})
+                   {"counterparty": "acme", "signer": pub, "witness": wpub, "roster": ROSTER,
+                    "lens": IDENTITY})
+    # Round 6, R6-1 (Step 46): the commitments after the dropped notice name
+    # the lens the notice moved the watch to, which nothing moved, so the
+    # chain itself is refused before any raise is read.
     assert out["verdict"] == vb.INCONSISTENT
-    assert len(out["reasons"]) == 4
-    assert all(bpf.FINDING_RAISED in r for r in out["reasons"])
+    assert out["reasons"] == ["chain: LENS_NOT_IN_FORCE at seq 3"]
 
 
 def test_openings_the_chain_does_not_commit_to_are_refused(sealed):
@@ -144,6 +147,7 @@ def test_the_tool_runs_as_a_command_and_exits_zero_only_when_consistent(sealed, 
     args = [sys.executable, TOOL, "--bundle", _write(tmp_path, "bundle.json", sealed["bundle"]),
             "--signer-pub", pub, "--witness-pub", sealed["signer"].witness.public_key,
             "--counterparty", "acme", "--roster", _write(tmp_path, "roster.json", ROSTER),
+            "--lens", IDENTITY,
             "--export", _write(tmp_path, "ledger.json", sealed["export"])]
     done = subprocess.run(args + ["--slip", _write(tmp_path, "ok.json", sealed["clean_slip"])],  # nosec B603 -- fixed argument list, no shell
                           capture_output=True, text=True, timeout=120)
@@ -180,7 +184,8 @@ def test_a_commitment_that_is_not_upward_closed_is_inconsistent(sealed):
         entry["prev_digest"] = prev
         prev = _resign(entry, priv, wpriv)["digest"]
     bundle["signer_public_key"], bundle["witness_public_key"] = pub, wpub
-    out = vb.check(bundle, {"counterparty": "acme", "signer": pub, "witness": wpub, "roster": ROSTER})
+    out = vb.check(bundle, {"counterparty": "acme", "signer": pub, "witness": wpub, "roster": ROSTER,
+                            "lens": IDENTITY})
     assert out["verdict"] == vb.INCONSISTENT
     assert any(r.startswith(f"bar: seq {last} BAR_NOT_UPWARD_CLOSED") for r in out["reasons"])
 
@@ -232,7 +237,7 @@ def test_a_malformed_export_or_slip_is_inconsistent_never_a_crash(sealed, tmp_pa
     (tmp_path / "broken.json").write_text("{\"truncated\": ")
     done = subprocess.run([sys.executable, TOOL, "--bundle", str(tmp_path / "broken.json"),  # nosec B603 -- fixed argument list, no shell
                            "--signer-pub", pins["signer"], "--witness-pub", pins["witness"],
-                           "--counterparty", "acme", "--roster", str(tmp_path / "broken.json")],
+                           "--counterparty", "acme", "--roster", str(tmp_path / "broken.json"), "--lens", IDENTITY],
                           capture_output=True, text=True, timeout=60)
     assert done.returncode == 1 and "Traceback" not in done.stderr
     assert done.stdout.startswith(vb.INCONSISTENT + "   cannot read an input file")
@@ -270,7 +275,8 @@ def test_deep_nesting_is_inconsistent_never_a_crash(sealed, tmp_path):
     pins = sealed["signer"].pins
     done = subprocess.run([sys.executable, TOOL, "--bundle", str(tmp_path / "deep.json"),  # nosec B603 -- fixed argument list, no shell
                            "--signer-pub", pins["signer"], "--witness-pub", pins["witness"],
-                           "--counterparty", "acme", "--roster", _write(tmp_path, "roster.json", ROSTER)],
+                           "--counterparty", "acme", "--roster", _write(tmp_path, "roster.json", ROSTER),
+                           "--lens", IDENTITY],
                           capture_output=True, text=True, timeout=60)
     assert done.returncode == 1 and "Traceback" not in done.stderr
     assert done.stdout.startswith(vb.INCONSISTENT + "   cannot read an input file (RecursionError)")

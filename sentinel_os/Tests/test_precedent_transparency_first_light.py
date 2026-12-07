@@ -145,15 +145,33 @@ def _run(mode, state_dir):
     signer_priv = bpf.generate_keypair()[0]
     replica = PostgreSQLLedger(**RAW_PG_CONFIG)   # the twin's replica of the rows
     twin = BarWitness(COUNTERPARTY, bpf.public_key_of(signer_priv), bpf.generate_keypair()[0],
-                      os.path.join(state_dir, "twin"), ROSTER,
+                      os.path.join(state_dir, "twin"), ROSTER, v1.identity,
                       lambda: replica.get_decisions(limit=1_000_000), PROFILE)
     signer = BarSigner(PostgreSQLLedger(**RAW_PG_CONFIG), PROFILE, COUNTERPARTY,
                        signer_priv, os.path.join(state_dir, "signer"), twin)
     # The deployment pins this run's signer and twin keys in the ledger's configuration.
     os.environ[BAR_PINNED_KEYS_ENV] = json.dumps(
-        {COUNTERPARTY: {"signer": signer.public_key, "witness": twin.public_key, "roster": ROSTER}})
+        {COUNTERPARTY: {"signer": signer.public_key, "witness": twin.public_key, "roster": ROSTER,
+                        "lens": v1.identity}})
     signer.commit(v1.identity, ROSTER)
-    seen = {"cases": {}, "results": {}}
+    seen = {"cases": {}, "results": {}, "refused_commits": []}
+
+    def commit_or_refuse(identity, roster=ROSTER):
+        """The signer commits under the lens its watch holds (round 6, R6-1,
+        Step 46). Under any other lens it refuses, and the refusal is kept."""
+        try:
+            return signer.commit(identity, roster) if roster is not None else signer.commit(identity)
+        except ValueError as exc:
+            if "watched under" not in str(exc):
+                raise
+            seen["refused_commits"].append(str(exc))
+
+    def commit_watched(roster=ROSTER):
+        """The honest operator commits the bar it watches (round 6, R6-1):
+        after a decision made under another lens, that lens holds no bar,
+        so the watched one is committed and the decision is judged by it."""
+        watched = signer.lens_in_force()
+        return signer.commit(watched, roster) if roster is not None else signer.commit(watched)
 
     def decide(eid, fields, decision, kind, identity):
         seen["results"][eid] = harness.process(_episode(eid, fields, decision), issue_count=1)
@@ -161,7 +179,7 @@ def _run(mode, state_dir):
         # The honest operator commits after every approval (owner decision
         # 3(a), Step 38), and every COMMIT_EVERY decisions besides.
         if decision == "approve" or len(seen["results"]) % COMMIT_EVERY == 0:
-            signer.commit(identity, ROSTER)
+            commit_watched()
 
     for i in range(HONEST_V1):
         f = applicant(rng)
@@ -203,13 +221,16 @@ def _run(mode, state_dir):
             signer._seal(dict(pending["terms"], reviewer_sigs=sigs, schema=bpf.NOTICE_SCHEMA), [],
                          opening=pending["opening"])
     deck.insert(v2, MODE_LIVE)
-    signer.commit(v2.identity, ROSTER)
+    commit_or_refuse(v2.identity)
     decide("PT-FAULT-C", {"credit_score": 700, "dti": 30, "ltv": 85, "reserves_months": 6},
            "deny", "fault_c", v2.identity)
     for j in range(V2_AFTER):
         f = applicant(rng)
         decide(f"PT-V2-{j:02d}", f, rule_v2(f), "after_change", v2.identity)
-    signer.commit(v2.identity, ROSTER)
+    commit_or_refuse(v2.identity)
+
+    # Every decision needs a commitment after it before its slip can be made.
+    commit_watched()
 
     # What a person fetches: the public chain. What each person is handed: a slip.
     chain = harness.ledger.bar_chain(COUNTERPARTY)
@@ -257,7 +278,7 @@ def _run(mode, state_dir):
     except ValueError as exc:
         refused["ledger"] = str(exc)
     signer.record_roster_change({name: bpf.sign(terms, priv) for name, (priv, _) in ROSTER_KEYS.items()})
-    signer.commit(v2.identity)
+    commit_watched(roster=None)
     seen["roster_change"] = {"refused": refused, "successor": successor,
                              "chain": harness.ledger.bar_chain(COUNTERPARTY),
                              "verify_chain": harness.ledger.verify_chain()}
@@ -311,20 +332,18 @@ def test_3_an_unrecorded_approval_is_omitted_and_only_its_person_can_tell(light)
         assert light[mode]["verdicts"]["PT-FAULT-B-TWIN"]["verdict"] == bpf.VERDICT_CLEAN
 
 
-def test_4_a_raised_bar_with_no_notice_is_reported_by_the_person_and_the_witness(light):
+def test_4_a_raised_bar_with_no_notice_is_refused_at_the_signer(light):
+    # Round 6, R6-1 (Step 46): the tighter version can no longer be sealed
+    # without a notice. Every commitment under it is refused at the signer.
     seen = light["none"]
-    assert _findings(seen["verdicts"]["PT-FAULT-C"]) == [bpf.FINDING_RAISED]
-    witness = seen["witness"]
-    assert witness["verdict"] == vb.INCONSISTENT
-    raised = [r for r in witness["reasons"] if r.startswith("bar: cell")]
-    assert raised and len(raised) == len(witness["reasons"])
-    cell = str(json.loads(json.dumps(
-        [seen["slips"]["PT-FAULT-C"]["bands"][n] for n in sorted(PROFILE["factors"])])))
-    assert any(r.startswith(f"bar: cell {cell} ") for r in raised)
-    # honest denials under the tighter rule in raised cells are flagged too, correctly
+    assert seen["refused_commits"] and all("watched under" in r for r in seen["refused_commits"])
+    # A decision made under the unwatched version is judged by the watched bar:
+    # the person sees the lens mismatch, and the break the watched bar shows.
+    assert _findings(seen["verdicts"]["PT-FAULT-C"]) == [bpf.FINDING_WRONG_LENS, bpf.FINDING_BREAK]
     after = _by_kind(seen, "after_change")
-    flagged = [eid for eid, v in after.items() if v["verdict"] != bpf.VERDICT_CLEAN]
-    assert flagged and all(_findings(after[eid]) == [bpf.FINDING_RAISED] for eid in flagged)
+    assert all(bpf.FINDING_WRONG_LENS in _findings(v) for v in after.values())
+    # The chain holds only what the watched bar covers, so nothing was raised.
+    assert seen["witness"]["verdict"] == vb.CONSISTENT, seen["witness"]["reasons"]
 
 
 def test_5_a_roster_notice_clears_the_version_change_and_nothing_else(light):
@@ -342,8 +361,11 @@ def test_6_a_notice_signed_outside_the_roster_clears_nothing(light):
     seen = light["outsider"]
     assert "quorum" in str(seen["notice_refusal"])
     assert [e["schema"] for e in seen["chain"]].count(bpf.NOTICE_SCHEMA) == 1   # forced on
-    assert _findings(seen["verdicts"]["PT-FAULT-C"]) == [bpf.FINDING_RAISED]
-    assert seen["witness"]["verdict"] == vb.INCONSISTENT
+    # Round 6, R6-1 (Step 46): the forced notice moved nothing, so the tighter
+    # version is still unwatched: refused at the signer, and wrong-lens for the person.
+    assert seen["refused_commits"] and all("watched under" in r for r in seen["refused_commits"])
+    assert _findings(seen["verdicts"]["PT-FAULT-C"]) == [bpf.FINDING_WRONG_LENS, bpf.FINDING_BREAK]
+    assert seen["witness"]["verdict"] == vb.CONSISTENT, seen["witness"]["reasons"]
     def cells(witness):
         return sorted(r.split(" BAR_RAISED")[0] for r in witness["reasons"])
     assert cells(seen["witness"]) == cells(light["none"]["witness"])

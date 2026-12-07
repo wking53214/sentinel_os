@@ -26,7 +26,8 @@ SIGNER = "bar-signer:test"
 GRID = {"factors": ["a"], "sizes": [2], "cut_points": {"a": [10]},
         "directions": {"a": "higher"}, "on_cut": {"a": None}}
 ROSTER = {"r1": bpf.generate_keypair()[1], "r2": bpf.generate_keypair()[1]}
-PINNED = {cp: {"signer": SIGNER_PUB, "witness": WITNESS_PUB, "roster": ROSTER} for cp in ("acme", "zenith")}
+PINNED = {cp: {"signer": SIGNER_PUB, "witness": WITNESS_PUB, "roster": ROSTER,
+               "lens": f"binding_precedent:{cp}/p:1.0"} for cp in ("acme", "zenith")}
 
 
 @pytest.fixture
@@ -46,12 +47,14 @@ def _seal(body, signer_priv=SIGNER_PRIV, witness_priv=WITNESS_PRIV):
 def _entry(counterparty, seq, prev, schema=bpf.COMMITMENT_SCHEMA):
     body = {"schema": schema, "seq": seq, "counterparty": counterparty, "grid": GRID,
             "prev_digest": prev}
+    lens = f"binding_precedent:{counterparty}/p:1.0"
     if schema == bpf.COMMITMENT_SCHEMA:
-        body.update(map_root=bpf.sha256_hex(b"root%d" % seq), lens_identity="acme/p:1.0",
+        body.update(map_root=bpf.sha256_hex(b"root%d" % seq), lens_identity=lens,
                     roster=ROSTER, last_row_id=10 * seq)
     else:
-        body.update(retracted_root=bpf.sha256_hex(b"r"), from_identity="acme/p:1.0",
-                    to_identity="acme/p:2.0", reason="tightening", reviewer_sigs={})
+        body.update(retracted_root=bpf.sha256_hex(b"r"), from_identity=lens,
+                    to_identity=f"binding_precedent:{counterparty}/p:2.0", reason="tightening",
+                    reviewer_sigs={})
     return _seal(body)
 
 
@@ -108,7 +111,7 @@ def test_two_writers_racing_for_one_position_cannot_both_win(ledger):
     from governance.ledger_postgres import PostgreSQLLedger
     first = _entry("acme", 0, bpf.GENESIS)
     ledger.record_bar_entry(first, authorized_by=SIGNER)
-    rivals = [_seal(dict(_entry("acme", 1, first["digest"]), lens_identity=f"acme/p:{n}.0"))
+    rivals = [_seal(dict(_entry("acme", 1, first["digest"]), map_root=bpf.sha256_hex(b"rival%d" % n)))
               for n in (2, 3)]
     writers = [PostgreSQLLedger(**RAW_PG_CONFIG) for _ in rivals]
     outcomes = []

@@ -73,19 +73,25 @@ class WitnessRefusal(RuntimeError):
 class BarWitness:
     def __init__(self, counterparty: str, signer_public_key: str,
                  private_key_b64: str, state_dir: str, genesis_roster: Mapping[str, str],
+                 genesis_lens: str,
                  replica_rows: Callable[[], Iterable[Mapping[str, Any]]],
                  profile: Mapping[str, Any]):
         """`genesis_roster` is the reviewers this twin's own configuration
         names for the counterparty; the first commitment must name exactly
-        them (round 4, R4-6). `replica_rows` reads the decision rows of the
-        twin's own replica and `profile` is the lens profile; with them the
-        twin recomputes every commitment (R4-3). There are no defaults."""
+        them (round 4, R4-6). `genesis_lens` is the lens whose bar this twin
+        watches; the first commitment must name it, and only a valid notice
+        from it moves the watch (round 6, R6-1). `replica_rows` reads the
+        decision rows of the twin's own replica and `profile` is the lens
+        profile; with them the twin recomputes every commitment (R4-3). There
+        are no defaults."""
         problem = bpf.counterparty_problem(counterparty)
         if problem:
             raise ValueError(f"bar witness: {problem}")
         problem = bpf.roster_problem(genesis_roster)
         if problem:
             raise ValueError(f"bar witness: no genesis roster pinned ({problem})")
+        if bpf.identity_counterparty(genesis_lens) != counterparty:
+            raise ValueError("bar witness: no genesis lens of this counterparty pinned")
         if not private_key_b64:
             raise RuntimeError("bar witness: no key")
         if not state_dir:
@@ -97,8 +103,10 @@ class BarWitness:
         self._replica_rows = replica_rows
         self.profile = profile
         self.genesis_roster = dict(genesis_roster)
+        self.genesis_lens = genesis_lens
         self.pins = {"counterparty": counterparty, "signer": signer_public_key,
-                     "witness": self.public_key, "roster": dict(genesis_roster)}
+                     "witness": self.public_key, "roster": dict(genesis_roster),
+                     "lens": genesis_lens}
         self._dir = private_dir(os.path.join(state_dir, counterparty))
 
     def _path(self) -> str:

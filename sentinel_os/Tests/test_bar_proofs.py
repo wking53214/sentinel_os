@@ -29,7 +29,6 @@ R1 = bpf.generate_keypair()
 R2 = bpf.generate_keypair()
 ROSTER = {"r1": R1[1], "r2": R2[1]}
 WITNESS_PRIV, WITNESS_PUB = bpf.generate_keypair()
-PINS = {"counterparty": "acme", "signer": SIGNER_PUB, "witness": WITNESS_PUB, "roster": ROSTER}
 
 
 def _witness(entry, priv=None):
@@ -40,6 +39,9 @@ def _witness(entry, priv=None):
 
 LENS = "binding_precedent:acme/precedent:1.0"
 LENS2 = "binding_precedent:acme/precedent:2.0"
+ZENITH_LENS = "binding_precedent:zenith/precedent:1.0"
+PINS = {"counterparty": "acme", "signer": SIGNER_PUB, "witness": WITNESS_PUB, "roster": ROSTER,
+        "lens": LENS}
 
 
 def _sign_slip(slip, priv=SIGNER_PRIV):
@@ -172,8 +174,8 @@ def test_an_approval_the_bar_after_does_not_cover_is_omitted():
 
 def test_coverage_lost_without_a_notice_is_a_raised_bar():
     ch = _base()
-    ch.commit(set(), identity=LENS2)
-    ch.commit(set(), identity=LENS2)
+    ch.commit(set())
+    ch.commit(set())
     out = bpf.check_slip(ch.slip([1, 1], "adverse", 3, 4), ch.entries, PINS)
     assert _tags(out) == ["BAR_RAISED_WITHOUT_NOTICE"]
 
@@ -196,8 +198,8 @@ def test_a_notice_without_a_roster_quorum_does_not_clear_the_raise(signers):
             "same_reviewer_twice": {"r1": R1[0], "x": R1[0]}}[signers]
     ch = _base()
     ch.notice(UP_FROM_11, keys)
-    ch.commit(set(), identity=LENS2)
-    ch.commit(set(), identity=LENS2)
+    ch.commit(set())
+    ch.commit(set())
     out = bpf.check_slip(ch.slip([1, 1], "adverse", 4, 5), ch.entries, PINS)
     assert _tags(out) == ["BAR_RAISED_WITHOUT_NOTICE"]
 
@@ -300,8 +302,8 @@ def test_the_counterparty_is_pinned_by_the_person_never_read_from_the_chain():
     slip = ch.slip([2, 2], "adverse", 1, 2)
     assert _tags(bpf.check_slip(slip, ch.entries, PINS)) == ["BREAK"]
     other = Chain()
-    other.commit(set())
-    other.commit(set())
+    other.commit(set(), identity=ZENITH_LENS)
+    other.commit(set(), identity=ZENITH_LENS)
     prev = bpf.GENESIS
     for e in other.entries:
         e.update(counterparty="zenith", prev_digest=prev)
@@ -312,7 +314,7 @@ def test_the_counterparty_is_pinned_by_the_person_never_read_from_the_chain():
     assert bpf.check_chain(other.entries, PINS) == "WRONG_COUNTERPARTY at seq 0"
     assert bpf.check_slip(slip, other.entries, PINS)["verdict"] == "VOID"
     # and a slip for acme checked under zenith's pins is refused too
-    out = bpf.check_slip(slip, other.entries, dict(PINS, counterparty="zenith"))
+    out = bpf.check_slip(slip, other.entries, dict(PINS, counterparty="zenith", lens=ZENITH_LENS))
     assert out == {"verdict": "VOID", "findings": ["the slip is not for the pinned counterparty"]}
     assert bpf.check_chain(ch.entries, {"signer": SIGNER_PUB}).startswith("BAD_PINS")
 
@@ -321,8 +323,8 @@ def test_a_signed_notice_is_good_for_one_place_in_the_chain_only():
     ch = Chain()
     ch.commit(UP_FROM_11)
     ch.notice(UP_FROM_11, {"r1": R1[0], "r2": R2[0]})
-    ch.commit(set())
-    ch.commit(UP_FROM_11)                       # the cells are covered again
+    ch.commit(set(), identity=LENS2)
+    ch.commit(UP_FROM_11, identity=LENS2)       # the cells are covered again
     # The operator records the reviewers' old signatures on a new notice.
     replay = {k: v for k, v in ch.entries[1].items() if k not in bpf.UNSIGNED_FIELDS}
     opening = ch.openings[1]
@@ -331,8 +333,8 @@ def test_a_signed_notice_is_good_for_one_place_in_the_chain_only():
     replay["signer_sig"] = bpf.sign(bpf.entry_body(replay), SIGNER_PRIV)
     ch.entries.append(_witness(replay))
     ch.openings.append(opening)
-    ch.commit(set())
-    ch.commit(set())
+    ch.commit(set(), identity=LENS2)
+    ch.commit(set(), identity=LENS2)
     assert bpf.check_chain(ch.entries, PINS) is None
     assert not bpf.notice_valid(replay, ROSTER)
     # refused after the replay: the second retraction is not one the reviewers signed
@@ -404,8 +406,10 @@ def test_the_roster_changes_only_by_a_quorum_of_the_roster_it_replaces(notice_by
     _roster_change(ch, NEW_ROSTER, {"r1": R1[0], "r2": R2[0]})
     signers = {"r3": R3[0], "r4": R4[0]} if notice_by == "new_roster" else {"r1": R1[0], "r2": R2[0]}
     ch.notice(UP_FROM_11, signers)
-    ch.commit(set(), identity=LENS2, roster=NEW_ROSTER)
-    ch.commit(set(), identity=LENS2, roster=NEW_ROSTER)
+    # Only the new roster's notice is valid, so only it moves the watch to LENS2.
+    lens = LENS2 if notice_by == "new_roster" else LENS
+    ch.commit(set(), identity=lens, roster=NEW_ROSTER)
+    ch.commit(set(), identity=lens, roster=NEW_ROSTER)
     assert bpf.check_chain(ch.entries, PINS) is None
     out = bpf.check_slip(ch.slip([1, 1], "adverse", 5, 6), ch.entries, PINS)
     # after the change only the new roster's quorum clears a raise
@@ -531,7 +535,8 @@ def test_a_grid_with_more_cells_than_the_limit_is_refused(tmp_path):
             "roster": ROSTER, "last_row_id": 0}
     body["digest"] = bpf.entry_digest(body)
     body["signer_sig"] = bpf.sign(bpf.entry_body(body), SIGNER_PRIV)
-    twin = BarWitness("acme", SIGNER_PUB, WITNESS_PRIV, str(tmp_path / "twin"), ROSTER, lambda: [], {})
+    twin = BarWitness("acme", SIGNER_PUB, WITNESS_PRIV, str(tmp_path / "twin"), ROSTER, LENS,
+                        lambda: [], {})
     with pytest.raises(WitnessRefusal, match="BAD_GRID at seq 0"):
         twin.countersign(body)
 

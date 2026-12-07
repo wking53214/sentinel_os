@@ -38,7 +38,8 @@ def _pin(signer):
     pinned = json.loads(os.environ.get(BAR_PINNED_KEYS_ENV) or "{}")
     pinned.setdefault(signer.counterparty, {"signer": signer.public_key,
                                             "witness": signer.witness.public_key,
-                                            "roster": signer.witness.genesis_roster})
+                                            "roster": signer.witness.genesis_roster,
+                                            "lens": signer.witness.genesis_lens})
     os.environ[BAR_PINNED_KEYS_ENV] = json.dumps(pinned)
     return signer
 
@@ -61,7 +62,7 @@ def _twin(tmp_path, signer_priv, state="twin", ledger=None, profile=None):
     replica of the rows is the ledger's own rows here."""
     rows = (lambda: ledger.get_decisions(limit=1_000_000)) if ledger is not None else (lambda: [])
     return BarWitness("acme", bpf.public_key_of(signer_priv), TWIN_PRIV, str(tmp_path / state), ROSTER,
-                      rows, profile or PROFILE)
+                      IDENTITY, rows, profile or PROFILE)
 
 
 def _signer(ledger, tmp_path, key=None, state="state", profile=None):
@@ -155,12 +156,16 @@ def test_a_notice_needs_a_quorum_of_the_roster_in_force(ledger, tmp_path):
 
 
 def test_without_a_notice_the_witness_sees_the_raise(ledger, tmp_path):
+    # Round 6, R6-1 (Step 46): the watch moves only by a valid notice, so the
+    # signer will not commit under a second lens without one. The raise this
+    # test once built cannot be sealed any more; the signer refuses it.
     signer = _signer(ledger, tmp_path)
     _decide(ledger, 1, {"x": 1, "y": 1}, "favourable")
     signer.commit(IDENTITY, ROSTER)
-    signer.commit("binding_precedent:acme/precedent:2.0", ROSTER)
+    with pytest.raises(ValueError, match="watched under"):
+        signer.commit("binding_precedent:acme/precedent:2.0", ROSTER)
     bundle = signer.witness_bundle()
-    assert len(pt.raised_cells(bundle["chain"], bundle["openings"])) == 4
+    assert pt.raised_cells(bundle["chain"], bundle["openings"]) == []
 
 
 def test_refuses_to_seal_a_different_grid_onto_the_chain(ledger, tmp_path):
@@ -364,7 +369,7 @@ def test_a_counterparty_that_could_name_another_directory_is_refused(ledger, tmp
         BarSigner(ledger, PROFILE, name, priv, str(tmp_path / "s"), _twin(tmp_path, priv))
     with pytest.raises(ValueError, match="not a counterparty name"):
         BarWitness(name, bpf.public_key_of(priv), TWIN_PRIV, str(tmp_path / "t"), ROSTER,
-                   lambda: [], PROFILE)
+                   IDENTITY, lambda: [], PROFILE)
     entry = {"schema": bpf.COMMITMENT_SCHEMA, "counterparty": name, "seq": 0}
     entry["digest"] = bpf.entry_digest(entry)
     with pytest.raises(ValueError, match="not a counterparty name"):
@@ -549,7 +554,8 @@ def test_the_genesis_roster_is_pinned_by_the_twin_not_chosen_by_the_operator(led
         signer.commit(IDENTITY, own)
     assert ledger.bar_chain("acme") == []
     with pytest.raises(ValueError, match="no genesis roster pinned"):
-        BarWitness("acme", signer.public_key, TWIN_PRIV, str(tmp_path / "t2"), {}, lambda: [], PROFILE)
+        BarWitness("acme", signer.public_key, TWIN_PRIV, str(tmp_path / "t2"), {}, IDENTITY,
+                   lambda: [], PROFILE)
     entry = signer.commit(IDENTITY, ROSTER)
     assert bpf.check_chain([entry], signer.pins) is None
     assert bpf.check_chain([entry], dict(signer.pins, roster=own)) == \
@@ -649,26 +655,26 @@ def test_a_refusal_against_a_bar_missing_an_approval_is_flagged(ledger, tmp_path
 
 
 def test_a_commitment_under_a_decoy_lens_clears_nothing(ledger, tmp_path):
-    """Round 5, R5-1: a commitment under another lens of the counterparty,
-    one no decision uses, sealed an empty bar the twin agreed with; a
-    refusal the real bar covered then read CLEAN and was never flagged."""
+    """Round 5, R5-1, and round 6, R6-1 (Step 46): a commitment under another
+    lens of the counterparty, one no decision uses, once sealed an empty bar
+    the twin agreed with, so a refusal the real bar covered read CLEAN. Now
+    the signer and the twin refuse the decoy, and the refusal the real bar
+    covers is a BREAK, the finding it should be."""
     decoy = "binding_precedent:acme/decoy:1.0"
     signer = _signer(ledger, tmp_path)
     signer.commit(IDENTITY, ROSTER)
     approved = _decide(ledger, 1, {"x": 1, "y": 1}, "favourable")
-    signer.commit(decoy)
+    with pytest.raises(ValueError, match="watched under"):
+        signer.commit(decoy)
+    signer.commit(IDENTITY)
     refused = _decide(ledger, 2, {"x": 2, "y": 0}, "adverse")
-    assert refused["output"]["bar_not_current"] == ["acme"]          # the decoy holds no approval of the lens
+    assert "bar_not_current" not in refused["output"]
     signer.commit(IDENTITY)
     chain, pins = ledger.bar_chain("acme"), signer.pins
     receipt = {"id": refused["id"], "current_hash": refused["current_hash"], "output": refused["output"]}
     slip = signer.slip(refused, IDENTITY)
-    lens = f"{bpf.FINDING_WRONG_LENS}: my case was decided under {IDENTITY}, but the bar in force at seq 1 is {decoy}'s"
-    assert bpf.check_slip(slip, chain, pins)["findings"] == [lens]
     assert bpf.check_slip(slip, chain, pins, receipt)["findings"] == [
-        lens, "BAR_NOT_CURRENT: refused against the bar at seq 1 while an approval made since it was not yet committed"]
-    # the honest commitment under the lens in force clears the flag for the next decision
-    assert "bar_not_current" not in _decide(ledger, 3, {"x": 0, "y": 0}, "adverse")["output"]
+        "BREAK: refused, but the bar committed at seq 1 covers my case"]
     assert approved["id"] < refused["id"]
 
 

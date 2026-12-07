@@ -322,3 +322,38 @@ After each of Steps 40 to 44: the bar test files (all six after Steps 40, 41 and
 which changed `governance/ledger_postgres.py`, every test that imports a changed module (586 passed), with PostgreSQL
 and Redis up and any skip counted as a failure; `ruff check . ../tools` clean; `bandit -r . -c bandit.yaml` exit 0.
 `tools/doc_freshness.py` is FRESH with this record's commit.
+
+## Red-team round 6 fixes (December 7, 2026)
+
+A sixth reviewer, given the code after Step 45, reported 7 findings (R6-1 High, R6-2 to R6-7 Low). The owner chose
+option (a): fix all seven as numbered steps, then run a seventh round before any pull request. The findings and their
+attack tests are kept privately, outside this repository.
+
+| Step | Finding | What changed |
+|---|---|---|
+| 46 | R6-1 | The watched lens is pinned. The twin, the ledger's pinned keys (`ICEBERG_BAR_PINNED_KEYS`, a `lens` entry) and each person's pins name it. `bar_proofs.lens_step` and `lens_now` move it only by a valid notice from the lens in force. `check_chain` refuses any commitment under another lens (`LENS_NOT_IN_FORCE`, `BAD_LENS`, `NOTICE_NOT_FROM_LENS_IN_FORCE`). The signer refuses to commit under any lens but the one in force. `tools/verify_bar.py` takes `--lens`. |
+
+### Pre-existing tests edited (rule 6), by step
+
+- Step 46, fixture plumbing for the pinned lens: `test_bar_proofs.py` (`PINS` and the twin constructor take `LENS`);
+  `test_bar_signer.py` (`_pin` and `_twin` pin the lens; two twin constructors take `IDENTITY`);
+  `test_bar_ledger_rows.py` (the pinned lens per counterparty; the lens of its entries; the race test's rivals differ
+  by `map_root` instead of by lens, since a rival under another lens is now refused on its lens alone);
+  `test_verify_bar_tool.py` (`--lens` on each command line, and the pins of each `check` call);
+  `test_precedent_transparency_first_light.py` (the twin takes the first lens; the pins name it).
+- Step 46, chains that committed under a second lens with no valid notice to move the watch there (the R6-1
+  condition; the assertions are unchanged): `test_bar_proofs.py`: `test_coverage_lost_without_a_notice_is_a_raised_bar`,
+  `test_a_notice_without_a_roster_quorum_does_not_clear_the_raise`, `test_a_signed_notice_is_good_for_one_place_in_the_chain_only`,
+  `test_the_roster_changes_only_by_a_quorum_of_the_roster_it_replaces` (the lens follows the notice), and
+  `test_the_counterparty_is_pinned_by_the_person_never_read_from_the_chain` (zenith's own lens).
+- Step 46, new behaviour asserted (the signer refuses what it once sealed): `test_bar_signer.py`:
+  `test_without_a_notice_the_witness_sees_the_raise` (the second-lens commit is refused; no raise is sealed) and
+  `test_a_commitment_under_a_decoy_lens_clears_nothing` (the decoy is refused; the refusal the bar covers is a BREAK).
+  `test_verify_bar_tool.py`: `test_a_raised_bar_without_notice_is_found` (the dropped notice fails the lens rule before
+  any raise is read).
+- Step 46, `test_precedent_transparency_first_light.py`: the first-light run commits through two helpers. A commitment
+  under the lens in force is recorded; a commitment under another lens is refused and the refusal kept. Decisions are
+  judged by the bar in force. `test_4` is renamed `test_4_a_raised_bar_with_no_notice_is_refused_at_the_signer` and
+  asserts the refusal, a wrong-lens finding and a break for the person, and a CONSISTENT witness (nothing raised was
+  sealed); `test_6` asserts the same for a forced notice that moves nothing; `test_11` commits the watched bar after
+  the roster change.
