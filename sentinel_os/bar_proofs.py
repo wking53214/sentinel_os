@@ -429,6 +429,86 @@ def unstorable(value: Any) -> bool:
     return False
 
 
+def initial_state() -> Dict[str, Any]:
+    """What check_entry knows before a chain's first entry."""
+    return {"prev": GENESIS, "grid": None, "roster": None, "lens": None, "last_row": 0}
+
+
+def check_entry(state: Dict[str, Any], entry: Any, position: int,
+                pins: Mapping[str, Any]) -> Optional[str]:
+    """The problem with entry number `position` of a chain, or None. `state`
+    is what the entries before it leave (initial_state() before the first);
+    when the entry passes, `state` is updated in place to what it leaves. The
+    pins must already be checked (pins_problem). This is the one per-entry
+    step: check_chain folds it over a whole chain, and the ledger applies it
+    to a new entry against the tail of its chain (round 6, lock step)."""
+    if not isinstance(entry, Mapping):
+        return f"BROKEN_CHAIN at position {position}"
+    if entry.get("schema") not in SCHEMAS:
+        return f"UNKNOWN_ENTRY at seq {position}"
+    if entry.get("seq") != position or entry.get("prev_digest") != state["prev"]:
+        return f"BROKEN_CHAIN at seq {position}"
+    if entry.get("counterparty") != pins["counterparty"]:
+        return f"WRONG_COUNTERPARTY at seq {position}"
+    if unstorable(entry):
+        return f"BAD_VALUE at seq {position}"
+    # A cell is compared across entries by its position, so the grid
+    # (factors, cut points, directions, on-cut rules) may never change
+    # along one chain. Moving to a new grid would need a signed mapping
+    # between the two, which this check does not read.
+    if state["grid"] is None:
+        problem = grid_problem(entry.get("grid"))
+        if problem:
+            return f"BAD_GRID at seq {position}: {problem}"
+        state["grid"] = entry.get("grid")
+    elif entry.get("grid") != state["grid"]:
+        return f"GRID_CHANGED at seq {position}"
+    if entry_digest(entry) != entry.get("digest"):
+        return f"BAD_DIGEST at seq {position}"
+    if not verify(entry_body(entry), entry.get("signer_sig"), pins["signer"]):
+        return f"BAD_SIGNATURE at seq {position}"
+    # The twin countersigns each entry once per position, so a chain it
+    # never saw (one shown to a single person) carries no countersignature.
+    if not verify(witness_payload(entry), entry.get("witness_sig"), pins["witness"]):
+        return f"NOT_WITNESSED at seq {position}"
+    if position == 0 and entry.get("schema") != COMMITMENT_SCHEMA:
+        return "CHAIN_DOES_NOT_START_WITH_A_COMMITMENT"
+    named = entry.get("roster")
+    if entry["schema"] == COMMITMENT_SCHEMA:
+        # A slip's positions are read from these (decision_positions), so
+        # a commitment that names no row, or an earlier row than the one
+        # before it, could be stepped over (round 4, R4-2).
+        row = entry.get("last_row_id")
+        if not isinstance(row, int) or isinstance(row, bool) or row < state["last_row"]:
+            return f"BAD_ROW_ID at seq {position}"
+        state["last_row"] = row
+        if state["roster"] is None:
+            problem = roster_problem(named)
+            if problem:
+                return f"BAD_ROSTER at seq {position}: {problem}"
+            if dict(named) != dict(pins["roster"]):
+                return f"BAD_ROSTER at seq {position}: the genesis roster is not the pinned one"
+            state["roster"] = named
+        elif named is not None and named != state["roster"]:
+            return f"ROSTER_CHANGED_WITHOUT_QUORUM at seq {position}"
+    elif entry["schema"] == ROSTER_SCHEMA:
+        problem = roster_problem(named)
+        if problem:
+            return f"BAD_ROSTER at seq {position}: {problem}"
+        if not quorum_signed(roster_terms(entry), entry.get("reviewer_sigs"), state["roster"]):
+            return f"ROSTER_CHANGED_WITHOUT_QUORUM at seq {position}"
+        state["roster"] = named
+    if (entry["schema"] == COMMITMENT_SCHEMA and state["lens"] is None
+            and entry["lens_identity"] != pins["lens"]):
+        return f"BAD_LENS at seq {position}: the genesis lens is not the pinned one"
+    lens, problem = lens_step(state["lens"], entry, state["roster"], pins["counterparty"])
+    if problem:
+        return f"{problem} at seq {position}"
+    state["lens"] = lens
+    state["prev"] = entry["digest"]
+    return None
+
+
 def check_chain(chain: Sequence[Mapping[str, Any]], pins: Mapping[str, Any]) -> Optional[str]:
     """None when every entry is numbered in order, linked to the one before,
     carries an honest digest and verifies under the pinned signer key, and the
@@ -448,76 +528,11 @@ def check_chain(chain: Sequence[Mapping[str, Any]], pins: Mapping[str, Any]) -> 
     problem = pins_problem(pins)
     if problem:
         return f"BAD_PINS: {problem}"
-    signer_pub = pins["signer"]
-    prev = GENESIS
-    grid = None
-    roster: Optional[Mapping[str, str]] = None
-    lens: Optional[str] = None
-    last_row = 0
+    state = initial_state()
     for position, entry in enumerate(chain):
-        if not isinstance(entry, Mapping):
-            return f"BROKEN_CHAIN at position {position}"
-        if entry.get("schema") not in SCHEMAS:
-            return f"UNKNOWN_ENTRY at seq {position}"
-        if entry.get("seq") != position or entry.get("prev_digest") != prev:
-            return f"BROKEN_CHAIN at seq {position}"
-        if entry.get("counterparty") != pins["counterparty"]:
-            return f"WRONG_COUNTERPARTY at seq {position}"
-        if unstorable(entry):
-            return f"BAD_VALUE at seq {position}"
-        # A cell is compared across entries by its position, so the grid
-        # (factors, cut points, directions, on-cut rules) may never change
-        # along one chain. Moving to a new grid would need a signed mapping
-        # between the two, which this check does not read.
-        if grid is None:
-            grid = entry.get("grid")
-            problem = grid_problem(grid)
-            if problem:
-                return f"BAD_GRID at seq {position}: {problem}"
-        elif entry.get("grid") != grid:
-            return f"GRID_CHANGED at seq {position}"
-        if entry_digest(entry) != entry.get("digest"):
-            return f"BAD_DIGEST at seq {position}"
-        if not verify(entry_body(entry), entry.get("signer_sig"), signer_pub):
-            return f"BAD_SIGNATURE at seq {position}"
-        # The twin countersigns each entry once per position, so a chain it
-        # never saw (one shown to a single person) carries no countersignature.
-        if not verify(witness_payload(entry), entry.get("witness_sig"), pins["witness"]):
-            return f"NOT_WITNESSED at seq {position}"
-        if position == 0 and entry.get("schema") != COMMITMENT_SCHEMA:
-            return "CHAIN_DOES_NOT_START_WITH_A_COMMITMENT"
-        named = entry.get("roster")
-        if entry["schema"] == COMMITMENT_SCHEMA:
-            # A slip's positions are read from these (decision_positions), so
-            # a commitment that names no row, or an earlier row than the one
-            # before it, could be stepped over (round 4, R4-2).
-            row = entry.get("last_row_id")
-            if not isinstance(row, int) or isinstance(row, bool) or row < last_row:
-                return f"BAD_ROW_ID at seq {position}"
-            last_row = row
-            if roster is None:
-                problem = roster_problem(named)
-                if problem:
-                    return f"BAD_ROSTER at seq {position}: {problem}"
-                if dict(named) != dict(pins["roster"]):
-                    return f"BAD_ROSTER at seq {position}: the genesis roster is not the pinned one"
-                roster = named
-            elif named is not None and named != roster:
-                return f"ROSTER_CHANGED_WITHOUT_QUORUM at seq {position}"
-        elif entry["schema"] == ROSTER_SCHEMA:
-            problem = roster_problem(named)
-            if problem:
-                return f"BAD_ROSTER at seq {position}: {problem}"
-            if not quorum_signed(roster_terms(entry), entry.get("reviewer_sigs"), roster):
-                return f"ROSTER_CHANGED_WITHOUT_QUORUM at seq {position}"
-            roster = named
-        if (entry["schema"] == COMMITMENT_SCHEMA and lens is None
-                and entry["lens_identity"] != pins["lens"]):
-            return f"BAD_LENS at seq {position}: the genesis lens is not the pinned one"
-        lens, problem = lens_step(lens, entry, roster, pins["counterparty"])
+        problem = check_entry(state, entry, position, pins)
         if problem:
-            return f"{problem} at seq {position}"
-        prev = entry["digest"]
+            return problem
     if not chain:
         return "CHAIN_DOES_NOT_START_WITH_A_COMMITMENT"
     return None

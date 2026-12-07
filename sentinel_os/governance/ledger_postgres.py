@@ -1085,11 +1085,14 @@ class PostgreSQLLedger:
         bar_proofs.check_chain under the signer and twin keys pinned for
         that counterparty in the ledger's own configuration
         (ICEBERG_BAR_PINNED_KEYS); with no keys pinned for it, nothing is
-        recorded (RT-13). Both checks run under the append lock.
-        `authorized_by` names the signer service.
+        recorded (RT-13). Both checks run under the append lock, and the
+        chain is read from its tail only: the last commitment and the entries
+        after it, folded by the same per-entry step as check_chain (round 6,
+        lock step). `authorized_by` names the signer service.
         """
-        from bar_proofs import (COMMITMENT_SCHEMA, GENESIS, NOTICE_SCHEMA,  # lazy: cold path
-                                ROSTER_SCHEMA, check_chain, counterparty_problem, entry_digest)
+        from bar_proofs import (COMMITMENT_SCHEMA, NOTICE_SCHEMA,  # lazy: cold path
+                                ROSTER_SCHEMA, check_entry, counterparty_problem, entry_digest,
+                                pins_problem)
         if not isinstance(authorized_by, str) or not authorized_by.strip():
             raise ValueError("record_bar_entry requires authorized_by")
         kinds = {COMMITMENT_SCHEMA: BAR_COMMITMENT_RECORD_KIND,
@@ -1102,18 +1105,22 @@ class PostgreSQLLedger:
         if entry_digest(entry) != entry.get("digest"):
             raise ValueError("record_bar_entry: the entry's digest does not match its body")
         pins = dict(bar_pinned_keys(counterparty), counterparty=counterparty)
+        problem = pins_problem(pins)
+        if problem:
+            raise ValueError(f"record_bar_entry: BAD_PINS: {problem}")
 
         def next_entry_check(cursor) -> None:
             # Runs under the ledger's append lock, so two writers cannot both
             # pass it for the same position (RT-12).
-            chain = self._bar_chain_with(cursor, counterparty)
-            expected_seq = len(chain)
-            expected_prev = chain[-1]["digest"] if chain else GENESIS
+            state, expected_seq, broken = self._bar_tail_with(cursor, counterparty, pins)
+            if broken:
+                raise ValueError(f"record_bar_entry: {broken}")
+            expected_prev = state["prev"]
             if seq != expected_seq or entry.get("prev_digest") != expected_prev:
                 raise ValueError(
                     f"record_bar_entry: not the next entry of {counterparty}'s bar chain "
                     f"(expected seq {expected_seq} after {expected_prev[:16]})")
-            broken = check_chain(chain + [entry], pins)
+            broken = check_entry(state, entry, expected_seq, pins)
             if broken:
                 raise ValueError(f"record_bar_entry: {broken}")
         kind = kinds[entry["schema"]]
@@ -1133,6 +1140,51 @@ class PostgreSQLLedger:
             ORDER BY id ASC
         """, (list(BAR_RECORD_KINDS), counterparty))
         return [self._as_json(raw)["entry"] for (raw,) in cursor.fetchall()]
+
+    def _bar_tail_with(self, cursor, counterparty: str, pins: Dict[str, Any]) -> tuple:
+        """The state check_entry leaves after the chain so far, the number of
+        entries (the position of the next one), and the first problem found
+        in the stored tail, or None. Read from the tail only (round 6, lock
+        step): the last commitment, the roster in force at it, and the
+        entries after it, which are notices and roster changes. Everything
+        before the last commitment was checked when it was recorded, by this
+        same step, so it is not read again."""
+        from bar_proofs import check_entry, initial_state  # lazy: cold path
+        cursor.execute("""
+            SELECT id, data FROM ledger_entries
+            WHERE record_kind = %s AND data->>'bar_counterparty' = %s
+            ORDER BY id DESC LIMIT 1
+        """, (BAR_COMMITMENT_RECORD_KIND, counterparty))
+        found = cursor.fetchone()
+        state, position, start = initial_state(), 0, 0
+        if found is not None:
+            start, raw = found
+            last = self._as_json(raw)["entry"]
+            roster = last.get("roster")
+            if roster is None:
+                # a commitment may name no roster; the one in force is the last named
+                cursor.execute("""
+                    SELECT data FROM ledger_entries
+                    WHERE record_kind = ANY(%s) AND data->>'bar_counterparty' = %s
+                      AND id < %s AND data->'entry'->>'roster' IS NOT NULL
+                    ORDER BY id DESC LIMIT 1
+                """, (list(BAR_RECORD_KINDS), counterparty, start))
+                earlier = cursor.fetchone()
+                roster = self._as_json(earlier[0])["entry"]["roster"] if earlier else None
+            state = {"prev": last["digest"], "grid": last["grid"], "roster": roster,
+                     "lens": last["lens_identity"], "last_row": last["last_row_id"]}
+            position = last["seq"] + 1
+        cursor.execute("""
+            SELECT data FROM ledger_entries
+            WHERE record_kind = ANY(%s) AND data->>'bar_counterparty' = %s AND id > %s
+            ORDER BY id ASC
+        """, (list(BAR_RECORD_KINDS), counterparty, start))
+        for (raw,) in cursor.fetchall():
+            broken = check_entry(state, self._as_json(raw)["entry"], position, pins)
+            if broken:
+                return state, position, broken
+            position += 1
+        return state, position, None
 
     def _bar_heads_with(self, cursor, live_lenses: Any) -> Dict[str, Dict[str, Any]]:
         """{counterparty: {"seq", "digest"}} of the last bar chain entry of
