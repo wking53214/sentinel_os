@@ -336,6 +336,8 @@ attack tests are kept privately, outside this repository.
 | 48 | R6-4 | The bar-moving reasons are signed in the grid, when the profile has some (`grid_of` adds `bar_moving_reasons`; a profile without them keeps its old grid). The not-current flag counts an approval when the bar does (`implied_binding`: status and reason, not the recorded binding), using the reasons in the last commitment's grid. Migration: a chain committed before this step under a profile with bar-moving reasons has a different grid and is refused as `GRID_CHANGED`; such a chain must be genesised again. |
 | 49 | lock | The ledger's bar write check reads the chain's tail only: the last commitment, the roster in force at it and the entries after it, folded by `bar_proofs.check_entry`, the per-entry step `check_chain` now also folds. No whole-chain check runs under the append lock. The write check still refuses what the whole-chain check refuses; a stored chain that fails is not re-verified on write, so `verify_chain` and `tools/verify_bar.py` remain the audit of stored history. |
 | 50 | R6-5 | `tools/verify_bar.py` holds an export to the ledger's own head: with `--anchor` and `--trusted-fingerprints` (and `--key-file` or the environment key) it runs the same check as `tools/verify_receipts.py`. `--export` without them is refused on the command line (exit 2). Without an anchor the output says the export is not shown to be the ledger's own. A rewritten export re-hashed row by row passes the keyless walk and fails the anchor. |
+| 51 | R6-6 | A malformed export (not an object, a row with no usable id, no rows list) is a verdict on both command lines, never a traceback: `tools/verify_bar.py` prints `INCONSISTENT   ledger: the export cannot be read (...)`, `tools/verify_receipts.py` prints `TAMPERED row=- ...`. `load_export` raises `ValueError` instead of `SystemExit`. A key file that cannot be read is a finding in `verify_bar`. |
+| 52 | R6-7 | A malformed replica row (a lens entry without its bands, or a row without an id) is a refusal, never a crash: the twin refuses to countersign with `... cannot be read from my replica's rows (...)`; the signer refuses to commit with `... the bar cannot be read from the ledger's rows (...)`. No row is skipped, so a twin that cannot read its rows does not sign for them. |
 
 ### Pre-existing tests edited (rule 6), by step
 
@@ -348,6 +350,7 @@ attack tests are kept privately, outside this repository.
   `test_an_honest_bundle_is_consistent_with_its_ledger` lists one more `ledger` line, the new "not anchored" line for an
   export checked without an anchor. (c) The `sealed` fixture gains the anchor, key file, fingerprint and keys fields
   (additive; no existing field changes).
+- Step 51: none. Step 52: none.
 - Step 46, fixture plumbing for the pinned lens: `test_bar_proofs.py` (`PINS` and the twin constructor take `LENS`);
   `test_bar_signer.py` (`_pin` and `_twin` pin the lens; two twin constructors take `IDENTITY`);
   `test_bar_ledger_rows.py` (the pinned lens per counterparty; the lens of its entries; the race test's rivals differ

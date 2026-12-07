@@ -155,14 +155,21 @@ class BarWitness:
         except (TypeError, ValueError):
             return "the opening is not the committed root"
         last = entry["last_row_id"]
-        rows = sorted(self._replica_rows(), key=lambda r: r["id"])
+        try:
+            rows = sorted(self._replica_rows(), key=lambda r: r["id"])
+        except (KeyError, TypeError) as exc:
+            return f"my replica's rows cannot be read ({type(exc).__name__}): a row carries no id"
         held = rows[-1]["id"] if rows else 0
         if held < last:
             return f"my replica has not reached row {last} (it holds up to {held}); try again"
         if held > last:
             return (f"the bar is not current: my replica holds decision rows up to {held}, "
                     f"past the commitment's last_row_id {last}")
-        bits = pt.bar_bits(rows, entry["lens_identity"], self.profile)["bits"]
+        try:
+            bits = pt.bar_bits(rows, entry["lens_identity"], self.profile)["bits"]
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            # a malformed replica row is a refusal to countersign, never a crash (round 6, R6-7)
+            return f"the bar cannot be read from my replica's rows ({type(exc).__name__})"
         if [bool(b) for b, _ in opening] != [bool(b) for b in bits]:
             return "the committed bar is not the bar my replica's rows give"
         return None

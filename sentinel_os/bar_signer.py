@@ -305,7 +305,12 @@ class BarSigner:
             raise ValueError(f"bar signer: the bar is watched under {lens!r}; commit under that "
                              f"lens, or move the watch with a notice from it")
         rows = self._rows()
-        bar = pt.bar_bits(rows, identity, self.profile)
+        try:
+            bar = pt.bar_bits(rows, identity, self.profile)
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            # a malformed ledger row is a refusal to commit, never a crash (round 6, R6-7)
+            raise ValueError(f"bar signer: the bar cannot be read from the ledger's rows "
+                             f"({type(exc).__name__})") from exc
         if bpf.closure_gaps(bar["bits"], self.grid):
             raise ValueError("bar signer: the bar read from the rows is not upward closed; "
                              "refusing to commit it")
