@@ -314,13 +314,21 @@ def main(argv=None) -> int:
                  "(round 6, R6-5)")
     keys = None
     if args.export:
-        keys = trusted_keys(args.key_file, args.trusted_fingerprints.split(","))
+        try:
+            keys = trusted_keys(args.key_file, args.trusted_fingerprints.split(","))
+        except OSError as exc:
+            print(f"{INCONSISTENT}   cannot read the key file ({type(exc).__name__})")
+            return 1
         if keys.is_empty():
             print("no trusted key material: none of the held keys matches --trusted-fingerprints "
                   "(supply --key-file or ICEBERG_LEDGER_ATTESTATION_KEY)", file=sys.stderr)
             return 2
     try:
         rows = load_export(args.export) if args.export else None
+    except (OSError, ValueError, RecursionError) as exc:   # a malformed export is a verdict, never a traceback (R6-6)
+        print(f"{INCONSISTENT}   ledger: the export cannot be read ({exc})")
+        return 1
+    try:
         anchor = tc.read_head_anchor(args.anchor) if args.export else None
         slip = _load(args.slip) if args.slip else None
         bundle = _load(args.bundle)
