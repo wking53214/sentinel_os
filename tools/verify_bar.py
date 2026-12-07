@@ -34,7 +34,8 @@ Exit code zero only on CONSISTENT.
         --signer-pub <key> --witness-pub <twin key> --roster roster.json --lens <lens>
     python3 tools/verify_bar.py --bundle bundle.json --counterparty acme \\
         --signer-pub <key> --witness-pub <twin key> --roster roster.json --lens <lens> \\
-        --export ledger.json --slip slip.json
+        --export ledger.json --anchor ledger.anchor --trusted-fingerprints <fp> \\
+        --key-file keys.txt --slip slip.json
 
 The keys, the genesis roster and the watched lens are never read from the
 bundle: a bundle that names its own key proves only that someone signed it,
@@ -43,11 +44,15 @@ a chain that names its own lens proves only that someone chose which bar to
 watch (round 6, R6-1). A bundle that names a different key from
 the pinned one is INCONSISTENT.
 
-What this does NOT check. Whether the rows are the ledger's rows: with
---export it walks the export's hash chain (every link and every row hash)
-before reading any receipt or bar head, but whether that chain is the
-ledger's own, to its head, needs the head anchor and the signatures: run
-tools/verify_receipts.py on the same export first. Whether the bar
+Whether the rows are the ledger's rows. With --export the tool walks the
+export's hash chain before reading any receipt or bar head, and holds the
+export to the head anchor and the attestation keys you trust (the same check
+as tools/verify_receipts.py). --export therefore needs --anchor and
+--trusted-fingerprints (round 6, R6-5): a rewritten export re-hashed row by
+row passes the walk alone and fails the anchor. Without an anchor the walk
+is not shown to be the ledger's own, and the output says so.
+
+What this does NOT check. Whether the bar
 each commitment seals is the bar the decision rows hold: that needs every
 decision row and the lens profile, and is the signer's own computation
 (precedent_transparency.bar_bits), which an examiner with the full export
@@ -77,7 +82,8 @@ import precedent_transparency as pt  # noqa: E402
 import twin_custody as tc  # noqa: E402
 from canonical_fields import BAR_RECORD_KINDS  # noqa: E402
 from regulatory_cassettes.binding_precedent import counterparty_of  # noqa: E402
-from verify_receipts import load_export  # noqa: E402
+from verify_receipts import load_export, trusted_keys  # noqa: E402
+from verify_receipts import verify as verify_export  # noqa: E402
 
 CONSISTENT = "CONSISTENT"
 INCONSISTENT = "INCONSISTENT"
@@ -146,7 +152,16 @@ def head_findings(rows: List[Dict[str, Any]], counterparty: str) -> List[str]:
 
 def check(bundle: Dict[str, Any], pins: Dict[str, str],
           rows: Optional[List[Dict[str, Any]]] = None,
-          slip: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+          slip: Optional[Dict[str, Any]] = None,
+          anchor: Optional[Dict[str, Any]] = None,
+          keys: Any = None) -> Dict[str, Any]:
+    """Every check, as lines and reasons. With `anchor` and `keys` (the head
+    anchor and the attestation keys the auditor trusts), the export is also
+    held to the ledger's own head and attestations, the way
+    tools/verify_receipts.py holds it (round 6, R6-5). Without them the export's
+    hash chain is walked, which an operator who rewrites a row can satisfy by
+    re-hashing every row after it, so the line says the export is not shown to
+    be the ledger's own."""
     lines: List[str] = []
     reasons: List[str] = []
 
@@ -217,6 +232,16 @@ def check(bundle: Dict[str, Any], pins: Dict[str, str],
                 fail(f"ledger: the export is not one hash chain: {broken_export}")
             else:
                 lines.append("ledger: ok, the export is one hash chain from genesis")
+            if anchor is None or keys is None:
+                lines.append("ledger: not anchored: the export is not checked against its head anchor, "
+                             "so it is not shown to be the ledger's own")
+            else:
+                verdict, row_id, reason, _note = verify_export(rows, anchor, keys)
+                if verdict == "VERIFIED":
+                    lines.append("ledger: ok, the export is the ledger's own, to its anchored head")
+                else:
+                    where = "-" if row_id is None else row_id
+                    fail(f"ledger: not the ledger's own: {verdict} row={where} {reason}")
         except Exception as exc:  # a malformed export is a finding, never a crash
             fail(f"ledger: malformed export ({type(exc).__name__})")
 
@@ -278,19 +303,37 @@ def main(argv=None) -> int:
     ap.add_argument("--lens", required=True,
                     help="the lens identity whose bar is watched, pinned by you, never read from the bundle")
     ap.add_argument("--export", help="ledger export JSON (scripts/export_ledger.py) to match the chain against")
+    ap.add_argument("--anchor", help="head anchor file (ICEBERG_LEDGER_ANCHOR_PATH); required with --export")
+    ap.add_argument("--trusted-fingerprints",
+                    help="comma-separated attestation key fingerprints you trust; required with --export")
+    ap.add_argument("--key-file", help="attestation keys, one per line; the environment is read too")
     ap.add_argument("--slip", help="one person's slip (JSON) to check against the chain")
     args = ap.parse_args(argv)
+    if args.export and not (args.anchor and args.trusted_fingerprints):
+        ap.error("--export is held to the ledger's own head: give --anchor and --trusted-fingerprints "
+                 "(round 6, R6-5)")
+    keys = None
+    if args.export:
+        keys = trusted_keys(args.key_file, args.trusted_fingerprints.split(","))
+        if keys.is_empty():
+            print("no trusted key material: none of the held keys matches --trusted-fingerprints "
+                  "(supply --key-file or ICEBERG_LEDGER_ATTESTATION_KEY)", file=sys.stderr)
+            return 2
     try:
         rows = load_export(args.export) if args.export else None
+        anchor = tc.read_head_anchor(args.anchor) if args.export else None
         slip = _load(args.slip) if args.slip else None
         bundle = _load(args.bundle)
         roster = _load(args.roster)
+    except tc.CustodyError as exc:
+        print(f"{INCONSISTENT}   ledger: the head anchor cannot be read ({exc})")
+        return 1
     except (OSError, ValueError, RecursionError) as exc:   # an unreadable file is a finding, never a traceback
         print(f"{INCONSISTENT}   cannot read an input file ({type(exc).__name__})")
         return 1
     pins = {"counterparty": args.counterparty, "signer": args.signer_pub.strip(),
             "witness": args.witness_pub.strip(), "roster": roster, "lens": args.lens.strip()}
-    result = check(bundle, pins, rows, slip)
+    result = check(bundle, pins, rows, slip, anchor=anchor, keys=keys)
     print("\n".join(report(result)))
     return 0 if result["verdict"] == CONSISTENT else 1
 

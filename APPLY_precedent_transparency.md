@@ -335,6 +335,7 @@ attack tests are kept privately, outside this repository.
 | 47 | R6-1, R6-2 | The not-current flag counts only approvals under the lens in force, recorded after the last commitment's `last_row_id`; the window of the commitment before it is gone. An approval under another lens neither sets the flag nor hides it. |
 | 48 | R6-4 | The bar-moving reasons are signed in the grid, when the profile has some (`grid_of` adds `bar_moving_reasons`; a profile without them keeps its old grid). The not-current flag counts an approval when the bar does (`implied_binding`: status and reason, not the recorded binding), using the reasons in the last commitment's grid. Migration: a chain committed before this step under a profile with bar-moving reasons has a different grid and is refused as `GRID_CHANGED`; such a chain must be genesised again. |
 | 49 | lock | The ledger's bar write check reads the chain's tail only: the last commitment, the roster in force at it and the entries after it, folded by `bar_proofs.check_entry`, the per-entry step `check_chain` now also folds. No whole-chain check runs under the append lock. The write check still refuses what the whole-chain check refuses; a stored chain that fails is not re-verified on write, so `verify_chain` and `tools/verify_bar.py` remain the audit of stored history. |
+| 50 | R6-5 | `tools/verify_bar.py` holds an export to the ledger's own head: with `--anchor` and `--trusted-fingerprints` (and `--key-file` or the environment key) it runs the same check as `tools/verify_receipts.py`. `--export` without them is refused on the command line (exit 2). Without an anchor the output says the export is not shown to be the ledger's own. A rewritten export re-hashed row by row passes the keyless walk and fails the anchor. |
 
 ### Pre-existing tests edited (rule 6), by step
 
@@ -342,6 +343,11 @@ attack tests are kept privately, outside this repository.
 - Step 48: none. The grid change is present only when a profile has bar-moving reasons, so the exact grid assertion in
   `test_precedent_transparency.py` is unchanged.
 - Step 49: none.
+- Step 50, `test_verify_bar_tool.py`: (a) `test_the_tool_runs_as_a_command_and_exits_zero_only_when_consistent` gains
+  the three anchor arguments on its command line; its assertions are unchanged. (b)
+  `test_an_honest_bundle_is_consistent_with_its_ledger` lists one more `ledger` line, the new "not anchored" line for an
+  export checked without an anchor. (c) The `sealed` fixture gains the anchor, key file, fingerprint and keys fields
+  (additive; no existing field changes).
 - Step 46, fixture plumbing for the pinned lens: `test_bar_proofs.py` (`PINS` and the twin constructor take `LENS`);
   `test_bar_signer.py` (`_pin` and `_twin` pin the lens; two twin constructors take `IDENTITY`);
   `test_bar_ledger_rows.py` (the pinned lens per counterparty; the lens of its entries; the race test's rivals differ

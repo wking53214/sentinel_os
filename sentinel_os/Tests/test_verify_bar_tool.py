@@ -18,6 +18,8 @@ import psycopg2
 import pytest
 
 import bar_proofs as bpf
+import twin_custody as tc
+from governance import authorized_by_attestation as att
 from governance.ledger_postgres import BAR_PINNED_KEYS_ENV
 from Tests.conftest import PG_CONFIG as RAW_PG_CONFIG
 from Tests.test_bar_signer import IDENTITY, R1, R2, ROSTER, _decide, _signer
@@ -56,10 +58,21 @@ def sealed(marked_ledger, tmp_path, monkeypatch):  # noqa: F811  (the imported f
         export = json.loads(json.dumps(export_ledger.export_rows(conn), default=str))
     finally:
         conn.close()
+    rows = sorted(export["rows"], key=lambda r: int(r["id"]))
+    # Round 6, R6-5: the head anchor the ledger seals with its own attestation
+    # key (the key its decision rows are signed with), and that key's fingerprint.
+    key = att.attestation_key()
+    keyfile = tmp_path / "keys.txt"
+    keyfile.write_text(key.decode("utf-8") + "\n", encoding="utf-8")
+    fingerprint = att.key_fingerprint(key)
     return {"signer": signer, "bundle": signer.witness_bundle(), "export": export,
-            "rows": sorted(export["rows"], key=lambda r: int(r["id"])),
+            "rows": rows,
             "clean_slip": signer.slip(approved, IDENTITY),
-            "break_slip": signer.slip(refused, IDENTITY)}
+            "break_slip": signer.slip(refused, IDENTITY),
+            "anchor": tc.build_head_anchor(rows[-1]["current_hash"], len(rows), key),
+            "key_file": str(keyfile),
+            "fingerprint": fingerprint,
+            "keys": vb.trusted_keys(str(keyfile), [fingerprint])}
 
 
 def _resign(entry, priv, witness_priv):
@@ -81,7 +94,7 @@ def test_an_honest_bundle_is_consistent_with_its_ledger(sealed):
     out = vb.check(sealed["bundle"], sealed["signer"].pins, sealed["rows"], sealed["clean_slip"])
     assert out["verdict"] == vb.CONSISTENT, out["reasons"]
     assert [line.split(":")[0] for line in out["lines"]] == ["chain", "openings", "bar", "ledger", "ledger",
-                                                             "ledger", "slip"]
+                                                             "ledger", "ledger", "slip"]
 
 
 def test_a_broken_promise_on_a_slip_is_reported(sealed):
@@ -148,7 +161,9 @@ def test_the_tool_runs_as_a_command_and_exits_zero_only_when_consistent(sealed, 
             "--signer-pub", pub, "--witness-pub", sealed["signer"].witness.public_key,
             "--counterparty", "acme", "--roster", _write(tmp_path, "roster.json", ROSTER),
             "--lens", IDENTITY,
-            "--export", _write(tmp_path, "ledger.json", sealed["export"])]
+            "--export", _write(tmp_path, "ledger.json", sealed["export"]),
+            "--anchor", _write(tmp_path, "ledger.anchor", sealed["anchor"]),
+            "--trusted-fingerprints", sealed["fingerprint"], "--key-file", sealed["key_file"]]
     done = subprocess.run(args + ["--slip", _write(tmp_path, "ok.json", sealed["clean_slip"])],  # nosec B603 -- fixed argument list, no shell
                           capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stdout + done.stderr
