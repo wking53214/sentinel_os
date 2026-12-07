@@ -30,14 +30,21 @@ def grid_of(profile: Mapping[str, Any]) -> Dict[str, Any]:
     binding_precedent bands them in), the number of bands of each, and
     everything that decides which band a value falls in (cut points,
     direction, on-cut rule). All of it is signed with every chain entry, so
-    moving a cut point is a grid change the chain refuses."""
+    moving a cut point is a grid change the chain refuses. Round 6 (R6-4,
+    Step 48): the bar-moving reasons are signed too, when the profile has
+    some, so the not-current flag reads the same rule as the bar from the
+    last commitment's grid. A profile without them has the same grid as before."""
     factors = profile["factors"]
     names = sorted(factors)
-    return {"factors": names,
+    grid = {"factors": names,
             "sizes": [len(factors[n]["bands"]) + 1 for n in names],
             "cut_points": {n: list(factors[n]["bands"]) for n in names},
             "directions": {n: factors[n]["direction"] for n in names},
             "on_cut": {n: factors[n].get(bp.ON_CUT_KEY) for n in names}}
+    reasons = sorted(profile.get("bar_moving_reasons") or [])
+    if reasons:
+        grid["bar_moving_reasons"] = reasons
+    return grid
 
 
 def cell_of(bands: Mapping[str, int], profile: Mapping[str, Any]) -> List[int]:

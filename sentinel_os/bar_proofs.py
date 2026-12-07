@@ -184,6 +184,11 @@ def grid_problem(grid: Any) -> Optional[str]:
         return "the grid's sizes do not follow from its cut points"
     if math.prod(grid["sizes"]) > MAX_CELLS:
         return f"the grid has more than {MAX_CELLS} cells"
+    if "bar_moving_reasons" in grid:
+        reasons = grid["bar_moving_reasons"]
+        if (not isinstance(reasons, list) or not reasons
+                or not all(isinstance(r, str) for r in reasons) or reasons != sorted(set(reasons))):
+            return "the grid's bar-moving reasons are not a sorted, distinct list of names"
     return None
 
 

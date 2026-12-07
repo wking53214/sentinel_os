@@ -1161,9 +1161,13 @@ class PostgreSQLLedger:
         decision 3(a)). Round 6 (R6-1, R6-2; Step 47): only the lens in force
         counts, since the watch is pinned and a commitment cannot name another
         lens, so an approval under another lens of the counterparty neither
-        raises nor hides a flag. Report mode never blocks, so this is a flag
-        on the decision, not a refusal."""
+        raises nor hides a flag. Round 6 (R6-4; Step 48): an approval counts
+        when the bar counts it (precedent_transparency.implied_binding, the
+        status and reason, not the recorded binding), with the bar-moving
+        reasons the last commitment's signed grid holds. Report mode never
+        blocks, so this is a flag on the decision, not a refusal."""
         from bar_proofs import lens_now  # lazy: cold path
+        from precedent_transparency import implied_binding  # lazy: cold path
         stale: List[str] = []
         for counterparty in sorted(counterparties):
             cursor.execute("""
@@ -1175,8 +1179,12 @@ class PostgreSQLLedger:
             if found is None:
                 continue
             last_id, raw = found
-            sealed_to = self._as_json(raw)["entry"].get("last_row_id")
+            last = self._as_json(raw)["entry"]
+            sealed_to = last.get("last_row_id")
             sealed_to = sealed_to if isinstance(sealed_to, int) else 0
+            grid = last.get("grid")
+            profile = {"bar_moving_reasons": (grid.get("bar_moving_reasons") or [])
+                       if isinstance(grid, dict) else []}
             # The lens in force: the chain from its last commitment on, folded.
             cursor.execute("""
                 SELECT data FROM ledger_entries
@@ -1196,7 +1204,7 @@ class PostgreSQLLedger:
                 lenses = (self._as_json(raw) or {}).get("live_lenses") if raw is not None else None
                 entry = lenses.get(lens) if isinstance(lenses, dict) else None
                 if (isinstance(entry, dict) and entry.get("outcome") == "favourable"
-                        and (entry.get("binding") is True or entry.get("status") == "consistent")):
+                        and implied_binding(entry, profile)):
                     stale.append(counterparty)
                     break
         return stale

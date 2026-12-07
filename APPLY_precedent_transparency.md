@@ -333,10 +333,13 @@ attack tests are kept privately, outside this repository.
 |---|---|---|
 | 46 | R6-1 | The watched lens is pinned. The twin, the ledger's pinned keys (`ICEBERG_BAR_PINNED_KEYS`, a `lens` entry) and each person's pins name it. `bar_proofs.lens_step` and `lens_now` move it only by a valid notice from the lens in force. `check_chain` refuses any commitment under another lens (`LENS_NOT_IN_FORCE`, `BAD_LENS`, `NOTICE_NOT_FROM_LENS_IN_FORCE`). The signer refuses to commit under any lens but the one in force. `tools/verify_bar.py` takes `--lens`. |
 | 47 | R6-1, R6-2 | The not-current flag counts only approvals under the lens in force, recorded after the last commitment's `last_row_id`; the window of the commitment before it is gone. An approval under another lens neither sets the flag nor hides it. |
+| 48 | R6-4 | The bar-moving reasons are signed in the grid, when the profile has some (`grid_of` adds `bar_moving_reasons`; a profile without them keeps its old grid). The not-current flag counts an approval when the bar does (`implied_binding`: status and reason, not the recorded binding), using the reasons in the last commitment's grid. Migration: a chain committed before this step under a profile with bar-moving reasons has a different grid and is refused as `GRID_CHANGED`; such a chain must be genesised again. |
 
 ### Pre-existing tests edited (rule 6), by step
 
 - Step 47: none.
+- Step 48: none. The grid change is present only when a profile has bar-moving reasons, so the exact grid assertion in
+  `test_precedent_transparency.py` is unchanged.
 - Step 46, fixture plumbing for the pinned lens: `test_bar_proofs.py` (`PINS` and the twin constructor take `LENS`);
   `test_bar_signer.py` (`_pin` and `_twin` pin the lens; two twin constructors take `IDENTITY`);
   `test_bar_ledger_rows.py` (the pinned lens per counterparty; the lens of its entries; the race test's rivals differ
