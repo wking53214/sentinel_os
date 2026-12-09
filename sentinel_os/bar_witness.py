@@ -30,10 +30,12 @@ later.
 This runs on the twin's side, with the twin's key. How the signer reaches it
 (the transport) is not part of this module.
 """
+import contextlib
+import fcntl
 import json
 import os
 import stat
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence
 
 import bar_proofs as bpf
 import precedent_transparency as pt
@@ -123,11 +125,30 @@ class BarWitness:
     def _save(self, chain: List[Dict[str, Any]]) -> None:
         write_private(self._path(), chain)
 
+    @contextlib.contextmanager
+    def _locked(self) -> Iterator[None]:
+        """One countersignature at a time for this counterparty, across threads
+        and processes that share the state directory: the read of the chain,
+        the checks and the save are one step, or two entries at one position
+        could both be signed (round 7, R7-3)."""
+        lock = os.path.join(self._dir, "chain.lock")
+        fd = os.open(lock, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)             # closing the descriptor releases the lock
+
     def countersign(self, entry: Mapping[str, Any],
                     opening: Optional[Sequence[Sequence[Any]]] = None) -> str:
         """The twin's countersignature for `entry`, or WitnessRefusal. A
         commitment comes with its opening ([[bit, salt], ...] per grid cell),
         which the twin holds to the root and to its own recomputation."""
+        with self._locked():
+            return self._countersign(entry, opening)
+
+    def _countersign(self, entry: Mapping[str, Any],
+                     opening: Optional[Sequence[Sequence[Any]]]) -> str:
         chain = self.chain()
         if (chain and entry.get("seq") == chain[-1]["seq"]
                 and entry.get("digest") == chain[-1]["digest"]):

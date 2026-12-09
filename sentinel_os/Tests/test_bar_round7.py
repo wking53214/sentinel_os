@@ -96,3 +96,75 @@ def test_a_window_from_a_commitment_folds_the_same_lens_as_the_whole_chain():
     assert bpf.check_chain(ch.entries, PINS) is None
     assert bpf.lens_now(ch.entries, "acme") == LENS2
     assert bpf.lens_now(ch.entries[2:], "acme") == LENS2
+
+
+# --------------------------------------------------------------------------
+# Step 58: R7-3, the twin countersigns one entry per position
+# --------------------------------------------------------------------------
+def _twin_and_two_commitments(tmp_path, replica_rows):
+    import secrets
+
+    import precedent_transparency as pt
+    from bar_witness import BarWitness
+
+    lens = "binding_precedent:acme/precedent:1.0"
+    profile = {"factors": {"x": {"direction": "higher", "bands": [10, 20]},
+                           "y": {"direction": "lower", "bands": [5, 50]}}}
+    signer_priv, signer_pub = bpf.generate_keypair()
+    twin_priv = bpf.generate_keypair()[0]
+    roster = {"r1": bpf.generate_keypair()[1], "r2": bpf.generate_keypair()[1]}
+    twin = BarWitness("acme", signer_pub, twin_priv, str(tmp_path / "twin"), roster, lens,
+                      replica_rows, profile)
+    grid = pt.grid_of(profile)
+
+    def commitment():
+        cells = list(bpf.grid_cells(grid["sizes"]))
+        opening = [[False, secrets.token_hex(16)] for _ in cells]
+        root = bpf.tree_levels([bpf.leaf_hash(c, b, s) for c, (b, s) in zip(cells, opening)])[-1][0]
+        body = {"schema": bpf.COMMITMENT_SCHEMA, "counterparty": "acme", "grid": grid, "seq": 0,
+                "prev_digest": bpf.GENESIS, "lens_identity": lens, "roster": dict(roster),
+                "last_row_id": 0, "map_root": root}
+        body["digest"] = bpf.entry_digest(body)
+        body["signer_sig"] = bpf.sign(bpf.entry_body(body), signer_priv)
+        return body, opening
+    return twin, commitment(), commitment()
+
+
+def test_two_concurrent_entries_for_one_position_get_one_countersignature(tmp_path):
+    import threading
+    import time
+
+    from bar_witness import WitnessRefusal
+
+    def slow_replica():
+        time.sleep(0.3)               # the window a slow replica read gives
+        return []
+
+    twin, (first, opening_first), (second, opening_second) = _twin_and_two_commitments(
+        tmp_path, slow_replica)
+    assert first["digest"] != second["digest"]
+    results = {}
+
+    def ask(name, entry, opening):
+        try:
+            results[name] = twin.countersign(entry, opening)
+        except WitnessRefusal as exc:
+            results[name] = exc
+
+    threads = [threading.Thread(target=ask, args=("a", first, opening_first)),
+               threading.Thread(target=ask, args=("b", second, opening_second))]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+    signed = [r for r in results.values() if isinstance(r, str)]
+    refused = [r for r in results.values() if isinstance(r, WitnessRefusal)]
+    assert len(signed) == 1 and len(refused) == 1, results
+    assert "BROKEN_CHAIN" in str(refused[0])
+    assert len(twin.chain()) == 1
+
+
+def test_the_same_entry_asked_twice_gets_the_same_countersignature(tmp_path):
+    twin, (entry, opening), _ = _twin_and_two_commitments(tmp_path, lambda: [])
+    assert twin.countersign(entry, opening) == twin.countersign(entry, opening)
+    assert len(twin.chain()) == 1
