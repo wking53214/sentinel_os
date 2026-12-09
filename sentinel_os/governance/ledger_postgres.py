@@ -3979,6 +3979,24 @@ class PostgreSQLLedger:
         finally:
             self.pool.putconn(conn)
 
+    def recorded_event_ids(self, event_ids: List[str]) -> List[str]:
+        """Which of these observed event ids are already on the chain (each
+        is recorded once: idx_unique_observed_event_id)."""
+        if not event_ids:
+            return []
+        conn = self.pool.getconn()
+        try:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT input_data->>'event_id' FROM ledger_entries "
+                "WHERE record_kind = 'observed_event' "
+                "AND input_data->>'event_id' = ANY(%s) ORDER BY id;",
+                (list(event_ids),)
+            )
+            return [row[0] for row in cursor.fetchall()]
+        finally:
+            self.pool.putconn(conn)
+
     def latest_episode_decision_hash(self, episode_id: str) -> Optional[str]:
         """The current_hash of the newest governance_decision recorded for
         this episode_id, or None. A correction under the same id replaces

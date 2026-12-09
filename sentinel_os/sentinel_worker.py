@@ -66,6 +66,11 @@ distinction this project has been burned by twice:
                               a changed decision under a used id. It
                               needs a new episode id; acking it would
                               drop the change silently.
+  correction_events_recorded
+                           -> FAIL, data_corruption, non-retryable. A
+                              declared correction re-sends an event id
+                              already on the chain; each event is
+                              recorded once, so it needs new event ids.
   parse failure            -> FAIL, data_corruption, non-retryable.
                               Bad input won't heal by retrying it.
   ledger_write_failed=True -> FAIL, retryable. THIS IS THE F-2 SHAPE:
@@ -450,6 +455,9 @@ EPISODE_CONFLICT = "episode_conflict"
 # recorded with other content, is recorded as a correction: a new decision
 # whose replaces_hash names the newest one recorded under that id.
 CORRECTION_KEY = "correction"
+# A declared correction that re-sends an event id already on the chain:
+# refused before the write, which the unique event index would refuse anyway.
+CORRECTION_EVENTS_RECORDED = "correction_events_recorded"
 
 # Kept so existing callers and tests keep working; new code uses _payload_to_episode.
 _payload_to_mortgage_episode = _payload_to_episode
@@ -516,6 +524,7 @@ class GovernanceHarnessJobAdapter:
                 "intent": episode.domain,
             }
         replaces_hash = None
+        reused: List[str] = []
         if already_done:
             # Same id, other content: a changed resubmission (say, an
             # approval later cut), not a redelivery. Refused out loud, so
@@ -534,6 +543,8 @@ class GovernanceHarnessJobAdapter:
                         and digests[-1] != episode_digest(episode)):
                     replaces_hash = self.harness.ledger.latest_episode_decision_hash(
                         episode.episode_id)
+                    reused = (self.harness.ledger.recorded_event_ids(
+                        [event.event_id for event in events]) if events else [])
             except Exception:
                 return {
                     "error": None,
@@ -547,6 +558,16 @@ class GovernanceHarnessJobAdapter:
                     "detail": (f"Episode {episode.episode_id} is already recorded with other "
                                f"content; resubmit it with \"{CORRECTION_KEY}\": true to record "
                                f"it as a correction, or under a new episode id"),
+                    "sid": episode.episode_id,
+                }
+            if reused:
+                # each observed event is recorded once: a correction carries
+                # its corrected events under new event ids
+                return {
+                    "error": CORRECTION_EVENTS_RECORDED,
+                    "detail": (f"Correction of episode {episode.episode_id} re-sends event(s) "
+                               f"already recorded ({', '.join(reused)}); a correction carries "
+                               f"its events under new event ids"),
                     "sid": episode.episode_id,
                 }
             if replaces_hash is None:
