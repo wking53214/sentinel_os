@@ -22,7 +22,7 @@ import twin_custody as tc
 
 _KEY = b"empty-ledger-test-key-not-a-real-secret"
 _OK_EMPTY = {"ok": True, "entries": 0, "violations": [], "unscreened": [],
-             "unevidenced": [], "downgraded": []}
+             "unevidenced": [], "downgraded": [], "unobligated": []}
 
 _REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 TOOL = os.path.join(_REPO, "tools", "verify_receipts.py")

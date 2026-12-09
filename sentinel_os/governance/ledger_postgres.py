@@ -3258,7 +3258,7 @@ class PostgreSQLLedger:
             _anchor_on_disk = self._head_anchor_path()
             if not rows and not (_anchor_on_disk and _os_for_anchor.path.exists(_anchor_on_disk)):
                 return {"ok": True, "entries": 0, "violations": [], "unscreened": [],
-                        "unevidenced": [], "downgraded": []}
+                        "unevidenced": [], "downgraded": [], "unobligated": []}
             
             violations = []
             prev_hash = "genesis"
@@ -3747,6 +3747,17 @@ class PostgreSQLLedger:
                         f"Entry {downgraded_id}: {STRICTNESS_FLOOR_DOWNGRADED} ({detail}; "
                         f"the strictness floor has been enforced since entry {enforced_from})")
 
+            # UNOBLIGATED: a decision whose sealed policy enables outcome
+            # obligations but which records none (governance/
+            # obligation_coverage). A report, never a violation.
+            from governance.obligation_coverage import UNOBLIGATED, unobligated_findings
+            unobligated = [
+                f"Entry {row_id}: {UNOBLIGATED} ({detail})"
+                for row_id, detail in unobligated_findings(
+                    {"id": r[0], "record_kind": r[1], "policy_parameters": _policy(r),
+                     "outcome_obligation": r[20]}
+                    for r in rows)]
+
             ok = len(violations) == 0
             
             if mode == "strict" and violations:
@@ -3759,6 +3770,7 @@ class PostgreSQLLedger:
                 "unscreened": unscreened,
                 "unevidenced": unevidenced,
                 "downgraded": downgraded,
+                "unobligated": unobligated,
             }
         finally:
             self.pool.putconn(conn)
