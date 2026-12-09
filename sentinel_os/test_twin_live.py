@@ -209,6 +209,26 @@ def run_as(user: str, argv: List[str], env: Optional[Dict[str, str]] = None,
                           capture_output=True, text=True, timeout=timeout, cwd=REPO)
 
 
+def enroll_with_custodian(cust_home: str, cust_url: str, replica_id: str,
+                          customer_keys: Dict[str, str]) -> None:
+    """The custodian operator lists the customer's key (an owner-only file in
+    the custodian's home, written as the custodian), then the customer
+    registers it, signed with it."""
+    from twin_custodian import registration_payload
+    listing = json.dumps({replica_id: customer_keys["spub"]})
+    done = run_as("twincustodian", [PY, "-c", (
+        "import os,sys\n"
+        "fd=os.open(os.path.join(sys.argv[1],'enrolled_keys.json'),"
+        "os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600)\n"
+        "os.write(fd,sys.argv[2].encode()); os.close(fd)"), cust_home, listing])
+    assert done.returncode == 0, done.stderr
+    httpx.post(f"{cust_url}/register-replica",
+               json={"replica_id": replica_id, "customer_sign_pub": customer_keys["spub"],
+                     "reg_sig": tc.sign(registration_payload(replica_id, customer_keys["spub"]),
+                                        customer_keys["spriv"])},
+               timeout=10).raise_for_status()
+
+
 @contextmanager
 def spawn_as(user: str, argv: List[str], env: Dict[str, str], health_url: str,
              wait_s: float = 20.0):
@@ -871,9 +891,7 @@ def test_custody_migration_A_to_D(customer_keys, tmp_path):
             cust_pub = httpx.get(f"{cust_url}/public-keys", timeout=10).json()["recipient_pub"]
             r = rid()
             register_replica(url, r, customer_keys, ship_token="tok-mig")
-            httpx.post(f"{cust_url}/register-replica",
-                       json={"replica_id": r, "customer_sign_pub": customer_keys["spub"]},
-                       timeout=10).raise_for_status()
+            enroll_with_custodian(cust_home, cust_url, r, customer_keys)
             seed = seed_ledger_rows(2, f"MIG{uuid.uuid4().hex[:4]}")
             tp = write_targets(scratch("t.json"), r, url, "tok-mig", customer_keys["pub"])
             set_cursor(r, seed[0]["id"] - 1)
@@ -935,9 +953,7 @@ def test_custodian_attribution_grants_and_refusals(customer_keys, tmp_path):
             r = rid()
             register_replica(url, r, customer_keys, custody_model="D",
                              recipient_pub=cust_pub, ship_token="tok-attr")
-            httpx.post(f"{cust_url}/register-replica",
-                       json={"replica_id": r, "customer_sign_pub": customer_keys["spub"]},
-                       timeout=10).raise_for_status()
+            enroll_with_custodian(cust_home, cust_url, r, customer_keys)
             seed = seed_ledger_rows(1, f"ATTR{uuid.uuid4().hex[:4]}")
             tp = write_targets(scratch("t.json"), r, url, "tok-attr", cust_pub)
             set_cursor(r, seed[0]["id"] - 1)

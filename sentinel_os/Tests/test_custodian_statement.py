@@ -20,6 +20,7 @@ import equal_footing as ef
 import twin_custody as tc
 from regulatory_cassettes import binding_precedent as bp
 from Tests.test_precedent_replay_attacks import MIDDLE, PROFILE, STRONG, Record, _seal
+from Tests.test_custodian_enrollment import enroll_replica
 from twin_custodian import (CustodianState, build_app, statement_authorization,
                             statement_reply_aad, verify_audit_log)
 
@@ -34,8 +35,7 @@ def desk(tmp_path):
     state = CustodianState(str(tmp_path / "custodian"))
     client = TestClient(build_app(state))
     customer_priv, customer_pub = tc.generate_signing_keypair()
-    assert client.post("/register-replica", json={
-        "replica_id": REPLICA, "customer_sign_pub": customer_pub}).status_code == 200
+    assert enroll_replica(client, state, REPLICA, customer_priv, customer_pub).status_code == 200
     record = Record()
     record.decide(MIDDLE, "approve")
     assert record.decide(STRONG, "deny")["status"] == bp.STATUS_BREAK_UNEXPLAINED
