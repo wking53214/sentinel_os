@@ -209,3 +209,23 @@ The full runbook is in [`sentinel_os/DEPLOYMENT.md`](sentinel_os/DEPLOYMENT.md) 
 - **A key id is a label.** Each signature names its key by a truncated fingerprint (16 hex characters of a hash of the key). The fingerprint identifies which key signed; it does not authenticate anything and gives no use of the key.
 - **Keys are service-level.** Anyone holding a key can forge any signature made under it, and a row does not say which holder wrote it. Use a distinct key per environment.
 - **Check the form you query for.** Decision rows are now signed in the `abv3` form (`abv3.<keyfp>.<digest>`). The example query in the DEPLOYMENT.md rotation runbook, step 4, matches only `abv2.%` and so would not count them; match `abv%` instead.
+
+## 11. Interfaces: HTTP routes, command lines, environment variables
+
+**HTTP ingress** (`sentinel_os/api_server_v2.py`, read 2026-12-09). Run from `sentinel_os/` with `python3 api_server_v2.py`. It listens on `INGRESS_HOST` (default `0.0.0.0`) and `INGRESS_PORT` (default `8000`), with `INGRESS_WORKERS` (default 1), and serves TLS when both `SSL_CERTFILE` and `SSL_KEYFILE` are set. A worker, `sentinel_worker.py`, takes jobs from the Redis queue and writes the ledger.
+
+| Route | Method | Guard | What it does |
+|---|---|---|---|
+| `/submit-call` | POST | ingress guards | Queues a Twilio-style call record; returns 202 with a `job_id` (the call `sid`; a retry of the same `sid` is not queued twice). |
+| `/submit-decision` (also `/submit-mortgage-decision`) | POST | ingress guards | Queues a decision payload for the worker's configured cassette; returns 202. |
+| `/job/{job_id}` | GET | ingress guards | Status of a queued job. |
+| `/queue/stats` | GET | ingress guards | Queue depth per state. |
+| `/governance/decisions/{decision_id}` | GET | API key | The stored decision record, for a reviewer. |
+| `/governance/decisions/{decision_id}/human-selection` | POST | API key | Records a human's concur, override or escalate against the stored decision hash. |
+| `/health`, `/ready` | GET | none | Liveness, and readiness of the queue. |
+
+"Ingress guards" means API-key authentication, attached only when `ICEBERG_API_KEYS` is set or `ICEBERG_REQUIRE_API_KEYS` is true (see "Failure behavior" in section 1 for what happens when it is not).
+
+**Command lines** (each has `--help` or a header comment): `sentinel_os/scripts/verify_ledger.py` (run the ledger's own integrity check), `sentinel_os/scripts/export_ledger.py` (export rows for offline checks), `sentinel_os/scripts/ledger_backup_verify.sh` (back up, restore and verify), `sentinel_os/scripts/record_floor_policy.py` and `record_reviewer_revocation.py` (append a policy or revocation row), `tools/verify_receipts.py` and `tools/verify_precedent.py` (offline verification, no database), `tools/doc_freshness.py` (CI check on `COMPLIANCE.md`), and `tools/wiring_verify/` (see its README).
+
+**Environment variables**: the reference is [`sentinel_os/DEPLOYMENT.md`](sentinel_os/DEPLOYMENT.md). The ingress also reads `TRANSMISSION_REDIS_URL` and `TRANSMISSION_NAMESPACE` (named in the header of `api_server_v2.py`).
