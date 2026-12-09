@@ -112,6 +112,39 @@ Every governed decision is submitted to [`Conservation_Kernel`](https://github.c
 | Human review | A human's concur, override or escalate can be recorded through the API. There is no review screen, and the automated decision path never calls it. |
 | Twin trust | The twin protects only rows that reached the replica before any tampering. Registering a replica needs an operator secret, an operator-pinned customer key and a customer signature; see `SECURITY.md`. |
 
+### Multi-host simulation, 2026-12-06: what was run, what it showed, what it could not
+
+**Label: EXECUTED once, in a single sandbox session on 2026-12-06, on `main` @ `5a42b13` (the twin sync fix, #169, merged).** This is a simulation of separate machines on one computer. It is not real hardware, not the real internet, and not independent validation: the same project wrote the code and the tests. The test files themselves were scratch files and are **not in this repository**, so none of the results below can be re-run from it.
+
+**How the "other machine" was built.** The customer's twin receiver and its own Postgres server ran in a separate Linux network namespace joined to the Sentinel side by a virtual cable. From the Sentinel side the customer's loopback and database were unreachable; the only way in was the cable, which could be cut and restored. Clocks were shifted with `faketime`. An earlier version of the clock test shifted only the customer's application and not its database, so it did not prove what it claimed; it was corrected before the results below.
+
+| Condition | Result |
+|---|---|
+| Clean replication to the separate host | 5 rows shipped, 5 matched, 5 deep verified, verdict CLEAN. |
+| Cable cut before shipping, then restored | 6 deliveries waited in the queue, 0 dead; all arrived after the cable returned, CLEAN. |
+| Customer database clock 2 hours ahead; customer application clock 2 days behind, 3 days ahead, 400 days behind | CLEAN each time. Verification does not depend on the two sides agreeing on the time. |
+| Tampering in the customer's own store | A flipped byte in a stored envelope was reported as `envelope_unopenable`; an edited hash as `clear_hash_mismatch`. Neither was reported as loss. |
+| Slow, lossy network (150 ms delay, 100 ms jitter, throttled, 25% of connections dropped on arrival, 20% cut mid-request) | 8 of 8 delivered, no duplicates, 0 dead, CLEAN. This exposed the worker crash fixed in #169. |
+| Encrypted connection with a test certificate authority | A client that trusts a different authority refuses the server. Plain http to the encrypted port gets nothing. A worker trusting the wrong authority delivers nothing and keeps its 3 jobs queued, 0 dead. |
+| Wrong credentials at the twin receiver | A wrong ship token, read token and registration token were each refused with 401. |
+| Front door with API keys required, called from the other host | No key: 401. Wrong key: 403, and 40 further wrong guesses were all 403 with no slowdown seen. The health route stays open. A good key passed the gate; that request failed as malformed (422) because the test body was deliberately incomplete, so **no decision was recorded through the keyed door in this test**. |
+| Failover to a streaming standby on the other host, primary killed and standby promoted | 15 entries before, 15 after promotion, `verify_chain` OK; new decisions recorded on the promoted database verified (18 entries). |
+| Failover to a standby that was **behind** (18 rows against the primary's 24) | With the primary's head anchor: `TRUNCATED`, 6 rows missing from the tail. **Without the anchor: `verify_chain OK`, and the loss goes unnoticed.** |
+
+**What it changed in the code.** #169 (merged): the twin sync worker now retries any network transport error instead of crashing on a connection reset, failed write, pool timeout or proxy error. #170 (open when this was written): `verify_ledger.py` can audit a read-only server such as a hot standby, and the twin receiver compares the ship token in constant time. #171 (open when this was written): a deployment guide section on failing over to a lagging standby. On the branch of #170 (`main` plus three commits) the two CI test directories together (`sentinel_os/` and `tools/`) gave 1768 passed, 22 skipped, 0 failed, with `ruff==0.15.22` and `bandit==1.9.4` clean. The first CI run on #169 failed because the compliance document had not been re-read; that was fixed in the same pull request.
+
+**What this does not show, and could not be shown here:**
+
+- **Real hardware and the real internet.** Delay and loss came from a software proxy, because the kernel's network emulation was not available in the sandbox. It approximates a bad network; it is not one.
+- **Clock speed drift.** Only fixed clock offsets were tested. Making a clock run fast or slow did not take effect in this setup.
+- **A real certificate authority**, certificate expiry, or long-lived connections.
+- **Long runs.** Each scenario lasted seconds to minutes, not days.
+- **Several customers at once.** One replica at a time.
+- **A ledger that spans machines.** Sentinel has no such feature of its own. The failover tests used Postgres streaming replication and then checked that the ledger verifies on the copy; that shows the ledger survives Postgres failover, not that Sentinel replicates itself.
+- **Synchronous replication**, which would prevent the lagging-standby loss rather than detect it. Not tested.
+- **The head anchor on a real second machine.** It was a file on the same computer; the point that it must survive the loss of the primary host is a requirement stated in `DEPLOYMENT.md`, not something proven by this run.
+- **One unexplained CI result.** In one CI job on #169 an informational test run showed `Tests/test_equal_footing.py::test_statement_carries_bands_and_counts_never_raw_figures` failing, while the same test passed in the other full run of that job. It was not investigated here and may be a flaky test.
+
 ## 5. Core Invariants & Guarantees
 
 - Fail-closed cassette load and conservation boundary.

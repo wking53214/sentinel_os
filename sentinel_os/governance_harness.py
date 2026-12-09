@@ -52,6 +52,9 @@ built silently.
 
 from __future__ import annotations
 
+import dataclasses
+import hashlib
+import json
 import os
 from typing import Any, Dict, Optional
 
@@ -79,6 +82,38 @@ logger = logging.getLogger("sentinel_os.governance_harness")
 
 UNGOVERNED_REASONING = ("below_governance_trigger: recorded without a governor because a "
                         "live lens records every decision it screens")
+
+
+EPISODE_DIGEST_KEY = "episode_digest"
+
+
+def episode_digest(episode: Episode) -> str:
+    """SHA-256 over everything the episode says (id, domain, requested,
+    actual, actor report, timeline, reasons, attributes), as canonical JSON.
+    A redelivered job gives the same digest; a changed resubmission under
+    the same episode id does not."""
+    body = {
+        "episode_id": episode.episode_id,
+        "domain": episode.domain,
+        "requested": episode.requested,
+        "actual": episode.actual,
+        "actor_report": episode.actor_report,
+        "timeline": [dataclasses.asdict(event) for event in episode.timeline],
+        "outcome_reasons": list(episode.outcome_reasons),
+        "attributes": episode.attributes,
+    }
+    text = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                      default=_digest_text)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _digest_text(value: Any) -> Any:
+    """A value JSON has no form for (a Decimal or date from a library caller,
+    which the queue path never carries), in a form that is the same in every
+    process: a set as its sorted members' text, anything else as its text."""
+    if isinstance(value, (set, frozenset)):
+        return sorted(str(member) for member in value)
+    return str(value)
 
 
 class GovernanceHarness:
@@ -293,7 +328,8 @@ class GovernanceHarness:
             # A live lens that records every decision it screens (the
             # watch-only precedent lens: its casebook is the recorded rows)
             # gets this one written too, marked as not governed. No governor
-            # is consulted and no outcome obligation is opened.
+            # is consulted; the outcome obligation the cassette declares is
+            # opened, as for a governed decision (owner decision, step 63).
             if (self.ledger is not None and self.regulatory_deck is not None
                     and self.regulatory_deck.records_every_decision()):
                 unreviewed = {"safe": True, "reasoning": UNGOVERNED_REASONING,
@@ -418,6 +454,9 @@ class GovernanceHarness:
         from governance.ledger_postgres import GovernanceDecisionRecord
         from epistemic.dit_gate import integrity_summary
         output = {"approved": bool(decision.get("safe"))}
+        # What this decision judged, by content: lets a resubmission under the
+        # same episode id be told apart from a redelivery. Hashed in output.
+        output[EPISODE_DIGEST_KEY] = episode_digest(episode)
         if not governed:
             # Below the trigger, recorded without a governor. It rides in the
             # hashed output, and the strictness floor reads it together with
@@ -448,8 +487,7 @@ class GovernanceHarness:
             output=output,
             model_identity=decision.get("model_identity"),
             ai_cost=decision.get("cost"),
-            outcome_obligation=(self._outcome_obligation_declaration() if governed
-                                else None),
+            outcome_obligation=self._outcome_obligation_declaration(),
         )
 
         # MANDATORY CONSERVATION BOUNDARY: verify episode -> judgment as a
