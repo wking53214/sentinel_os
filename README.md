@@ -181,3 +181,20 @@ python3 -m pytest Tests/test_dependency_provenance.py Tests/test_api_key_product
 ```
 
 The whole suite, the way CI runs it, is `python3 -m pytest . ../tools` from `sentinel_os/` with the services running. It was not run for this section.
+
+## 9. What is hashed, signed, and neither
+
+For a decision row written by `PostgreSQLLedger.append_decision` (read in `sentinel_os/governance/ledger_postgres.py` and `sentinel_os/canonical_fields.py`, 2026-12-09). Other record kinds build their own canonical form in the same file, so this table is not a statement about them.
+
+Only a row that carries an `authorized_by` claim is signed, and only when a signing key is configured (see section 10).
+
+| Part of the row | In `current_hash` | Covered by the HMAC | Notes |
+|---|---|---|---|
+| `record_kind`, `action_type`, `node`, `cassette_version`, `input_data`, `policy_parameters`, `reasoning` (column `reason`), `output` (column `decision_output`), `previous_value`, `applied_value`, `parameter_changed`, `previous_hash` | Yes | Yes, through a digest of the hashed content (signature form `abv3`) | The fixed core of the hash. |
+| The optional fields in `OPTIONAL_HASHED_FIELDS` (`cassette_hash`, `cassette_code_hash`, `model_identity`, `authorized_by`, `supersedes_hash`, `outcome_obligation`, `replaces_hash`, `ai_cost`, `shadow_run_hash`, `decision_hash`, `authorized_by_sig`, `subject_digest`, `shuffle_seed`) | Yes, only when present and truthy | `authorized_by` directly, the rest through the content digest; `authorized_by_sig` is the tag itself | A row written before a field existed hashes to the same bytes as before. |
+| `cassette_snapshot` (the raw body) | No; only its digest `cassette_hash` is | No | Editing the body leaves the chain valid. The twin cross-checks it against its own copy (`test_twin_snapshot_forgery.py`). |
+| `id`, `timestamp`, `call_sid`, `supersedes_id`, `data` | No | No | `timestamp` is stated as never hashed in the ledger code. `supersedes_id` is the row number; the hashed link is `supersedes_hash`. |
+
+Rows written by the older `PostgreSQLLedger.append(action_type, node, ...)` path hash `action_type`, `node`, `previous_value`, `applied_value`, `reason`, `data` and `previous_hash`, and carry no HMAC.
+
+The repository rule is that no new unhashed ledger column is added: new hashed data goes into the `output` mapping or into `OPTIONAL_HASHED_FIELDS`, as one present-when-truthy line (see `CLAUDE.md`).
