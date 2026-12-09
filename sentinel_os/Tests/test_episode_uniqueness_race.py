@@ -9,11 +9,17 @@ the lock, leaves a note on the chain, and is then judged by the normal path
 
 Run: pytest Tests/test_episode_uniqueness_race.py -q
 """
+import json
 import threading
+
+import psycopg2
+import psycopg2.errors
+import pytest
 
 import twin_custody as tc
 from governance.ledger_postgres import BLOCKED_ATTEMPT_ACTION
 from sentinel_worker import CORRECTION_KEY, EPISODE_CONFLICT
+from Tests.conftest import PG_CONFIG as RAW_PG_CONFIG
 from Tests.test_binding_precedent_first_light import _chain, _decisions
 from Tests.test_episode_conflict import _adapter, _cut
 
@@ -134,3 +140,61 @@ def test_refusals_do_not_count_against_the_ledger_circuit_breaker(test_ledger):
         assert len(_notes()) == 6
     finally:
         adapter.shutdown()
+
+
+# -- step 2: the database backstop --------------------------------------------
+
+def _raw_insert_original(cur, eid, current_hash):
+    cur.execute(
+        "INSERT INTO ledger_entries (action_type, node, previous_hash, current_hash, "
+        "record_kind, input_data) VALUES (%s, %s, %s, %s, %s, %s)",
+        ("governance_decision", "mortgage", "x" * 64, current_hash,
+         "governance_decision", json.dumps({"episode_id": eid})))
+
+
+def test_the_database_refuses_a_second_original_written_around_the_ledger(test_ledger):
+    adapter = _adapter()
+    try:
+        assert adapter.process_call(_cut("R-5"))["error"] is None
+        conn = psycopg2.connect(connect_timeout=2, **RAW_PG_CONFIG)
+        try:
+            with conn.cursor() as cur:
+                with pytest.raises(psycopg2.errors.UniqueViolation):
+                    _raw_insert_original(cur, "R-5", "f" * 64)
+        finally:
+            conn.rollback()
+            conn.close()
+    finally:
+        adapter.shutdown()
+
+
+def test_old_duplicates_leave_boot_running_and_are_reported(test_ledger, capsys):
+    adapter = _adapter()
+    try:
+        assert adapter.process_call(_cut("R-6"))["error"] is None
+        [original] = _decisions(_chain())
+    finally:
+        adapter.shutdown()
+    conn = psycopg2.connect(connect_timeout=2, **RAW_PG_CONFIG)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("DROP INDEX idx_unique_original_decision;")
+            _raw_insert_original(cur, "R-6", "e" * 64)       # a duplicate from before the rule
+        conn.commit()
+    finally:
+        conn.close()
+    again = _adapter()                                       # boot must not fail
+    try:
+        assert "idx_unique_original_decision was not created" in capsys.readouterr().err
+        found = again.harness.ledger.find_episode_duplicates()
+        assert [r["current_hash"] for r in found["duplicate_originals"]] == [
+            original["current_hash"], "e" * 64]
+        assert found["replaced_more_than_once"] == []
+        # without the index the lock check still refuses a new duplicate
+        ledger = again.harness.ledger
+        ledger.episode_decision_exists = lambda eid: False
+        assert again.process_call(_cut("R-6"))["ledger_write_failed"] is True
+        assert len([d for d in _decisions(_chain())
+                    if d["input_data"]["episode_id"] == "R-6"]) == 2
+    finally:
+        again.shutdown()
