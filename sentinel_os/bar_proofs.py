@@ -513,7 +513,12 @@ def check_entry(state: Dict[str, Any], entry: Any, position: int,
             if dict(named) != dict(pins["roster"]):
                 return f"BAD_ROSTER at seq {position}: the genesis roster is not the pinned one"
             state["roster"] = named
-        elif named is not None and named != state["roster"]:
+        elif named is None:
+            # Every commitment names the roster in force: a reader that starts
+            # at a commitment (the ledger's flag, a window of the chain) takes
+            # its roster from it (round 7, R7-2).
+            return f"BAD_ROSTER at seq {position}: a commitment names the roster in force"
+        elif named != state["roster"]:
             return f"ROSTER_CHANGED_WITHOUT_QUORUM at seq {position}"
     elif entry["schema"] == ROSTER_SCHEMA:
         problem = roster_problem(named)

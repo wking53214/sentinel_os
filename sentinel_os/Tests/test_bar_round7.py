@@ -67,3 +67,32 @@ def test_one_signature_under_two_names_is_no_quorum():
     terms = {"anything": "the reviewers were meant to approve"}
     sig = bpf.sign(terms, keys[0][0])
     assert bpf.quorum_signed(terms, {"r1": sig, "r1_again": sig}, roster) is False
+
+
+# --------------------------------------------------------------------------
+# Step 57: R7-2, every commitment names the roster in force
+# --------------------------------------------------------------------------
+def test_a_commitment_that_names_no_roster_breaks_the_chain():
+    from Tests.test_bar_proofs import LENS
+
+    ch = Chain()
+    ch.commit(set())
+    ch.commit(UP_FROM_11)
+    ch.commit(UP_FROM_11, identity=LENS)
+    ch.entries[2].pop("roster")
+    _resign(ch.entries[2])
+    out = bpf.check_chain(ch.entries, PINS)
+    assert out == "BAD_ROSTER at seq 2: a commitment names the roster in force"
+
+
+def test_a_window_from_a_commitment_folds_the_same_lens_as_the_whole_chain():
+    from Tests.test_bar_proofs import LENS2, R1, R2
+
+    ch = Chain()
+    ch.commit(set())
+    ch.commit(UP_FROM_11)
+    ch.commit(UP_FROM_11)
+    ch.notice(UP_FROM_11, {"r1": R1[0], "r2": R2[0]})
+    assert bpf.check_chain(ch.entries, PINS) is None
+    assert bpf.lens_now(ch.entries, "acme") == LENS2
+    assert bpf.lens_now(ch.entries[2:], "acme") == LENS2
