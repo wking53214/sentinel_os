@@ -2,6 +2,8 @@
 
 Domain-blind **custody runtime** with pluggable cassettes, Episode observation and provenance tracking, independent twin replication, and a Postgres-backed hash-chained ledger. Second product candidate after the governed action gate in [`observe-perceive`](https://github.com/wking53214/observe-perceive). **Needs Postgres, Redis and operator-supplied configuration to run; see `sentinel_os/DEPLOYMENT.md`.**
 
+**Contents:** [1. Where this fits](#1-where-this-fits-in-tack) | [Role, authority and trust](#role-authority-and-trust-summary) | [2. Scope](#2-full-system-scope--architectural-depth) | [3. Non-goals](#3-what-it-does-not-do--non-goals) | [4. Status and gaps](#4-brutally-honest-current-status--gaps) | [5. Invariants](#5-core-invariants--guarantees) | [6. Inputs and outputs](#6-inputs-outputs--type-contracts) | [7. Dependencies](#7-dependencies-and-pins) | [8. Quick start](#8-quick-start-and-required-services) | [9. Hashed, signed, neither](#9-what-is-hashed-signed-and-neither) | [10. Keys and rotation](#10-key-handling-and-rotation) | [11. Interfaces](#11-interfaces-http-routes-command-lines-environment-variables) | [12. Document map](#12-document-map)
+
 New to the vocabulary (cassette, twin, ζ, δ, TACK and so on)? See [`docs/GLOSSARY_v1.md`](docs/GLOSSARY_v1.md).
 
 ## 1. Where this fits in ≡TACK
@@ -229,3 +231,18 @@ The full runbook is in [`sentinel_os/DEPLOYMENT.md`](sentinel_os/DEPLOYMENT.md) 
 **Command lines** (each has `--help` or a header comment): `sentinel_os/scripts/verify_ledger.py` (run the ledger's own integrity check), `sentinel_os/scripts/export_ledger.py` (export rows for offline checks), `sentinel_os/scripts/ledger_backup_verify.sh` (back up, restore and verify), `sentinel_os/scripts/record_floor_policy.py` and `record_reviewer_revocation.py` (append a policy or revocation row), `tools/verify_receipts.py` and `tools/verify_precedent.py` (offline verification, no database), `tools/doc_freshness.py` (CI check on `COMPLIANCE.md`), and `tools/wiring_verify/` (see its README).
 
 **Environment variables**: the reference is [`sentinel_os/DEPLOYMENT.md`](sentinel_os/DEPLOYMENT.md). The ingress also reads `TRANSMISSION_REDIS_URL` and `TRANSMISSION_NAMESPACE` (named in the header of `api_server_v2.py`).
+
+## 12. Document map
+
+[`docs/README.md`](docs/README.md) is the full index and separates current documents from dated ones. The ones to start with:
+
+| Question | Read |
+|---|---|
+| What are cassette, twin, ζ, δ? | [`docs/GLOSSARY_v1.md`](docs/GLOSSARY_v1.md) |
+| What is this repo's one-page role in ≡TACK? | [`STACK.md`](STACK.md) |
+| How do I configure and deploy it? | [`sentinel_os/DEPLOYMENT.md`](sentinel_os/DEPLOYMENT.md) |
+| What does it claim for regulators? | [`sentinel_os/COMPLIANCE.md`](sentinel_os/COMPLIANCE.md) |
+| How does an auditor check the ledger? | [`sentinel_os/AUDIT_PLAYBOOK.md`](sentinel_os/AUDIT_PLAYBOOK.md) |
+| How do I set up and run the tests? | [`CONTRIBUTING.md`](CONTRIBUTING.md), [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md) |
+| How do I report a vulnerability, and what does it not defend against? | [`SECURITY.md`](SECURITY.md) |
+| What is outstanding and not built? | [`docs/architecture/OUTSTANDING_SEPARATE_SIGNER_v1.md`](docs/architecture/OUTSTANDING_SEPARATE_SIGNER_v1.md) |
