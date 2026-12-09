@@ -149,7 +149,10 @@ cassette labels carry, so no cassette version label changed (`test_cassette_vers
     (Step 31, R4-7). Whether an exception was justified is the reviewers' matter and is not checked here. Since
     Step 41 (R5-2) the bar reads binding from the entry's status as the rule does, not from the recorded flag; an
     entry whose status itself was faked is caught only by the full replay (`binding_precedent.recheck_rows`, run by
-    the twin's `witness_checks` and `tools/verify_precedent.py`), not by the bar.
+    the twin's `witness_checks` and `tools/verify_precedent.py`), not by the bar. Since Step 59 (R7-4) the bar is not
+    read from a row whose bands are not whole numbers from 0 to the number of cuts: the signer and the twin refuse
+    to seal or countersign, so a faked entry cannot cover no cell or every cell. A faked status or outcome is still
+    caught only by the full replay.
 18. The chain may still change lens without a notice: that stays a recorded raise, which the witness reports (first
     light tests 4 and 6). Since Step 40 (R5-1) a refusal judged against a bar of another lens than the one that
     decided it reads `LENS_NOT_IN_FORCE`; since Step 46 (R6-1) the twin, the ledger and every checker pin the watched lens. A commitment under another lens is
@@ -395,3 +398,36 @@ A chain committed before Step 48 under a profile with bar-moving reasons has ano
   asserts the refusal, a wrong-lens finding and a break for the person, and a CONSISTENT witness (nothing raised was
   sealed); `test_6` asserts the same for a forced notice that moves nothing; `test_11` commits the watched bar after
   the roster change.
+
+22. (Round 7, R7-3.) The twin takes an exclusive file lock (`chain.lock` in its private directory) around each
+    countersignature, so two callers on one state directory cannot both sign a position. Two twin processes on
+    different state directories are two twins, each with its own chain. The signer has no such lock: it assumes one
+    operator process per counterparty, and a second process would race on its own chain file. The twin still refuses
+    the later entry, so a fork cannot be countersigned either way.
+
+## Red-team round 7 fixes (December 9, 2026)
+
+A seventh reviewer, given the code after Step 54, reported 5 findings (R7-1 to R7-3 Medium, R7-4 and R7-5 Low). All
+five reproduced against a copy of that code. They are fixed as Steps 55 to 59. The R6-3 decision is still the owner's
+(limit 21). The findings and their attack tests are kept privately, outside this repository.
+
+| Step | Finding | What changed |
+|---|---|---|
+| 55 | R7-5 | An entry's `seq` must be an `int`. `check_entry` compared with `!=`, so `1.0` and `True` passed the chain, the twin and the ledger, and then no slip could be issued for decisions stamped at that head. Now `BROKEN_CHAIN`. |
+| 56 | R7-1 | A reviewer key has one canonical base64 spelling. One Ed25519 key has four, so one reviewer listed twice passed `roster_problem`, and one signature under two names counted as a quorum. `roster_problem` now refuses a key that is not in canonical form (`canonical_key`) and counts duplicates on the decoded bytes. |
+| 57 | R7-2 | Every commitment names the roster in force. A commitment with no roster was legal, so a reader that starts at a commitment (the ledger's not-current flag) judged a quorum notice against an empty roster and missed the lens change. Now `BAD_ROSTER`. |
+| 58 | R7-3 | The twin holds an exclusive per-counterparty file lock around read, check and save, so two entries at one position cannot both be countersigned (limit 22). |
+| 59 | R7-4 | The bar is not read from a row whose bands the rule could not have written (`bar_bits` raises, so the signer and the twin refuse). Limit 17 updated. |
+
+Status after Step 59: all five round 7 findings closed. Deployment: a roster key written in a non-canonical base64
+form (not produced by `generate_keypair`) is now refused and must be re-entered in its canonical form; a chain whose
+commitment omits its roster, or whose entry carries a non-integer `seq`, was never produced by the signer and is now
+refused.
+
+### Pre-existing tests edited (rule 6), by step
+
+- Step 55: none. Step 56: none. Step 58: none. Step 59: none.
+- Step 57, `test_bar_tail_check.py`: `test_a_commitment_that_names_no_roster_takes_the_roster_in_force` is renamed
+  `test_a_commitment_that_names_no_roster_is_refused` and asserts the refusal (the ledger raises and the chain is
+  unchanged) where it asserted that the entry was recorded. Its fixture, its entry and its first line are unchanged;
+  the module docstring line that described the old behaviour is updated, and `pytest` is imported for the check.
