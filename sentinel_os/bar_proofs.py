@@ -446,7 +446,10 @@ def check_entry(state: Dict[str, Any], entry: Any, position: int,
         return f"BROKEN_CHAIN at position {position}"
     if entry.get("schema") not in SCHEMAS:
         return f"UNKNOWN_ENTRY at seq {position}"
-    if entry.get("seq") != position or entry.get("prev_digest") != state["prev"]:
+    # type(...) is int: 1.0 and True equal 1 but are not an entry number, and
+    # a slip's positions are read from it (round 7, R7-5).
+    if (type(entry.get("seq")) is not int or entry["seq"] != position
+            or entry.get("prev_digest") != state["prev"]):
         return f"BROKEN_CHAIN at seq {position}"
     if entry.get("counterparty") != pins["counterparty"]:
         return f"WRONG_COUNTERPARTY at seq {position}"
