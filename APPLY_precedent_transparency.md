@@ -122,7 +122,9 @@ cassette labels carry, so no cassette version label changed (`test_cassette_vers
    recompute, and since Step 44 (R5-5) it reads no receipt or bar head from an export that is not one hash chain
    from genesis (every link, every row hash). Whether that chain is the ledger's own, to its head, needs the head
    anchor: `tools/verify_receipts.py`; since Step 50 (R6-5) `tools/verify_bar.py --export` needs `--anchor` and
-   `--trusted-fingerprints` and holds the export to that same anchored check. `check_slip` takes the receipt as given: a person must first check their row
+   `--trusted-fingerprints` and holds the export to that same anchored check. That is enforced on the command line only:
+   the library function `verify_bar.check`, called with an export and no anchor, still returns CONSISTENT with a
+   "not anchored" line, so a caller who skips the anchor gets no protection against a re-hashed export. `check_slip` takes the receipt as given: a person must first check their row
    against the anchored chain. How a person obtains their row is outside this work, and the harness does not
    yet hand it to them.
 10. The twin's countersignature defeats a split view only while the twin's key is outside the operator's hands. How
@@ -354,7 +356,7 @@ attack tests are kept privately, outside this repository.
 
 Status after Step 52: R6-1 closed (Steps 46 and 47); R6-2 closed by construction (Step 47: one watched lens, so an
 approval under another lens neither flags nor hides); R6-4 closed (Step 48); the lock finding closed (Step 49); R6-5,
-R6-6 and R6-7 closed (Steps 50 to 52). R6-3 is open and is the owner's decision (limit 21). Limits 1, 9 and 18 were
+R6-6 and R6-7 closed (Steps 50 to 52); R6-5 is closed on the command line and stays open for a library caller who gives no anchor (limit 9). R6-3 is open and is the owner's decision (limit 21). Limits 1, 9 and 18 were
 updated for Steps 46, 49 and 50. Deployment: the pinned keys (`ICEBERG_BAR_PINNED_KEYS`) carry a `lens` entry per
 counterparty, and `tools/verify_bar.py` takes `--lens`, and with `--export` also `--anchor` and `--trusted-fingerprints`.
 A chain committed before Step 48 under a profile with bar-moving reasons has another grid and must be genesised again.
