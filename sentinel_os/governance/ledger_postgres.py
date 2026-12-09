@@ -3979,6 +3979,24 @@ class PostgreSQLLedger:
         finally:
             self.pool.putconn(conn)
 
+    def latest_episode_decision_hash(self, episode_id: str) -> Optional[str]:
+        """The current_hash of the newest governance_decision recorded for
+        this episode_id, or None. A correction under the same id replaces
+        this one (replaces_hash), so the newest is the one still in force."""
+        conn = self.pool.getconn()
+        try:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT current_hash FROM ledger_entries "
+                "WHERE record_kind = 'governance_decision' "
+                "AND input_data->>'episode_id' = %s ORDER BY id DESC LIMIT 1;",
+                (episode_id,)
+            )
+            row = cursor.fetchone()
+            return row[0] if row else None
+        finally:
+            self.pool.putconn(conn)
+
     def episode_decision_exists(self, episode_id: str) -> bool:
         """Check whether a governance_decision for this episode_id has
         already been recorded.
