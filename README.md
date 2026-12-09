@@ -165,3 +165,19 @@ Pins and relationships are in sections 1 and 4. ICEBURG and ICEBERG are lineage 
 Apache-2.0, copyright William N. King. The documents are indexed in [`docs/README.md`](docs/README.md), which separates current documents from the dated `docs/pass3/` briefs. Those briefs describe the code as it was in July to September 2026 and are not a description of what runs today.
 
 Status: product candidate, not a shipped product. Last checked 2026-11-19 at commit `55aa6b7` (reviewed 2026-11-15 at `cf4bbc1`); the repository has moved on since (177 commits to `2cfa47a` on 2026-12-09) and that check was not repeated. The six commits since removed the last fallbacks to the database password `iceberg` and stopped tracking `fortress_audit.log`, a signed log anyone could forge; no statement in this README changed as a result (INSPECTED). License: Apache-2.0 (`LICENSE`). Test results above are from 2026-11-10; they were not re-run on 2026-11-15. EXECUTED 2026-11-19 at `55aa6b7` with CI's command, as root, with PostgreSQL 16 and Redis started locally: 1218 passed, 0 failed, 22 skipped. Maintainer: William N. King.
+
+## 8. Quick start and required services
+
+Not clone-and-run: the full suite and the ledger need **PostgreSQL 14+** (a role and database named `iceberg` for the tests), **Redis 7+** (the `redis-server` binary on `PATH`) and `openssl` (a local certificate for the TLS tests). CI uses Python 3.12. The authoritative setup is `.github/workflows/tests.yml`; [`CONTRIBUTING.md`](CONTRIBUTING.md) copies it in prose, and every environment variable is in [`sentinel_os/DEPLOYMENT.md`](sentinel_os/DEPLOYMENT.md).
+
+A check that needs no service (EXECUTED 2026-12-09 at `134587f`, Python 3.13, in a fresh virtual environment):
+
+```bash
+python3 -m venv .venv && . .venv/bin/activate
+pip install -r sentinel_os/requirements.txt pytest
+cd sentinel_os
+python3 -m pytest Tests/test_dependency_provenance.py Tests/test_api_key_production_refusal.py \
+    Tests/test_conservation_boundary.py Tests/test_cns_pin_docs.py -q    # 23 passed
+```
+
+The whole suite, the way CI runs it, is `python3 -m pytest . ../tools` from `sentinel_os/` with the services running. It was not run for this section.
