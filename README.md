@@ -170,7 +170,7 @@ Status: product candidate, not a shipped product. Last checked 2026-11-19 at com
 
 ## 8. Quick start and required services
 
-Not clone-and-run: the full suite and the ledger need **PostgreSQL 14+** (a role and database named `iceberg` for the tests), **Redis 7+** (the `redis-server` binary on `PATH`) and `openssl` (a local certificate for the TLS tests). CI uses Python 3.12. The authoritative setup is `.github/workflows/tests.yml`; [`CONTRIBUTING.md`](CONTRIBUTING.md) copies it in prose, and every environment variable is in [`sentinel_os/DEPLOYMENT.md`](sentinel_os/DEPLOYMENT.md).
+Not clone-and-run: the full suite and the ledger need **PostgreSQL** (a role and database named `iceberg` for the tests; CI installs the runner's default `postgresql` package, the repo's reports record runs on 15 and 16, and no older version is tested), **Redis 7+** (the `redis-server` binary on `PATH`) and `openssl` (a local certificate for the TLS tests). CI uses Python 3.12. The authoritative setup is `.github/workflows/tests.yml`; [`CONTRIBUTING.md`](CONTRIBUTING.md) copies it in prose, and every environment variable is in [`sentinel_os/DEPLOYMENT.md`](sentinel_os/DEPLOYMENT.md).
 
 A check that needs no service (EXECUTED 2026-12-09 at `134587f`, Python 3.13, in a fresh virtual environment):
 
