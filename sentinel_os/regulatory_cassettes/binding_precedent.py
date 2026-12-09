@@ -573,18 +573,50 @@ def entry_of_row(row: Mapping[str, Any], identity: str) -> Optional[Mapping[str,
     return entry if isinstance(entry, dict) else None
 
 
-def precedents_from_rows(rows: Iterable[Mapping[str, Any]], identity: str
-                         ) -> List[Dict[str, Any]]:
-    """The pool: every comparable entry under this identity, in row order."""
-    pool: List[Dict[str, Any]] = []
+def _row_episode(row: Mapping[str, Any]) -> Optional[str]:
+    """The episode a decision row's own hashed input names, or None."""
+    input_data = row.get("input_data")
+    episode = input_data.get("episode_id") if isinstance(input_data, dict) else None
+    return episode if isinstance(episode, str) else None
+
+
+def _pool_steps(rows: Iterable[Mapping[str, Any]], identity: str
+                ) -> Iterable[Tuple[Optional[str], Optional[Dict[str, Any]]]]:
+    """(episode, pool entry or None) for each row this lens screened, in row
+    order. A row with an episode replaces every earlier entry for the same
+    episode (a correction recorded under the same id), whether or not it is
+    itself comparable, so the pool holds only the newest decision per case."""
     for row in rows:
         entry = entry_of_row(row, identity)
-        if entry is None or entry.get("status") == STATUS_NOT_COMPARABLE:
+        if entry is None:
             continue
-        pool.append({"hash": row.get("current_hash"), "bands": entry["bands"],
-                     "outcome": entry["outcome"], "binding": bool(entry.get("binding")),
-                     "status": entry.get("status"), "reason": entry.get("reason"),
-                     "review_signature": entry.get("review_signature")})
+        if entry.get("status") == STATUS_NOT_COMPARABLE:
+            yield _row_episode(row), None
+            continue
+        yield _row_episode(row), {
+            "hash": row.get("current_hash"), "bands": entry["bands"],
+            "outcome": entry["outcome"], "binding": bool(entry.get("binding")),
+            "status": entry.get("status"), "reason": entry.get("reason"),
+            "review_signature": entry.get("review_signature"),
+            "episode": _row_episode(row)}
+
+
+def _without_episode(pool: List[Dict[str, Any]], episode: Optional[str]
+                     ) -> List[Dict[str, Any]]:
+    if episode is None:
+        return pool
+    return [p for p in pool if p.get("episode") != episode]
+
+
+def precedents_from_rows(rows: Iterable[Mapping[str, Any]], identity: str
+                         ) -> List[Dict[str, Any]]:
+    """The pool: every comparable entry under this identity, in row order,
+    only the newest decision per episode."""
+    pool: List[Dict[str, Any]] = []
+    for episode, entry in _pool_steps(rows, identity):
+        pool = _without_episode(pool, episode)
+        if entry is not None:
+            pool.append(entry)
     return pool
 
 
@@ -657,6 +689,23 @@ class PrecedentIndex:
             self._adverse = [held for held in self._adverse
                              if not _at_least(strength, held)] + [strength]
 
+    def _drop(self, episode: Optional[str]) -> None:
+        """Forget every entry for this episode (a newer decision replaces
+        it) and rebuild the frontiers from what is left."""
+        if episode is None or not any(e.get("episode") == episode for e in self.entries):
+            return
+        kept = _without_episode(self.entries, episode)
+        last = self.last_hash
+        self.reset()
+        self.last_hash = last
+        for entry in kept:
+            self.add(entry)
+
+    def pool_for(self, subject_id: Optional[str]) -> List[Dict[str, Any]]:
+        """The pool a decision about this subject is judged against: every
+        entry but the subject's own earlier ones, which it replaces."""
+        return _without_episode(self.entries, subject_id)
+
     def refresh(self, source: Callable[[int], Iterable[Mapping[str, Any]]]) -> None:
         batch = self.FIRST_BATCH
         while True:
@@ -673,14 +722,22 @@ class PrecedentIndex:
                 unseen = rows
                 break
             batch *= 4
-        for entry in precedents_from_rows(unseen, self.identity):
-            self.add(entry)
+        for episode, entry in _pool_steps(unseen, self.identity):
+            self._drop(episode)
+            if entry is not None:
+                self.add(entry)
         if rows:
             self.last_hash = rows[-1].get("current_hash")
 
     def assess(self, bands: Mapping[str, int], outcome: str, review: Any,
                subject_id: Optional[str] = None,
                revoked: Iterable[str] = ()) -> Dict[str, Any]:
+        if len(self.pool_for(subject_id)) != len(self.entries):
+            # a correction: judged against the pool without its own earlier
+            # decisions, by the plain rule (the frontiers include them)
+            return evaluate(bands, outcome, review, self.pool_for(subject_id), self.profile,
+                            identity=self.identity, subject_id=subject_id,
+                            revoked=revoked)
         mine = _strength(bands, self.profile)
         follows = (any(_at_least(mine, held) for held in self._favourable)
                    or any(_at_least(mine, point) for point in self._baseline))
@@ -845,6 +902,9 @@ def recheck_rows(rows: Iterable[Mapping[str, Any]], identity: str,
                                    "recorded": {"entry": None},
                                    "recomputed": {"entry": ENTRY_NOT_ONE_THE_RULE_WRITES}})
             continue
+        # a later decision for the same case replaces the earlier ones
+        episode = _row_episode(row)
+        pool = _without_episode(pool, episode)
         at_limit = len(pool) >= profile["pool_limit"]
         if recorded.get("status") == STATUS_NOT_COMPARABLE:
             given = _not_comparable_given(recorded, len(pool), at_limit, profile)
@@ -889,7 +949,8 @@ def recheck_rows(rows: Iterable[Mapping[str, Any]], identity: str,
                                "recomputed": {k: expected.get(k) for k in differing}})
         pool.append({"hash": row.get("current_hash"), "bands": recorded["bands"],
                      "outcome": recorded["outcome"], "binding": expected["binding"],
-                     "review_signature": expected.get("review_signature")})
+                     "review_signature": expected.get("review_signature"),
+                     "episode": episode})
     return {"ok": not mismatches, "checked": checked, "mismatches": mismatches}
 
 
@@ -973,7 +1034,7 @@ class BindingPrecedentLens(RegulatoryCassette):
             self._index = PrecedentIndex(self.identity, profile)
         index = self._index
         index.refresh(self._source)
-        pool_size = len(index.entries)
+        pool_size = len(index.pool_for(material.subject_id))
         # The amount asked for is the request's own, never an attribute of
         # the same name (material_from_episode lets attributes override it).
         asked = material.requested if material.requested is not None else material.input_fields
