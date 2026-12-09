@@ -66,6 +66,7 @@ Run:  python3 api_server_v2.py            (env: INGRESS_HOST/PORT,
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -465,11 +466,20 @@ def submit_decision(
                 # Its record expired meanwhile: enqueue it afresh, and the
                 # worker compares it with the ledger.
                 out = q.enqueue(job_id=decision.episode_id, payload=payload)
+            elif _canonical(held.get("payload")) != _canonical(payload) \
+                    and payload.get("correction") is True:
+                # A declared correction: queued under its own job id (the
+                # episode id cannot be reused while its job is held); the
+                # worker records it as replacing the decision under this id.
+                digest = hashlib.sha256(_canonical(payload).encode()).hexdigest()
+                out = q.enqueue(job_id=f"{decision.episode_id}.correction.{digest}",
+                                payload=payload)
             elif _canonical(held.get("payload")) != _canonical(payload):
                 raise HTTPException(status_code=409, detail={
                     "error": "episode_conflict",
                     "detail": f"Episode {decision.episode_id} was already submitted with other "
-                              f"content; a changed decision needs a new episode id",
+                              f"content; resubmit it with \"correction\": true to record it as "
+                              f"a correction, or under a new episode id",
                 })
     except (redis.exceptions.RedisError, OSError) as exc:
         raise _queue_unavailable(exc)

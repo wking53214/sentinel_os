@@ -199,6 +199,12 @@ class AssembledCohort:
     dimension_6_cohort: List[GeographicCohortDecision]
     skipped: List[SkippedObligation]
     total_resolved: int
+    # How many of the resolved obligations came from a decision recorded
+    # with a governor, without one (output "governed": False, below the
+    # trigger with the precedent lens inserted), or from a decision this
+    # sweep could not find on the ledger. Reported, not split: the
+    # findings still cover the whole cohort.
+    governance_split: Optional[Dict[str, int]] = None
 
 
 def assemble_cohort(
@@ -235,7 +241,15 @@ def assemble_cohort(
     dim5: List[CohortInputDecision] = []
     dim6: List[GeographicCohortDecision] = []
     skipped: List[SkippedObligation] = []
+    split = {"governed": 0, "ungoverned": 0, "unknown": 0}
     for obligation in obligations:
+        found = decision_materials.get(str(obligation["decision_hash"]))
+        if found is None:
+            split["unknown"] += 1
+        elif found.outcome.get("governed") is False:
+            split["ungoverned"] += 1
+        else:
+            split["governed"] += 1
         subject = subject_of(obligation)
         obligation_id = str(obligation.get("obligation_id", subject))
         decision_hash = str(obligation["decision_hash"])
@@ -306,6 +320,7 @@ def assemble_cohort(
         dimension_4_cohort=dim4, dimension_5_cohort=dim5,
         dimension_6_cohort=dim6,
         skipped=skipped, total_resolved=len(obligations),
+        governance_split=split,
     )
 
 
@@ -324,6 +339,7 @@ class CohortEquityReview:
     dimension_5_findings: List[Dict[str, Any]]
     dimension_6_findings: List[Dict[str, Any]]
     skipped: List[SkippedObligation] = field(default_factory=list)
+    governance_split: Optional[Dict[str, int]] = None
 
     def as_dict(self) -> Dict[str, Any]:
         """JSON-safe form -- what the twin's cohort-review endpoint
@@ -340,6 +356,8 @@ class CohortEquityReview:
             "dimension_6_findings": self.dimension_6_findings,
             "skipped": [{"obligation_id": s.obligation_id, "reason": s.reason}
                        for s in self.skipped],
+            **({"governance_split": self.governance_split}
+               if self.governance_split is not None else {}),
         }
 
 
@@ -371,6 +389,7 @@ def review_cohort(assembled: AssembledCohort,
         dimension_5_findings=[f.as_dict() for f in dim5_findings],
         dimension_6_findings=[f.as_dict() for f in dim6_findings],
         skipped=assembled.skipped,
+        governance_split=assembled.governance_split,
     )
 
 

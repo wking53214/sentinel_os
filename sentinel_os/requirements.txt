@@ -37,10 +37,10 @@ conservation-kernel @ git+https://github.com/wking53214/Conservation_Kernel.git@
 cns @ git+https://github.com/wking53214/CNS.git@v4.4.0
 # The epistemic gate: epistemic/dit_gate.py judges whether the governor's
 # free-text reasoning qualifies as evidence before it is sealed into the
-# ledger's canonical hash. Public; pinned to a release tag.
-# NOTE: the tag is spelled V0.1.0 (capital V) and points at DIT main
-# a690dc3. It replaces the earlier pin to the feat/sync-evaluate branch head
-# (26cee7b), which a squash merge could have made unreachable. The only change
-# to DIT's source between the two is one added optional file,
-# src/dit/cns_connector.py.
-dit @ git+https://github.com/wking53214/DIT.git@V0.1.0
+# ledger's canonical hash. Public; pinned to a commit on DIT main.
+# 80fe8a7 (2026-11-19) makes the gates read a folded copy of the text, so
+# invisible characters and lookalike letters no longer hide a hedge or a
+# contamination word from them. The earlier pin, tag V0.1.0 (a690dc3), came
+# before that fix. No DIT tag contains it yet; 80fe8a7 is on DIT main, so a
+# squash merge cannot make it unreachable.
+dit @ git+https://github.com/wking53214/DIT.git@80fe8a73324fa5760d8ff9c1a48368685bbda358

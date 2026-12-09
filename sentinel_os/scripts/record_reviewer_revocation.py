@@ -14,6 +14,9 @@ writes nothing.
                 regulatory:acme_lending/mortgage_precedent:1.0
     --reviewer  the reviewer's name as the sealed roster declares it
     --by        who decided (required to revoke)
+    --roster    the reviewer roster file the lens was built from; when given,
+                a name it does not declare is refused before anything is
+                written (the ledger seals the roster's hash, not its names)
     --show      list who is revoked for --lens and write nothing
 
 Connection: POSTGRES_HOST / POSTGRES_PORT / POSTGRES_DB / POSTGRES_USER,
@@ -36,6 +39,7 @@ def main(argv=None) -> int:
     ap.add_argument("--reviewer", help="reviewer name, as declared in the sealed roster")
     ap.add_argument("--by", help="who decided (required to revoke)")
     ap.add_argument("--show", action="store_true", help="list who is revoked; write nothing")
+    ap.add_argument("--roster", help="reviewer roster file; refuse a name it does not declare")
     ap.add_argument("--db", help="database name (default: POSTGRES_DB or iceberg)")
     args = ap.parse_args(argv)
 
@@ -55,6 +59,17 @@ def main(argv=None) -> int:
                  f"name exactly as the sealed roster declares it")
     if args.reviewer and not (args.by or "").strip():
         ap.error("--by is required: a revocation made by no one revokes nothing")
+    if args.reviewer and args.roster:
+        import json
+        try:
+            with open(args.roster, encoding="utf-8") as handle:
+                declared = json.load(handle)
+        except (OSError, ValueError) as exc:
+            ap.error(f"--roster {args.roster!r} cannot be read: {exc}")
+        if not isinstance(declared, dict) or args.reviewer not in declared:
+            ap.error(f"--reviewer {args.reviewer!r} is not declared in the roster "
+                     f"{args.roster!r}: a revocation of a name no roster declares "
+                     f"revokes no one")
 
     password = os.environ.get("POSTGRES_PASSWORD")
     if not password:
@@ -88,7 +103,9 @@ def main(argv=None) -> int:
         print(f"{args.lens}: {args.reviewer} is already revoked; nothing written")
     else:
         print(f"{args.lens}: {args.reviewer} is revoked from this row, recorded by "
-              f"{args.by.strip()} (row hash {made['current_hash']})")
+              f"{args.by.strip()} (row hash {made['current_hash']})"
+              + ("" if args.roster else "; the name was not checked against a roster "
+                 "(give --roster to check it)"))
     return 0
 
 
