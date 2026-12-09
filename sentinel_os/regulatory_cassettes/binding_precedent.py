@@ -273,6 +273,11 @@ def profile_violations(profile: Any) -> List[str]:
 
     if profile.get(ON_NOT_COMPARABLE_KEY, ACTION_FLAG) not in (ACTION_FLAG, ACTION_BLOCK):
         found.append(f"{ON_NOT_COMPARABLE_KEY} must be '{ACTION_FLAG}' or '{ACTION_BLOCK}'")
+    elif (profile.get("on_break") == ACTION_BLOCK
+          and profile.get(ON_NOT_COMPARABLE_KEY) == ACTION_FLAG):
+        found.append(f"on_break '{ACTION_BLOCK}' requires {ON_NOT_COMPARABLE_KEY} "
+                     f"'{ACTION_BLOCK}': otherwise leaving a factor out turns a blocked "
+                     f"denial into a flagged one")
 
     baseline = profile.get("baseline_bar", [])
     if not isinstance(baseline, list):
@@ -284,6 +289,13 @@ def profile_violations(profile: Any) -> List[str]:
             elif any(isinstance(b, bool) or not isinstance(b, int) for b in point.values()):
                 found.append(f"baseline_bar[{i}] bands must be integers")
     return found
+
+
+def not_comparable_action(profile: Mapping[str, Any]) -> str:
+    """What a decision that cannot be compared does: the profile's
+    on_not_comparable, or, when it names none, the same as on_break, so a
+    blocking profile also blocks a decision with a factor left out."""
+    return profile.get(ON_NOT_COMPARABLE_KEY, profile.get("on_break", ACTION_FLAG))
 
 
 def scoped_name(name: str, profile: Mapping[str, Any]) -> str:
@@ -1003,7 +1015,7 @@ class BindingPrecedentLens(RegulatoryCassette):
                 check=CHECK_NAME,
                 subject_id=material.subject_id,
                 regulation=self._regulation,
-                action=self._profile.get(ON_NOT_COMPARABLE_KEY, ACTION_FLAG),
+                action=not_comparable_action(self._profile),
                 classification=f"precedent_{status}",
                 score=1.0,
                 evidence={
