@@ -68,6 +68,10 @@ def main() -> int:
     # been held to, with no named release between. Reported the same way.
     for u in result.get("downgraded", []):
         print(f"  ? {u}")
+    # Decisions whose sealed policy enables outcome obligations but which
+    # owe none. Reported the same way.
+    for u in result.get("unobligated", []):
+        print(f"  ? {u}")
 
     if not result["ok"]:
         print("\nA violation means the stored chain does not match a fresh "

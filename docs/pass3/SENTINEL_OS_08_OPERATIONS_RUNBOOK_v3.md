@@ -224,7 +224,33 @@ python sentinel_os/obligation_sweep.py \
 
 `UNKNOWN` What triggers this in a running deployment. The CLI is operator-invoked and no scheduler, cron entry, or orchestration is documented.
 
+`FACT` Each cohort review carries `governance_split`: how many of its resolved obligations came from a decision recorded with a governor, without one (below the trigger, while the precedent lens is inserted), or not found on the ledger. The findings still cover the whole cohort.
+
 `DERIVED` This is the procedure that produces the system's fairness evidence, and its execution depends entirely on an operator remembering to run it. An examiner asking whether cohort reviews are current is asking about operator diligence, not about an automated control.
+
+### Loan results and the outcome schedule
+
+`FACT` Every recorded mortgage decision owes a 3-year outcome, and nothing closes it except a recorded result. `loan_results.py` reads a results CSV from the servicing system (the id column, default `loan_number`, plus `resolution_type`, `resolution_date`, `outstanding_balance_at_resolution` and `recovery_amount`), finds each loan's live decision on the primary, and records the result on the twin. Only an open obligation with a resolution the cassette classifies (`paid_in_full`, `involuntary_closure`) is written; every other row is reported with why, and a re-run writes nothing new:
+
+```bash
+python sentinel_os/loan_results.py --results results.csv --provenance verified \
+  --ledger-dsn "postgresql://..." --receiver-url "http://twin:7001" \
+  --replica-id sentinel-primary-1 --dry-run
+```
+
+`FACT` `--provenance` is required: `verified` for results from the servicing system of record, `attested` for results someone vouches for, `estimated` only with `--method`. Forbearance and permanent modification are not results; a modification abandons the old obligation through `obligation_supersession.py`. The twin must have derived the obligation first (`POST /replica/{id}/obligations/derive`), or the loan is reported as not derived.
+
+`INTERPRETATION` A schedule, in order, since each step reads what the one before wrote. Nothing in this repository runs it; a deployment needs a scheduler (cron, a Kubernetes CronJob) to:
+
+| When | What | Why |
+|---|---|---|
+| Continuously | `twin_sync_worker.py` | Ships decisions to the twin |
+| Daily | `POST /replica/{id}/obligations/derive` | Opens the obligation for each shipped decision |
+| Daily | `obligation_supersession.py` | Abandons the obligations of modified loans |
+| On each servicing export (at least monthly) | `loan_results.py --dry-run`, review the reported rows, then without `--dry-run` | Closes obligations with real results |
+| Monthly, after the import | `obligation_sweep.py` | Runs the fairness dimensions over the resolved outcomes |
+
+`DERIVED` Without the import, every obligation becomes overdue at 3 years and the sweep has nothing resolved to test. Check `GET /replica/{id}/obligations` for `overdue` in its summary after each run.
 
 ### Binding Precedent lens (watch-only)
 
@@ -237,9 +263,13 @@ SENTINEL_PRECEDENT_RULEBOOK=sentinel_os/rulebooks/mortgage_precedent.placeholder
 SENTINEL_PRECEDENT_ROSTER=/etc/sentinel/precedent_roster.json
 ```
 
-`FACT` The worker refuses to start when only one is set, when the roster holds fewer than two distinct reviewer keys, or when the rulebook asks for anything but watch-only (every finding a flag). The lens is inserted live, so its entry is sealed with each recorded decision. Nothing it finds, and no error inside it, stops a decision: a check that fails is a `precedent_check_failed` flag and the decision is recorded with no entry. (A ledger that cannot write the flag stops the decision, as it stops every write.) While it is inserted, every decision it screens is recorded, including those below the governance trigger, marked `governed` false with no governor consulted; expect the ledger's decision count to rise to the full decision volume. The placeholder rulebook is logged as a warning at start. Give the customer's witness the same lens: `python sentinel_os/precedent_rulebook.py spec --rulebook ... --roster ... > lens.json`, then `twin_detector.py --lens lens.json`.
+`FACT` The worker refuses to start when only one is set, when the roster holds fewer than two distinct reviewer keys, or when the rulebook asks for anything but watch-only (every finding a flag). The lens is inserted live, so its entry is sealed with each recorded decision. Nothing it finds, and no error inside it, stops a decision: a check that fails is a `precedent_check_failed` flag and the decision is recorded with no entry. (A ledger that cannot write the flag stops the decision, as it stops every write.) While it is inserted, every decision it screens is recorded, including those below the governance trigger, marked `governed` false with no governor consulted, and each opens the cassette's outcome obligation (36-month loan performance for mortgage), as a governed decision does; expect the ledger's decision count, and the open obligations awaiting loan results, to rise to the full decision volume. Loan results must be fed back for these loans too, or their obligations age into overdue. A changed decision resubmitted under an episode id already used is refused as `episode_conflict`: with 409 at `POST /submit-decision` while the queue holds that id (24 hours after it is done, by default), and by the worker dead-lettering it after that; resubmit it under a new episode id, or, to correct the recorded decision, resubmit it with `"correction": true` (the boolean). A declared correction is queued under its own job id (the episode id, `.correction.`, then the payload's SHA-256), and the worker records it as a new decision whose `replaces_hash` names the newest one under that id when its content differs from that newest one: the correction is judged against the decision it replaces, the precedent casebook then counts only the correction, a reviewer signature stays used after its decision is replaced, `obligation_supersession.py` abandons the old loan's obligation on its next run, and the loan results importer closes the correction's, unless the loan's result was already recorded against the replaced decision, which stands. A correction carries its events under new event ids; one that re-sends an event id already recorded is dead-lettered as `correction_events_recorded`. A correction the lens cannot compare (a factor missing) is flagged and replaces no precedent. A reviewer who signed the decision being corrected cannot acknowledge the correction with the same reason (the signature is the same bytes, refused as reused). A redelivery of the same content, an earlier correction's included when it carries events, is still acked as already done. The placeholder rulebook is logged as a warning at start. Give the customer's witness the same lens: `python sentinel_os/precedent_rulebook.py spec --rulebook ... --roster ... > lens.json`, then `twin_detector.py --lens lens.json`.
 
 `FACT` A changed roster, or any change to the lens itself (name, regulation, authority, profile), under the same version is refused at insertion: real values are a new version, which starts an empty casebook. A change to the rulebook's other entries (`excluded_fields`, `placeholder`) is not part of the lens and is not refused there.
+
+`FACT` To stop a reviewer's key counting, run `python sentinel_os/scripts/record_reviewer_revocation.py --lens <identity> --reviewer <name> --by <who decided> --roster <roster file>`. With `--roster`, a name that file does not declare is refused before anything is written; without it the command records the name as given and says it was not checked. The ledger seals the roster's hash, not its names, so the file you give is the operator's copy. One reviewer signature acknowledges one decision: a signature already recorded on an earlier entry is refused as `signature_reused`.
+
+`FACT` Before any profile may block (the shipped rulebook refuses it): a profile with `on_break` `block` blocks a decision it cannot compare too (`on_not_comparable` defaults to `on_break`, and `block` with an explicit `flag` is refused).
 
 ### Cassette deployment
 
@@ -443,7 +473,7 @@ This section extends the five-step summary in `sentinel_os/DEPLOYMENT.md` ("Ledg
 - Lines prefixed `?` are the separate `unscreened` list (lens floor, `AUDIT_PLAYBOOK.md` 7.9). They are not violations and do not change the exit code, unless a `floor_policy` row has set the lens floor to `enforced`; rows after it are reported as `!` violations. A `?` line alone is a screening question for the explanation 7.9 asks for, not an integrity incident.
 - Read the `entries` line too. On an empty table `verify_chain` runs its anchor check whenever the anchor file at `ICEBERG_LEDGER_ANCHOR_PATH` exists, so a full wipe (`AUDIT_PLAYBOOK.md` H5) under an anchor that sealed rows prints `FAILED` with `Chain: TRUNCATED (the chain holds 0 row(s) but the anchor sealed N; ...)`, the same detail `tools/verify_receipts.py` prints for an empty export. With no anchor configured, or with the anchor file removed as well, an empty table still returns `ok` with zero entries. Zero entries on a ledger that has carried traffic is a failure, whatever the `OK` says.
 - A verification run writes nothing. The script opens the ledger with `append_policy_marker=False` (asserted by `test_verify_ledger_readonly.py`).
-- Strict mode: `verify_chain()` with no argument runs `mode="strict"` and raises an exception carrying the whole violation list instead of returning. Any other mode returns one dict, `{"ok", "entries", "violations", "unscreened"}`. The `clean, findings = ledger.verify_chain()` form in §5 does not match the current code.
+- Strict mode: `verify_chain()` with no argument runs `mode="strict"` and raises an exception carrying the whole violation list instead of returning. Any other mode returns one dict, `{"ok", "entries", "violations", "unscreened", "unevidenced", "downgraded", "unobligated"}`; the last four are reports, printed as `?` lines, and `unobligated` names a decision whose sealed policy enables outcome obligations but which owes none (its loan would never be followed). The `clean, findings = ledger.verify_chain()` form in §5 does not match the current code.
 - Run it with the writer's configuration, or checks are skipped or misreported. The ledger refuses to start without `ICEBERG_LEDGER_ATTESTATION_KEY` unless the dev-only override is set, and with no key held the `authorized_by` checks do not run. A key missing from `ICEBERG_LEDGER_ATTESTATION_KEYS_PREVIOUS` makes every row it signed report `unrecognised key` (DEPLOYMENT.md, "Key rotation"). The `TRUNCATED` check runs only when `ICEBERG_LEDGER_ANCHOR_PATH` is set, and the ledger checks at startup that the anchor's directory is writable, so point it at a copy of the anchor in a writable directory (§12.2 step 2).
 
 `GAP` Nothing runs any of these on a schedule or raises an alert. Detection is a person running a command, or a backup job that has `ledger_backup_verify.sh` wired in, which DEPLOYMENT.md ("Backups") asks for and the repository does not do. This is the Observation gap in §10.

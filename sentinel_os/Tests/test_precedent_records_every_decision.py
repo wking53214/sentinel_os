@@ -62,7 +62,7 @@ def test_a_full_approval_is_recorded_as_not_governed_and_becomes_precedent(test_
         assert row["output"]["governed"] is False and row["output"]["approved"] is True
         [stored] = [r for r in _chain() if r["record_kind"] == "governance_decision"]
         assert stored["reason"] == UNGOVERNED_REASONING
-        assert stored["model_identity"] is None and stored["outcome_obligation"] is None
+        assert stored["model_identity"] is None and stored["outcome_obligation"] == "loan_performance@3y"
         lens = pr.build_lens(spec, harness.ledger)
         entry = bp.entry_of_row(row, lens.identity)
         assert entry["status"] == bp.STATUS_CONSISTENT and entry["binding"] is True
@@ -105,5 +105,23 @@ def test_without_the_precedent_lens_a_full_approval_is_not_recorded(
         result, _ = _submit(harness, "C-1", 700, 0.40, 0.85, "approved")
         assert "decision_recorded" not in result
         assert harness.ledger.get_decisions(limit=10) == []
+    finally:
+        harness.shutdown()
+
+
+def test_step_63_every_recorded_approval_opens_the_36_month_obligation(test_ledger, roster):
+    """Owner decision: track every approval, governed or not."""
+    from outcome_v1 import derive_open_obligations
+    harness, _ = _harness(test_ledger, roster)
+    try:
+        _submit(harness, "C-1", 700, 0.40, 0.85, "approved")       # recorded, not governed
+        _submit(harness, "C-2", 600, 0.48, 0.99, "denied")         # governed
+        decisions = [r for r in _chain() if r["record_kind"] == "governance_decision"]
+        assert len(decisions) == 2
+        owed = derive_open_obligations(
+            [dict(r, timestamp=r["timestamp"].timestamp()) for r in decisions])
+        assert sorted(o.decision_hash for o in owed) == sorted(r["current_hash"] for r in decisions)
+        assert {o.obligation_kind for o in owed} == {"loan_performance"}
+        assert harness.ledger.verify_chain()["ok"]
     finally:
         harness.shutdown()

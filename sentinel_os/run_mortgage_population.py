@@ -99,16 +99,36 @@ def build_episode(row, make_episode):
                                    row["approval_amount_change_reason"]) if r.strip()]
     issue_count = sum(1 for k in requested if requested[k] != actual[k])
 
+    attributes = {"property_address": row["loan_property_address"],
+                  "property_state": row["property_state"],
+                  "loan_purpose": row["loan_purpose"]}
+    # As numbers, so a lens that bands them can compare them (csv.DictReader
+    # hands every value back as text). A cell that is not a number is left
+    # out, so that one decision is not comparable, rather than ending the run.
+    for name, whole in (("credit_score", True), ("dti_ratio", False), ("ltv_ratio", False)):
+        value = _factor(row.get(name), whole)
+        if value is not None:
+            attributes[name] = value
     ep = make_episode(
         row["loan_number"], "mortgage",
         requested=requested, actual=actual, outcome_reasons=tuple(reasons),
-        attributes={"property_address": row["loan_property_address"],
-                    "property_state": row["property_state"],
-                    "loan_purpose": row["loan_purpose"],
-                    "credit_score": row["credit_score"],
-                    "dti_ratio": row["dti_ratio"]},
+        attributes=attributes,
     )
     return ep, issue_count
+
+
+def _factor(text, whole: bool):
+    """A factor cell as a number (an int when whole and integral, as "677.0"
+    is), or None when the cell is blank or not a finite number."""
+    try:
+        value = float(text)
+    except (TypeError, ValueError):
+        return None
+    if value != value or value in (float("inf"), float("-inf")):
+        return None
+    if whole:
+        return int(value) if value.is_integer() else None
+    return value
 
 
 def main() -> None:

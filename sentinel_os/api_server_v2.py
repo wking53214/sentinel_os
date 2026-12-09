@@ -66,6 +66,8 @@ Run:  python3 api_server_v2.py            (env: INGRESS_HOST/PORT,
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import os
 import sys
@@ -370,6 +372,11 @@ def _iso(epoch: Optional[float]) -> Optional[str]:
     return datetime.fromtimestamp(float(epoch), tz=timezone.utc).isoformat()
 
 
+def _canonical(payload: Any) -> str:
+    """The form enqueue() checksums a payload in: sorted keys, no spaces."""
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"))
+
+
 def _queue_unavailable(exc: Exception) -> HTTPException:
     logger.error(f"queue unavailable: {type(exc).__name__}: {exc}")
     return HTTPException(
@@ -445,8 +452,35 @@ def submit_decision(
     episode_id.
     """
     _ingress_pause(q)
+    payload = decision.model_dump()
     try:
-        out = q.enqueue(job_id=decision.episode_id, payload=decision.model_dump())
+        out = q.enqueue(job_id=decision.episode_id, payload=payload)
+        if out["deduped"]:
+            # The queue already holds this episode id. The same content is a
+            # client retry (echoed as before); other content is a changed
+            # decision resubmitted under the same id, refused here, because
+            # the queue would otherwise answer "done" and the worker's own
+            # conflict check would never see it.
+            held = q.get_job(decision.episode_id)
+            if held is None:
+                # Its record expired meanwhile: enqueue it afresh, and the
+                # worker compares it with the ledger.
+                out = q.enqueue(job_id=decision.episode_id, payload=payload)
+            elif _canonical(held.get("payload")) != _canonical(payload) \
+                    and payload.get("correction") is True:
+                # A declared correction: queued under its own job id (the
+                # episode id cannot be reused while its job is held); the
+                # worker records it as replacing the decision under this id.
+                digest = hashlib.sha256(_canonical(payload).encode()).hexdigest()
+                out = q.enqueue(job_id=f"{decision.episode_id}.correction.{digest}",
+                                payload=payload)
+            elif _canonical(held.get("payload")) != _canonical(payload):
+                raise HTTPException(status_code=409, detail={
+                    "error": "episode_conflict",
+                    "detail": f"Episode {decision.episode_id} was already submitted with other "
+                              f"content; resubmit it with \"correction\": true to record it as "
+                              f"a correction, or under a new episode id",
+                })
     except (redis.exceptions.RedisError, OSError) as exc:
         raise _queue_unavailable(exc)
     logger.info(f"submitted job_id={out['job_id']} status={out['status']} deduped={out['deduped']}")

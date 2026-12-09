@@ -52,6 +52,9 @@ built silently.
 
 from __future__ import annotations
 
+import dataclasses
+import hashlib
+import json
 import os
 from typing import Any, Dict, Optional
 
@@ -79,6 +82,64 @@ logger = logging.getLogger("sentinel_os.governance_harness")
 
 UNGOVERNED_REASONING = ("below_governance_trigger: recorded without a governor because a "
                         "live lens records every decision it screens")
+
+
+EPISODE_DIGEST_KEY = "episode_digest"
+
+
+def episode_digest(episode: Episode) -> str:
+    """SHA-256 over everything the episode says (id, domain, requested,
+    actual, actor report, timeline, reasons, attributes), as canonical JSON.
+    A redelivered job gives the same digest; a changed resubmission under
+    the same episode id does not."""
+    body = {
+        "episode_id": episode.episode_id,
+        "domain": episode.domain,
+        "requested": episode.requested,
+        "actual": episode.actual,
+        "actor_report": episode.actor_report,
+        "timeline": [dataclasses.asdict(event) for event in episode.timeline],
+        "outcome_reasons": list(episode.outcome_reasons),
+        "attributes": episode.attributes,
+    }
+    try:
+        # the form every digest sealed before step 86 used, kept unchanged
+        text = json.dumps(body, sort_keys=True, separators=(",", ":"),
+                          ensure_ascii=False, default=_digest_text)
+    except TypeError:
+        # keys JSON cannot write, or cannot sort: only these go through
+        # _text_keys (step 95), so no digest that could be written before
+        # changes and 1 and "1" stay apart wherever they could
+        text = json.dumps(_text_keys(body), sort_keys=True, separators=(",", ":"),
+                          ensure_ascii=False, default=_digest_text)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _text_keys(value: Any) -> Any:
+    """Every mapping key as text, as JSON writes it for a number, bool or
+    None and as str() for anything else (a tuple key from a library caller),
+    so a key JSON cannot write, or keys of mixed types it cannot sort, do
+    not fail the decision's write. Keys that were text are unchanged."""
+    if isinstance(value, dict):
+        return {(key if isinstance(key, str)
+                 else json.dumps(key) if key is None or isinstance(key, (bool, int, float))
+                 else str(key)): _text_keys(item)
+                for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_text_keys(item) for item in value]
+    return value
+
+
+def _digest_text(value: Any) -> Any:
+    """A value JSON has no form for (a Decimal or date from a library caller,
+    which the queue path never carries), as text: a set as its sorted
+    members' text, anything else as str(). Stable across processes for
+    values whose text is (a Decimal, a date); not for an object whose text
+    is its default repr, which names a memory address. Text is not
+    distinct from a string: Decimal("300000") digests as "300000" does."""
+    if isinstance(value, (set, frozenset)):
+        return sorted(str(member) for member in value)
+    return str(value)
 
 
 class GovernanceHarness:
@@ -207,7 +268,8 @@ class GovernanceHarness:
     # ---- the one unit of work ----
 
     def process(self, episode: Episode, issue_count: int,
-                observed_events: Optional[Any] = None) -> Dict[str, Any]:
+                observed_events: Optional[Any] = None,
+                replaces_hash: Optional[str] = None) -> Dict[str, Any]:
         """Judge one episode, decide whether it needs governing, consult
         the governor if so, write the ledger, return the result.
 
@@ -219,6 +281,10 @@ class GovernanceHarness:
         the ledger, which then register the episode's root only if the events
         reproduce it (conservation.episode_guard). Omitted, nothing independent
         vouches for the episode and behaviour is exactly as before.
+
+        `replaces_hash` (optional): the current_hash of the decision this one
+        replaces, a correction recorded under the same episode id. It is
+        sealed on the row; omitted, nothing changes.
 
         Fail-closed contract: an unusable governor answer withholds the
         ACTION (governance_approved stays False, governance_blocked
@@ -293,7 +359,8 @@ class GovernanceHarness:
             # A live lens that records every decision it screens (the
             # watch-only precedent lens: its casebook is the recorded rows)
             # gets this one written too, marked as not governed. No governor
-            # is consulted and no outcome obligation is opened.
+            # is consulted; the outcome obligation the cassette declares is
+            # opened, as for a governed decision (owner decision, step 63).
             if (self.ledger is not None and self.regulatory_deck is not None
                     and self.regulatory_deck.records_every_decision()):
                 unreviewed = {"safe": True, "reasoning": UNGOVERNED_REASONING,
@@ -301,6 +368,8 @@ class GovernanceHarness:
                 extra = {"live_lenses": live_lenses}
                 if observed_events:
                     extra["observed_events"] = observed_events
+                if replaces_hash is not None:
+                    extra["replaces_hash"] = replaces_hash
                 self._write_decision(episode, params, issue_count, unreviewed,
                                      governed=False, **extra)
                 result["decision_recorded"] = True
@@ -360,6 +429,10 @@ class GovernanceHarness:
             # screened this decision (see _write_decision). Without one the
             # call is exactly what it was.
             extra = {} if live_lenses is None else {"live_lenses": live_lenses}
+            if replaces_hash is not None:
+                # a correction under the same episode id: this decision
+                # replaces the one recorded before it (sentinel_worker)
+                extra["replaces_hash"] = replaces_hash
             if observed_events:
                 self._write_decision(episode, params, issue_count, decision,
                                      observed_events=observed_events, **extra)
@@ -414,10 +487,14 @@ class GovernanceHarness:
     def _write_decision(self, episode: Episode, params, issue_count: int,
                         decision: Dict[str, Any], observed_events: Optional[Any] = None,
                         live_lenses: Optional[Dict[str, Any]] = None,
-                        governed: bool = True) -> None:
+                        governed: bool = True,
+                        replaces_hash: Optional[str] = None) -> None:
         from governance.ledger_postgres import GovernanceDecisionRecord
         from epistemic.dit_gate import integrity_summary
         output = {"approved": bool(decision.get("safe"))}
+        # What this decision judged, by content: lets a resubmission under the
+        # same episode id be told apart from a redelivery. Hashed in output.
+        output[EPISODE_DIGEST_KEY] = episode_digest(episode)
         if not governed:
             # Below the trigger, recorded without a governor. It rides in the
             # hashed output, and the strictness floor reads it together with
@@ -448,8 +525,8 @@ class GovernanceHarness:
             output=output,
             model_identity=decision.get("model_identity"),
             ai_cost=decision.get("cost"),
-            outcome_obligation=(self._outcome_obligation_declaration() if governed
-                                else None),
+            outcome_obligation=self._outcome_obligation_declaration(),
+            replaces_hash=replaces_hash,
         )
 
         # MANDATORY CONSERVATION BOUNDARY: verify episode -> judgment as a

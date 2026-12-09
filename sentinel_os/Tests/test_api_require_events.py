@@ -106,3 +106,37 @@ def test_the_neutral_route_applies_the_same_events_rule(tc):
     body = _body()
     del body["events"]
     assert tc.post("/submit-decision", json=body).status_code == 422
+
+
+def test_step_71_a_changed_resubmission_under_a_held_id_is_a_409_conflict(tc):
+    """Retest 8, D1: the queue answered "done" (deduped) for a changed decision
+    under the same episode id, so the worker's conflict check never saw it."""
+    body = _body()
+    assert tc.post("/submit-decision", json=body).status_code == 202
+    again = tc.post("/submit-decision", json=body)                      # a client retry
+    assert again.status_code == 202 and again.json()["deduped"] is True
+    changed = dict(body, outcome_reasons=["updated debt-to-income calculation required a reduced loan amount"])
+    r = tc.post("/submit-decision", json=changed)
+    assert r.status_code == 409 and r.json()["detail"]["error"] == "episode_conflict"
+    from queue_schema import TransmissionQueue
+    held = TransmissionQueue(redis_url=URL, namespace=NAMESPACE).get_job(body["episode_id"])
+    assert held["payload"]["outcome_reasons"] == body["outcome_reasons"]  # the first one stands
+
+
+def test_step_81_a_declared_correction_is_queued_under_its_own_job_id(tc):
+    """A changed resubmission that says "correction": true is queued, under a
+    job id of its own, for the worker to record as replacing the decision."""
+    body = _body()
+    assert tc.post("/submit-decision", json=body).status_code == 202
+    corrected = dict(body, correction=True,
+                     outcome_reasons=["updated debt-to-income calculation required a reduced loan amount"])
+    r = tc.post("/submit-decision", json=corrected)
+    assert r.status_code == 202 and r.json()["deduped"] is False
+    job_id = r.json()["job_id"]
+    assert job_id.startswith(body["episode_id"] + ".correction.") and job_id != body["episode_id"]
+    again = tc.post("/submit-decision", json=corrected)                # a retry of the correction
+    assert again.status_code == 202 and again.json()["job_id"] == job_id and again.json()["deduped"] is True
+    from queue_schema import TransmissionQueue
+    queue = TransmissionQueue(redis_url=URL, namespace=NAMESPACE)
+    assert queue.get_job(body["episode_id"])["payload"]["outcome_reasons"] == body["outcome_reasons"]
+    assert queue.get_job(job_id)["payload"]["correction"] is True
