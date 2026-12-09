@@ -23,11 +23,22 @@ no customer yet. Builds on `APPLY_precedent_watch_only.md` (steps 47 to 73), who
 | 87 | Retest 9, D6: a factor cell that is not a number is left out of that decision instead of ending the sample run. |
 | 88 | `scripts/verify_ledger.py` prints the `unobligated` report as `?` lines, like the other reports. |
 | 89 | Docs: this record, `COMPLIANCE.md`, the runbook, `APPLY_precedent_watch_only.md`'s known limits 11, 13 and 14. |
+| 90 | Retest 10, D1 and D4: a correction is judged against the pool that still holds the decision it replaces (so it cannot erase a binding precedent, or reuse that decision's review signature), and replaces it only afterwards; a signature stays used after its decision is replaced. Live lens, replay and `equal_footing.py` agree. Supersedes step 82's "judged without the decision it replaces". |
+| 91 | Retest 10, D3: the replay rescans the pool only for a correction, not for every decision. |
+| 92 | Retest 10, D5: a declared correction is compared with the newest decision under its id only, so a change back to earlier content, or a correction of a decision that sealed no digest, is recorded instead of acked as a duplicate. |
+| 93 | Retest 10, D2: a correction that re-sends an event id already recorded is refused before the write as `correction_events_recorded` (non-retryable, naming the ids), instead of failing the unique event index, being retried and dead-lettered without a reason. |
+| 94 | Retest 10, D6: a loan result already recorded against a decision a correction replaced is not recorded again against the correction: the same result is `already_resolved`, another a conflict. |
+| 95 | Retest 10, D8: the episode digest uses plain JSON as before step 86 and falls back to text keys only when JSON cannot write or sort them, so int-keyed episodes keep their sealed digest and 1 and `"1"` stay apart wherever they could. |
+| 96 | Retest 10, D10: `loan_results.decide`'s docstring says only `replaces_hash` takes a decision out of force (an Item 6 supersession is its own row and is not read). |
+| 97 | Docs: this record, `COMPLIANCE.md`, the runbook. |
 
 ## Pre-existing tests edited (rule 6)
 
 - Step 76: `Tests/test_empty_ledger_anchor.py`, the expected empty `verify_chain` report gains `"unobligated": []`.
   Nothing else in it changed.
+- Step 90: `Tests/test_precedent_newest_per_case.py`, the correction test now expects the correction judged against
+  the original (`break_unexplained`, the original in `against`, `pool_size` 1) instead of without it; its name and
+  docstring were changed to say so. Nothing else in it changed.
 
 ## Known limits
 
@@ -59,6 +70,16 @@ no customer yet. Builds on `APPLY_precedent_watch_only.md` (steps 47 to 73), who
     The stricter direction; nothing escapes.
 12. Retest 9, D5: the digest's text form is not distinct from a string (`Decimal("300000")` digests as `"300000"`)
     and is not stable for an object whose text is its default repr. Library callers only.
+13. Retest 10, D7: the casebook replaces a decision by episode id (the newest per case), not by following
+    `replaces_hash`. The two agree for every row the worker writes; a library caller writing its own rows could
+    make them differ.
+14. Retest 10, D9: an equal-footing statement's `not_comparable` counts every earlier row the lens could not
+    compare, replaced ones included, while `compared` counts the newest per case. Kept as is so statements already
+    issued still verify.
+15. Step 94: when a loan resolved before its decision was corrected, the correction's obligation is left open and
+    falls overdue; the loan's result stands on the replaced decision. A person decides what that obligation becomes.
+16. Step 93: the event id lookup and the write are not one transaction. An id recorded by another job in between is
+    still refused by the unique index, as before step 93 (retried, then dead-lettered).
 
 ## Independent retests
 
@@ -66,4 +87,11 @@ no customer yet. Builds on `APPLY_precedent_watch_only.md` (steps 47 to 73), who
   policy, reviewer revocation, and steps 65 to 67 and 71 to 73. 38 tests: 29 properties held, 7 defects, all low or
   informational, none letting a decision past an enforced floor. D1, D2, D4 and D6 fixed in steps 84 to 87, D5's
   docstring in step 86; D3, D5 and D7 recorded as known limits 10 to 12.
-- Steps 74 to 88 have not yet had an independent retest.
+- Retest 10 (December 9, 2026, at `a765ea0`): steps 74 to 88. 10 defects, none letting a decision past an enforced
+  floor: D1 (a correction could reuse a review signature, medium), D2 (a correction re-sending an event id was
+  retried then dead-lettered without a reason, medium), D3 (quadratic replay rescan, medium), D4 (a correction
+  erased a binding precedent, medium), D5 (a correction back to earlier content was acked as a duplicate,
+  low-medium), D6 (one loan could carry two resolved results, low), D7, D8 and D9 (low), D10 (informational). D1 and
+  D4 fixed in step 90, D3 in 91, D5 in 92, D2 in 93, D6 in 94, D8 in 95, D10 in 96; D7 and D9 recorded as known
+  limits 13 and 14.
+- Steps 90 to 96 have not yet had an independent retest.
