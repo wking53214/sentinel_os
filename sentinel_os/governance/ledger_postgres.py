@@ -206,7 +206,7 @@ class PostgreSQLLedger:
                  connect_timeout_s: Optional[float] = None,
                  statement_timeout_s: Optional[float] = None,
                  runtime_user: str = None, runtime_password: str = None,
-                 append_policy_marker: bool = True):
+                 append_policy_marker: bool = True, read_only: bool = False):
         """Initialize connection pool.
 
         `user`/`password` must be privileged enough to create/alter the
@@ -227,6 +227,14 @@ class PostgreSQLLedger:
         read-only caller such as scripts/verify_ledger.py open the ledger
         without the boot-time attestation_policy marker append, so an audit
         run never adds a row to the chain it is checking.
+
+        `read_only` (default False, unchanged behaviour) lets that same audit
+        caller open a ledger on a server that refuses writes, such as a hot
+        standby: when the server reports a read-only transaction, the one-off
+        privileged setup (schema, immutability triggers, runtime password) is
+        skipped, because it can only have been done on the primary and a
+        standby carries its result. On a server that accepts writes the setup
+        runs exactly as before, and a writer never sets this.
         """
         self._append_policy_marker = append_policy_marker
         if not password:
@@ -288,10 +296,11 @@ class PostgreSQLLedger:
             host=host, port=port, database=dbname,
             user=user, password=password
         )
-        self._initialize_schema()
-        self._apply_immutability_and_verify()
-        if runtime_password:
-            self._provision_runtime_password(runtime_user, runtime_password)
+        if not (read_only and self._server_refuses_writes()):
+            self._initialize_schema()
+            self._apply_immutability_and_verify()
+            if runtime_password:
+                self._provision_runtime_password(runtime_user, runtime_password)
         self.pool.closeall()
 
         # Opt-in time limits for the ONGOING connection (not the one-off
@@ -310,6 +319,18 @@ class PostgreSQLLedger:
             **_limits
         )
         self._verify_runtime_user_is_not_privileged(runtime_user, dbname)
+
+    def _server_refuses_writes(self) -> bool:
+        """True when this session's transactions are read-only (a hot standby, or
+        a database set read-only). Used only by the read_only audit path."""
+        conn = self.pool.getconn()
+        try:
+            cursor = conn.cursor()
+            cursor.execute("SHOW transaction_read_only")
+            return cursor.fetchone()[0] == "on"
+        finally:
+            conn.rollback()
+            self.pool.putconn(conn)
 
     def _provision_runtime_password(self, runtime_user: str, runtime_password: str):
         """Set the runtime role's password using the still-open owner

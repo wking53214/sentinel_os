@@ -356,7 +356,7 @@ def build_app(dsn: str, site: str,
         with db() as conn:
             m = _meta(conn, replica_id)
             token = (authorization or "").removeprefix("Bearer ").strip()
-            if token != m["ship_token"]:
+            if not hmac.compare_digest(token.encode(), str(m["ship_token"]).encode()):
                 raise HTTPException(status_code=401, detail="bad ship token")
             for f in ("primary_id", "previous_hash", "current_hash", "envelope"):
                 if f not in body:
@@ -446,7 +446,7 @@ def build_app(dsn: str, site: str,
         with db() as conn:
             m = _meta(conn, replica_id)
             token = (authorization or "").removeprefix("Bearer ").strip()
-            if token != m["ship_token"]:
+            if not hmac.compare_digest(token.encode(), str(m["ship_token"]).encode()):
                 raise HTTPException(status_code=401, detail="bad ship token")
             with conn.cursor() as cur:
                 cur.execute("SELECT pg_advisory_xact_lock(hashtext('custody_log_' || %s))",
@@ -660,7 +660,7 @@ def build_app(dsn: str, site: str,
         with db() as conn:
             m = _meta(conn, replica_id)
             token = (authorization or "").removeprefix("Bearer ").strip()
-            if token != m["ship_token"]:
+            if not hmac.compare_digest(token.encode(), str(m["ship_token"]).encode()):
                 raise HTTPException(status_code=401, detail="bad ship token")
             with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
                 cur.execute("""
@@ -729,7 +729,7 @@ def build_app(dsn: str, site: str,
         with db() as conn:
             m = _meta(conn, replica_id)
             token = (authorization or "").removeprefix("Bearer ").strip()
-            if token != m["ship_token"]:
+            if not hmac.compare_digest(token.encode(), str(m["ship_token"]).encode()):
                 raise HTTPException(status_code=401, detail="bad ship token")
             current = _latest_states(conn, replica_id).get(obligation_id)
             if not current:
@@ -792,7 +792,7 @@ def build_app(dsn: str, site: str,
         with db() as conn:
             m = _meta(conn, replica_id)
             token = (authorization or "").removeprefix("Bearer ").strip()
-            if token != m["ship_token"]:
+            if not hmac.compare_digest(token.encode(), str(m["ship_token"]).encode()):
                 raise HTTPException(status_code=401, detail="bad ship token")
             states = _latest_states(conn, replica_id)
         obligations, summary = [], {}
@@ -830,7 +830,7 @@ def build_app(dsn: str, site: str,
         with db() as conn:
             m = _meta(conn, replica_id)
             token = (authorization or "").removeprefix("Bearer ").strip()
-            if token != m["ship_token"]:
+            if not hmac.compare_digest(token.encode(), str(m["ship_token"]).encode()):
                 raise HTTPException(status_code=401, detail="bad ship token")
             seq, curr_hash = _append_cohort_review(conn, replica_id, body)
         return {"seq": seq, "curr_hash": curr_hash}
@@ -846,7 +846,7 @@ def build_app(dsn: str, site: str,
         with db() as conn:
             m = _meta(conn, replica_id)
             token = (authorization or "").removeprefix("Bearer ").strip()
-            if token != m["ship_token"]:
+            if not hmac.compare_digest(token.encode(), str(m["ship_token"]).encode()):
                 raise HTTPException(status_code=401, detail="bad ship token")
             with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
                 query = """SELECT seq, domain, obligation_kind, total_resolved,

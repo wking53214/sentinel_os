@@ -76,6 +76,13 @@ class TwinSyncWorker:
             outcome, _ = self.queue.fail(job, Reason.NETWORK_LATENCY,
                                          f"partition/latency mid-flight: {exc}", retryable=True)
             return outcome
+        except httpx.TransportError as exc:
+            # Any other network failure (connection reset, failed write, pool
+            # timeout, proxy error) is retryable too, and must not kill the worker.
+            self.failed += 1
+            outcome, _ = self.queue.fail(job, Reason.SERVICE_INTERRUPTION,
+                                         f"transport error: {exc}", retryable=True)
+            return outcome
 
         if resp.status_code == 200:
             body = resp.json()
