@@ -9,13 +9,61 @@ no customer yet. Builds on `APPLY_precedent_watch_only.md` (steps 47 to 73), who
 |---|---|
 | 74 | `loan_results.py`: closes loan outcome obligations on the twin from a servicing results CSV. Only an open obligation with a resolution the cassette classifies is written, with an explicit provenance; every other row is reported with why; a re-run writes nothing new. |
 | 75 | The operations runbook's "Loan results and the outcome schedule" (the importer and an ordered schedule for sync, derive, supersession, import and sweep), `COMPLIANCE.md`'s sweep entry, this record. |
+| 76 | Proof that follow-ups are opened (known limit 13 of `APPLY_precedent_watch_only.md`): `verify_chain` reports, under a new `unobligated` key, a decision whose sealed policy enables outcome obligations but which records none (`governance/obligation_coverage.py`). A report, never a violation. |
+| 77 | Governed and ungoverned in the fairness sweep (known limit 14): each cohort review carries `governance_split`, how many resolved obligations came from a governed decision, an ungoverned one, or one not found on the ledger. The twin stores it and hashes it into the review only when present. |
+| 78 | Blocking prerequisite R2: `on_not_comparable` defaults to the profile's `on_break`, and a profile that blocks breaks but flags not-comparable decisions is refused, so leaving a factor out no longer turns a blocked denial into a flagged one. |
+| 79 | Blocking prerequisite R3: a valid reviewer signature already recorded on an earlier entry is refused as `signature_reused`, live and in the replay. |
+| 80 | Helper for step 81, committed first: `GovernanceHarness.process` seals an optional `replaces_hash`; the ledger names the newest decision under an episode id (`latest_episode_decision_hash`). |
+| 81 | Linked corrections (option D): a changed resubmission whose payload says `"correction": true` is recorded as a new decision replacing the newest one under its episode id (`replaces_hash`), so `obligation_supersession.py` abandons the old loan's obligation; without it, still `episode_conflict`. The intake queues a declared correction under its own job id. |
+| 82 | The precedent casebook counts only the newest decision per case: a correction is judged without the decision it replaces, and later decisions are not held to a replaced one. Live lens, replay, witness and `equal_footing.py` agree. |
+| 83 | `loan_results.py` treats a replaced decision as no longer in force, so a corrected loan's result closes the correction's obligation. |
+| 84 | Retest 9, D1: an oversized sealed `outcome_horizon_days` is held to the strictness floor instead of raising out of it. |
+| 85 | Retest 9, D2: `scripts/record_reviewer_revocation.py --roster FILE` refuses a name the roster does not declare; without it the command says the name was not checked. |
+| 86 | Retest 9, D4 and D5: a mapping key JSON cannot write no longer fails the decision's write (every key digests as text, unchanged for keys JSON could write); `_digest_text`'s docstring no longer overclaims. |
+| 87 | Retest 9, D6: a factor cell that is not a number is left out of that decision instead of ending the sample run. |
+| 88 | `scripts/verify_ledger.py` prints the `unobligated` report as `?` lines, like the other reports. |
+| 89 | Docs: this record, `COMPLIANCE.md`, the runbook, `APPLY_precedent_watch_only.md`'s known limits 11, 13 and 14. |
 
 ## Pre-existing tests edited (rule 6)
 
-None so far.
+- Step 76: `Tests/test_empty_ledger_anchor.py`, the expected empty `verify_chain` report gains `"unobligated": []`.
+  Nothing else in it changed.
 
 ## Known limits
 
 1. `loan_results.py` posts unsigned transitions, the same posture as `obligation_supersession.py`; the transition
    endpoint accepts an optional customer signature that neither sends.
 2. Nothing in this repository schedules the importer or the sweep; the runbook's schedule is a recommendation.
+3. The `unobligated` report is `verify_chain`'s only; the independent witness (`witness_checks.check_rows`) does not
+   yet check obligation coverage.
+4. `governance_split` counts the populations; it does not split the findings. A review still tests governed and
+   ungoverned decisions together under one (domain, obligation kind) key.
+5. A correction must be declared (`"correction": true`, the boolean). It replaces the newest decision under its
+   episode id; two corrections of the same id processed at once could both name the same one. If a correction is
+   processed before the decision it corrects (only when both are queued together), it is recorded as an ordinary
+   decision and the original is then refused as `episode_conflict`.
+6. A correction recorded under the same episode id carries a new obligation. Its old one is abandoned only when
+   `obligation_supersession.py` runs (see the runbook's schedule).
+7. The precedent replay finds a correction taken out of the chain (later rows no longer follow), but not an
+   original taken out: nothing later depends on it. `verify_chain`'s hash links find that.
+8. `--roster` checks a name against the operator's roster file, which the ledger does not seal by name (it seals
+   the roster's hash inside the lens content). A different file passes the check.
+9. R2 and R3 are prerequisites for blocking, not blocking itself: the shipped rulebook stays watch-only and refuses
+   `block`. R4 is still open.
+10. Retest 9, D3: a revocation recorded while a decision is being judged lands before that decision on the chain;
+    the live entry says acknowledged, the replay says revoked, and the replay reports the honest chain as
+    inconsistent. Nothing escapes (the opposite order cannot happen); the same family as known limit 4 of
+    `APPLY_precedent_watch_only.md` (check and write are not one transaction).
+11. Retest 9, D7: the intake compares whole payloads and the worker compares episode digests, so a retry that differs
+    only in an event timestamp or an extra client field is 409 while the queue holds its id and a duplicate after.
+    The stricter direction; nothing escapes.
+12. Retest 9, D5: the digest's text form is not distinct from a string (`Decimal("300000")` digests as `"300000"`)
+    and is not stable for an object whose text is its default repr. Library callers only.
+
+## Independent retests
+
+- Retest 9 (December 9, 2026, at `75237d6`, before steps 74 onward): evidence floor, strictness floor, floor
+  policy, reviewer revocation, and steps 65 to 67 and 71 to 73. 38 tests: 29 properties held, 7 defects, all low or
+  informational, none letting a decision past an enforced floor. D1, D2, D4 and D6 fixed in steps 84 to 87, D5's
+  docstring in step 86; D3, D5 and D7 recorded as known limits 10 to 12.
+- Steps 74 to 88 have not yet had an independent retest.
