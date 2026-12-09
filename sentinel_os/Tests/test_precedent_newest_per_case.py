@@ -1,7 +1,7 @@
 """Step 82: the precedent casebook counts only the newest decision per
-case. A correction recorded under the same episode id is not compared with
-the decision it replaces, and later decisions are not held to the replaced
-one. The live lens, the replay and the witness agree.
+case: later decisions are not held to a replaced one. Step 90: a
+correction itself is judged against the decision it replaces, which leaves
+the pool only afterwards. The live lens, the replay and the witness agree.
 
 Run: pytest Tests/test_precedent_newest_per_case.py -q
 """
@@ -28,7 +28,7 @@ def _entry(row, identity):
     return row["decision_output"]["live_lenses"][identity]
 
 
-def test_a_correction_is_judged_without_the_decision_it_replaces(test_ledger, roster):  # noqa: F811
+def test_a_correction_is_judged_against_the_decision_it_replaces(test_ledger, roster):  # noqa: F811
     harness, spec = _harness(test_ledger, roster)
     try:
         _decide(harness, "N-1", 700, 0.40, 0.85, "approved")
@@ -36,13 +36,15 @@ def test_a_correction_is_judged_without_the_decision_it_replaces(test_ledger, ro
         identity = next(iter(original["decision_output"]["live_lenses"]))
         assert _entry(original, identity)["status"] == bp.STATUS_CONSISTENT
 
-        # the same case, corrected to a denial: not a break against itself
+        # the same case, corrected to a denial: a break against the approval
+        # it replaces (step 90), which a reviewer would have to sign off
         _decide(harness, "N-1", 700, 0.40, 0.85, "denied", replaces=original["current_hash"])
         _, corrected = _decisions(_chain())
         assert corrected["replaces_hash"] == original["current_hash"]
         entry = _entry(corrected, identity)
-        assert original["current_hash"] not in entry["against"]
-        assert entry["pool_size"] == 0
+        assert entry["status"] == bp.STATUS_BREAK_UNEXPLAINED
+        assert original["current_hash"] in entry["against"]
+        assert entry["pool_size"] == 1
 
         # a stronger applicant denied later is not held to the replaced approval
         _decide(harness, "N-2", 720, 0.35, 0.80, "denied")
