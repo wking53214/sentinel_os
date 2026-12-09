@@ -164,13 +164,16 @@ def decide(result: LoanResult, decisions: List[Dict[str, Any]],
            classify_outcome: Callable[[Dict[str, Any]], Optional[bool]]) -> ResultOutcome:
     """Pure: what to do with one readable, recognised result row, given the
     loan's governance decisions on the primary (each with current_hash,
-    outcome_obligation, supersedes_hash) and the twin's obligations by id."""
+    outcome_obligation, supersedes_hash, replaces_hash) and the twin's
+    obligations by id. A decision another one replaces (a correction under
+    the same id, step 81) is no longer in force."""
     def outcome(status, detail="", **kw):
         return ResultOutcome(result.loan_id, result.line, status, detail, **kw)
 
     if not decisions:
         return outcome(STATUS_UNKNOWN_LOAN, "no governance decision recorded under this id")
-    superseded = {d.get("supersedes_hash") for d in decisions if d.get("supersedes_hash")}
+    superseded = {d.get(key) for d in decisions
+                  for key in ("supersedes_hash", "replaces_hash") if d.get(key)}
     live = [d for d in decisions if d["current_hash"] not in superseded]
     if len(live) != 1:
         return outcome(STATUS_AMBIGUOUS,
@@ -218,7 +221,7 @@ def fetch_decisions(ledger_conn, loan_ids: Iterable[str]) -> Dict[str, List[Dict
     with ledger_conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
         cur.execute("""
             SELECT input_data->>'episode_id' AS loan_id, current_hash,
-                   outcome_obligation, supersedes_hash
+                   outcome_obligation, supersedes_hash, replaces_hash
             FROM ledger_entries
             WHERE record_kind = 'governance_decision'
               AND input_data->>'episode_id' = ANY(%s)

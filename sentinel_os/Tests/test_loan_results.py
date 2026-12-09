@@ -204,3 +204,36 @@ def test_a_loan_on_two_rows_is_reported_not_resolved_twice(test_ledger, twin):
         assert [o.status for o in outcomes] == [lr.STATUS_UNREADABLE] * 2
     finally:
         test_ledger.pool.putconn(conn)
+
+
+def test_step_83_a_replaced_decision_is_not_live():
+    newer = dict(DECISION, current_hash="h2", replaces_hash="h1")
+    held = {"h2:loan_performance": dict(OPEN, obligation_id="h2:loan_performance")}
+    o = lr.decide(_result(), [dict(DECISION, replaces_hash=None), newer], held, CLASSIFY)
+    assert o.status == lr.STATUS_RESOLVE and o.obligation_id == "h2:loan_performance"
+
+
+def test_step_83_a_corrected_loan_resolves_against_its_correction(test_ledger):
+    test_ledger.append_decision(GovernanceDecisionRecord(
+        action_type="governance_decision", node="mortgage",
+        cassette_version="mortgage:mortgage-v1:1.0.3",
+        input_data={"episode_id": "L-9", "issue_count": 0, "governance_trigger": 1},
+        policy_parameters={"governance_trigger": 1}, reasoning="stub", output={"approved": True},
+        outcome_obligation="loan_performance@3y"))
+    first = test_ledger.get_entries(limit=1)[0]["current_hash"]
+    test_ledger.append_decision(GovernanceDecisionRecord(
+        action_type="governance_decision", node="mortgage",
+        cassette_version="mortgage:mortgage-v1:1.0.3",
+        input_data={"episode_id": "L-9", "issue_count": 0, "governance_trigger": 1},
+        policy_parameters={"governance_trigger": 1}, reasoning="stub", output={"approved": True},
+        outcome_obligation="loan_performance@3y", replaces_hash=first))
+    second = test_ledger.get_entries(limit=1)[0]["current_hash"]
+    conn = test_ledger.pool.getconn()
+    try:
+        [one, two] = lr.fetch_decisions(conn, ["L-9"])["L-9"]
+    finally:
+        test_ledger.pool.putconn(conn)
+    assert one["replaces_hash"] is None and two["replaces_hash"] == first
+    held = {f"{second}:loan_performance": dict(OPEN, obligation_id=f"{second}:loan_performance")}
+    o = lr.decide(_result(loan_number="L-9"), [one, two], held, CLASSIFY)
+    assert o.status == lr.STATUS_RESOLVE and o.obligation_id == f"{second}:loan_performance"
