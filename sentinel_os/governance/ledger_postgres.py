@@ -15,6 +15,10 @@ from canonical_fields import (CONTRACT_CANONICAL_FIELDS,
                               ATTESTATION_POLICY_RECORD_KIND,
                               FLOOR_POLICY_RECORD_KIND,
                               REVIEWER_REVOCATION_RECORD_KIND,
+                              BAR_COMMITMENT_RECORD_KIND,
+                              BAR_NOTICE_RECORD_KIND,
+                              BAR_RECORD_KINDS,
+                              BAR_ROSTER_RECORD_KIND,
                               attestation_policy_canonical)
 from cns.gate import GateOutcome, GatePosition, subject_digest as cns_subject_digest
 import os as _os_for_anchor  # noqa: E402  (aliased below; see _head_anchor_path)
@@ -44,7 +48,7 @@ from .authorized_by_attestation import (
 )
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from psycopg2.pool import SimpleConnectionPool
 
 #: The one way a governance decision may reach the ledger without the episode
@@ -183,6 +187,39 @@ def gate_outcome_of(output: Dict[str, Any]) -> str:
             outcome = GateOutcome.PASS if output[key] is True else GateOutcome.TERMINAL_BREACH
             return outcome.value
     return GateOutcome.TERMINAL_BREACH.value
+
+BAR_PINNED_KEYS_ENV = "ICEBERG_BAR_PINNED_KEYS"
+
+
+def bar_pinned_keys(counterparty: str) -> Dict[str, Any]:
+    """The signer and twin public keys, the genesis reviewer roster and the
+    watched lens pinned for `counterparty`'s bar chain, from
+    ICEBERG_BAR_PINNED_KEYS: JSON mapping each counterparty to {"signer":
+    <base64 key>, "witness": <base64 key>, "roster": {<reviewer>: <base64
+    key>, ...}, "lens": <lens identity of the counterparty>}. Read when an
+    entry is recorded. There is no default: unset, unreadable, or without
+    both keys, a roster and a lens for this counterparty, it raises and
+    nothing is recorded."""
+    raw = os.environ.get(BAR_PINNED_KEYS_ENV, "")
+    try:
+        pinned = json.loads(raw) if raw.strip() else {}
+    except ValueError:
+        raise ValueError(f"record_bar_entry: {BAR_PINNED_KEYS_ENV} is not JSON") from None
+    keys = pinned.get(counterparty) if isinstance(pinned, dict) else None
+    if (not isinstance(keys, dict)
+            or not all(isinstance(keys.get(k), str) and keys[k].strip() for k in ("signer", "witness"))):
+        raise ValueError(f"record_bar_entry: no signer and twin keys are pinned for "
+                         f"{counterparty!r} in {BAR_PINNED_KEYS_ENV}; nothing recorded")
+    from bar_proofs import identity_counterparty, roster_problem
+    if roster_problem(keys.get("roster")):
+        raise ValueError(f"record_bar_entry: no genesis roster is pinned for {counterparty!r} "
+                         f"in {BAR_PINNED_KEYS_ENV}; nothing recorded")
+    if identity_counterparty(keys.get("lens")) != counterparty:
+        raise ValueError(f"record_bar_entry: no watched lens is pinned for {counterparty!r} "
+                         f"in {BAR_PINNED_KEYS_ENV}; nothing recorded")
+    return {"signer": keys["signer"].strip(), "witness": keys["witness"].strip(),
+            "roster": dict(keys["roster"]), "lens": keys["lens"]}
+
 
 class PostgreSQLLedger:
     """Production ledger backed by PostgreSQL"""
@@ -1055,6 +1092,206 @@ class PostgreSQLLedger:
                 revoked.append(data["reviewer"])
         return revoked
 
+    def record_bar_entry(self, entry: Dict[str, Any], authorized_by: str) -> Dict[str, Any]:
+        """Append one signed entry of a counterparty's bar chain
+        (Precedent Transparency, bar_proofs.py): a commitment, a notice or a
+        roster change.
+
+        The entry is stored whole and hashed through the shared fixed form
+        in canonical_fields, so verify_chain and the twin recompute it with
+        no per-kind code. Refused unless it is the next entry of that
+        counterparty's chain: numbered one past the last, linked to its
+        digest, with an honest digest of its own. And refused unless the
+        counterparty's whole chain, ending with it, passes
+        bar_proofs.check_chain under the signer and twin keys pinned for
+        that counterparty in the ledger's own configuration
+        (ICEBERG_BAR_PINNED_KEYS); with no keys pinned for it, nothing is
+        recorded (RT-13). Both checks run under the append lock, and the
+        chain is read from its tail only: the last commitment and the entries
+        after it, folded by the same per-entry step as check_chain (round 6,
+        lock step). `authorized_by` names the signer service.
+        """
+        from bar_proofs import (COMMITMENT_SCHEMA, NOTICE_SCHEMA,  # lazy: cold path
+                                ROSTER_SCHEMA, check_entry, counterparty_problem, entry_digest,
+                                pins_problem)
+        if not isinstance(authorized_by, str) or not authorized_by.strip():
+            raise ValueError("record_bar_entry requires authorized_by")
+        kinds = {COMMITMENT_SCHEMA: BAR_COMMITMENT_RECORD_KIND,
+                 NOTICE_SCHEMA: BAR_NOTICE_RECORD_KIND, ROSTER_SCHEMA: BAR_ROSTER_RECORD_KIND}
+        if not isinstance(entry, dict) or entry.get("schema") not in kinds:
+            raise ValueError("record_bar_entry: not a bar commitment, notice or roster change")
+        counterparty, seq = entry.get("counterparty"), entry.get("seq")
+        if counterparty_problem(counterparty):
+            raise ValueError(f"record_bar_entry: {counterparty_problem(counterparty)}")
+        if entry_digest(entry) != entry.get("digest"):
+            raise ValueError("record_bar_entry: the entry's digest does not match its body")
+        pins = dict(bar_pinned_keys(counterparty), counterparty=counterparty)
+        problem = pins_problem(pins)
+        if problem:
+            raise ValueError(f"record_bar_entry: BAD_PINS: {problem}")
+
+        def next_entry_check(cursor) -> None:
+            # Runs under the ledger's append lock, so two writers cannot both
+            # pass it for the same position (RT-12).
+            state, expected_seq, broken = self._bar_tail_with(cursor, counterparty, pins)
+            if broken:
+                raise ValueError(f"record_bar_entry: {broken}")
+            expected_prev = state["prev"]
+            if seq != expected_seq or entry.get("prev_digest") != expected_prev:
+                raise ValueError(
+                    f"record_bar_entry: not the next entry of {counterparty}'s bar chain "
+                    f"(expected seq {expected_seq} after {expected_prev[:16]})")
+            broken = check_entry(state, entry, expected_seq, pins)
+            if broken:
+                raise ValueError(f"record_bar_entry: {broken}")
+        kind = kinds[entry["schema"]]
+        identity = entry.get("lens_identity") or entry.get("to_identity") or counterparty
+        return self._append_contract_row(
+            record_kind=kind, cassette_version=str(identity),
+            canonical_extra={"bar_counterparty": counterparty, "seq": seq, "entry": entry},
+            finding=None, node="bar_signer",
+            reason=f"{kind} {seq} for {counterparty}",
+            cassette_hash=None, authorized_by=authorized_by,
+            precheck=next_entry_check)
+
+    def _bar_chain_with(self, cursor, counterparty: str) -> List[Dict[str, Any]]:
+        cursor.execute("""
+            SELECT data FROM ledger_entries
+            WHERE record_kind = ANY(%s) AND data->>'bar_counterparty' = %s
+            ORDER BY id ASC
+        """, (list(BAR_RECORD_KINDS), counterparty))
+        return [self._as_json(raw)["entry"] for (raw,) in cursor.fetchall()]
+
+    def _bar_tail_with(self, cursor, counterparty: str, pins: Dict[str, Any]) -> tuple:
+        """The state check_entry leaves after the chain so far, the number of
+        entries (the position of the next one), and the first problem found
+        in the stored tail, or None. Read from the tail only (round 6, lock
+        step): the last commitment, the roster in force at it, and the
+        entries after it, which are notices and roster changes. Everything
+        before the last commitment was checked when it was recorded, by this
+        same step, so it is not read again."""
+        from bar_proofs import check_entry, initial_state  # lazy: cold path
+        cursor.execute("""
+            SELECT id, data FROM ledger_entries
+            WHERE record_kind = %s AND data->>'bar_counterparty' = %s
+            ORDER BY id DESC LIMIT 1
+        """, (BAR_COMMITMENT_RECORD_KIND, counterparty))
+        found = cursor.fetchone()
+        state, position, start = initial_state(), 0, 0
+        if found is not None:
+            start, raw = found
+            last = self._as_json(raw)["entry"]
+            roster = last.get("roster")
+            if roster is None:
+                # a commitment may name no roster; the one in force is the last named
+                cursor.execute("""
+                    SELECT data FROM ledger_entries
+                    WHERE record_kind = ANY(%s) AND data->>'bar_counterparty' = %s
+                      AND id < %s AND data->'entry'->>'roster' IS NOT NULL
+                    ORDER BY id DESC LIMIT 1
+                """, (list(BAR_RECORD_KINDS), counterparty, start))
+                earlier = cursor.fetchone()
+                roster = self._as_json(earlier[0])["entry"]["roster"] if earlier else None
+            state = {"prev": last["digest"], "grid": last["grid"], "roster": roster,
+                     "lens": last["lens_identity"], "last_row": last["last_row_id"]}
+            position = last["seq"] + 1
+        cursor.execute("""
+            SELECT data FROM ledger_entries
+            WHERE record_kind = ANY(%s) AND data->>'bar_counterparty' = %s AND id > %s
+            ORDER BY id ASC
+        """, (list(BAR_RECORD_KINDS), counterparty, start))
+        for (raw,) in cursor.fetchall():
+            broken = check_entry(state, self._as_json(raw)["entry"], position, pins)
+            if broken:
+                return state, position, broken
+            position += 1
+        return state, position, None
+
+    def _bar_heads_with(self, cursor, live_lenses: Any) -> Dict[str, Dict[str, Any]]:
+        """{counterparty: {"seq", "digest"}} of the last bar chain entry of
+        each counterparty a live lens identity names, for those with a chain."""
+        if not isinstance(live_lenses, dict) or not live_lenses:
+            return {}
+        from regulatory_cassettes.binding_precedent import counterparty_of  # lazy: lens module
+        heads: Dict[str, Dict[str, Any]] = {}
+        for counterparty in sorted({counterparty_of(i) for i in live_lenses} - {None}):
+            cursor.execute("""
+                SELECT data FROM ledger_entries
+                WHERE record_kind = ANY(%s) AND data->>'bar_counterparty' = %s
+                ORDER BY id DESC LIMIT 1
+            """, (list(BAR_RECORD_KINDS), counterparty))
+            found = cursor.fetchone()
+            if found is not None:
+                entry = self._as_json(found[0])["entry"]
+                heads[counterparty] = {"seq": entry["seq"], "digest": entry["digest"]}
+        return heads
+
+    def _bar_not_current_with(self, cursor, counterparties: Any) -> List[str]:
+        """The counterparties, of `counterparties`, with a binding approval
+        under the lens in force that their last commitment does not hold:
+        recorded after its last_row_id. A decision stamped now is judged
+        against a bar that does not hold that approval (round 4, R4-4; owner
+        decision 3(a)). Round 6 (R6-1, R6-2; Step 47): only the lens in force
+        counts, since the watch is pinned and a commitment cannot name another
+        lens, so an approval under another lens of the counterparty neither
+        raises nor hides a flag. Round 6 (R6-4; Step 48): an approval counts
+        when the bar counts it (precedent_transparency.implied_binding, the
+        status and reason, not the recorded binding), with the bar-moving
+        reasons the last commitment's signed grid holds. Report mode never
+        blocks, so this is a flag on the decision, not a refusal."""
+        from bar_proofs import lens_now  # lazy: cold path
+        from precedent_transparency import implied_binding  # lazy: cold path
+        stale: List[str] = []
+        for counterparty in sorted(counterparties):
+            cursor.execute("""
+                SELECT id, data FROM ledger_entries
+                WHERE record_kind = %s AND data->>'bar_counterparty' = %s
+                ORDER BY id DESC LIMIT 1
+            """, (BAR_COMMITMENT_RECORD_KIND, counterparty))
+            found = cursor.fetchone()
+            if found is None:
+                continue
+            last_id, raw = found
+            last = self._as_json(raw)["entry"]
+            sealed_to = last.get("last_row_id")
+            sealed_to = sealed_to if isinstance(sealed_to, int) else 0
+            grid = last.get("grid")
+            profile = {"bar_moving_reasons": (grid.get("bar_moving_reasons") or [])
+                       if isinstance(grid, dict) else []}
+            # The lens in force: the chain from its last commitment on, folded.
+            cursor.execute("""
+                SELECT data FROM ledger_entries
+                WHERE record_kind = ANY(%s) AND data->>'bar_counterparty' = %s AND id >= %s
+                ORDER BY id ASC
+            """, (list(BAR_RECORD_KINDS), counterparty, last_id))
+            lens = lens_now([self._as_json(row)["entry"] for (row,) in cursor.fetchall()],
+                            counterparty)
+            if lens is None:
+                continue
+            cursor.execute("""
+                SELECT decision_output FROM ledger_entries
+                WHERE record_kind = 'governance_decision' AND id > %s
+                ORDER BY id ASC
+            """, (sealed_to,))
+            for (raw,) in cursor.fetchall():
+                lenses = (self._as_json(raw) or {}).get("live_lenses") if raw is not None else None
+                entry = lenses.get(lens) if isinstance(lenses, dict) else None
+                if (isinstance(entry, dict) and entry.get("outcome") == "favourable"
+                        and implied_binding(entry, profile)):
+                    stale.append(counterparty)
+                    break
+        return stale
+
+    def bar_chain(self, counterparty: str) -> List[Dict[str, Any]]:
+        """Every bar chain entry for `counterparty`, in row order. Read-only."""
+        conn = self.pool.getconn()
+        try:
+            chain = self._bar_chain_with(conn.cursor(), counterparty)
+            conn.rollback()
+        finally:
+            self.pool.putconn(conn)
+        return chain
+
     def floor_enforced_since(self, floor: str) -> Optional[int]:
         """The id of the floor_policy row from which `floor` is enforced on
         this chain now, or None when it is only reported. Read-only."""
@@ -1252,6 +1489,14 @@ class PostgreSQLLedger:
             raise ValueError(
                 "Governance decision rejected: output already carries a "
                 "'gate' entry; the ledger records the gate identity itself")
+        # The bar heads are stamped below, under the append lock, by the
+        # ledger; a caller-supplied entry is refused for the same reason as
+        # "gate" above (Precedent Transparency, RT-1).
+        for stamped in ("bar_heads", "bar_not_current"):
+            if stamped in record.output:
+                raise ValueError(
+                    f"Governance decision rejected: output already carries a "
+                    f"'{stamped}' entry; the ledger records the bar heads itself")
         output = dict(record.output)
         output["gate"] = {
             "name": record.cassette_version,
@@ -1358,6 +1603,19 @@ class PostgreSQLLedger:
                     )
 
             cursor.execute("SELECT pg_advisory_xact_lock(hashtext('ledger_entries'))")
+
+            # Precedent Transparency (RT-1): for each counterparty whose
+            # lens screened this decision and that has a bar chain, the last
+            # entry of that chain now, read under the lock so no bar entry
+            # can land between this read and this row. It rides in the
+            # hashed output, so the decided person's receipt carries the bar
+            # their decision was made against, and a slip must use it.
+            bar_heads = self._bar_heads_with(cursor, output.get("live_lenses"))
+            if bar_heads:
+                output["bar_heads"] = bar_heads
+                stale = self._bar_not_current_with(cursor, bar_heads)
+                if stale:
+                    output["bar_not_current"] = stale
 
             cursor.execute("""
                 SELECT current_hash FROM ledger_entries
@@ -2620,7 +2878,8 @@ class PostgreSQLLedger:
                              finding: Optional[Dict[str, Any]],
                              node: str, reason: str,
                              cassette_hash: Optional[str],
-                             authorized_by: Optional[str]) -> Dict[str, Any]:
+                             authorized_by: Optional[str],
+                             precheck: Optional[Callable[[Any], None]] = None) -> Dict[str, Any]:
         """Shared append path for the four contract record kinds.
 
         One function rather than four near-identical bodies, because
@@ -2635,11 +2894,17 @@ class PostgreSQLLedger:
         are stored verbatim in the data JSONB under the same names, so
         both other recompute sites rebuild them by copying keys out of
         data with no per-kind mapping table to get wrong.
+
+        `precheck`, when given, is called with the cursor once the append
+        lock is held and before anything is read or written; raising from it
+        refuses the row.
         """
         conn = self.pool.getconn()
         try:
             cursor = conn.cursor()
             cursor.execute("SELECT pg_advisory_xact_lock(hashtext('ledger_entries'))")
+            if precheck is not None:
+                precheck(cursor)
             cursor.execute("""
                 SELECT current_hash FROM ledger_entries ORDER BY id DESC LIMIT 1
             """)
