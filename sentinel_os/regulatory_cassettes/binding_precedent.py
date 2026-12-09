@@ -587,15 +587,17 @@ def _row_episode(row: Mapping[str, Any]) -> Optional[str]:
 def _pool_steps(rows: Iterable[Mapping[str, Any]], identity: str
                 ) -> Iterable[Tuple[Optional[str], Optional[Dict[str, Any]]]]:
     """(episode, pool entry or None) for each row this lens screened, in row
-    order. A row with an episode replaces every earlier entry for the same
-    episode (a correction recorded under the same id), whether or not it is
-    itself comparable, so the pool holds only the newest decision per case."""
+    order. A comparable row with an episode replaces every earlier entry for
+    the same episode (a correction recorded under the same id), so the pool
+    holds only the newest comparable decision per case. A row this lens could
+    not compare replaces nothing (step 98): a correction that drops a factor
+    does not take a precedent out of the pool."""
     for row in rows:
         entry = entry_of_row(row, identity)
         if entry is None:
             continue
         if entry.get("status") == STATUS_NOT_COMPARABLE:
-            yield _row_episode(row), None
+            yield None, None
             continue
         yield _row_episode(row), {
             "hash": row.get("current_hash"), "bands": entry["bands"],
@@ -624,7 +626,7 @@ def _replaced(pool: List[Dict[str, Any]], episode: Optional[str], current: Any
 def precedents_from_rows(rows: Iterable[Mapping[str, Any]], identity: str
                          ) -> List[Dict[str, Any]]:
     """The pool: every comparable entry under this identity, in row order,
-    only the newest decision per episode."""
+    only the newest comparable decision per episode."""
     pool: List[Dict[str, Any]] = []
     held: set = set()           # episodes with an entry in the pool
     for episode, entry in _pool_steps(rows, identity):
@@ -973,12 +975,15 @@ def recheck_rows(rows: Iterable[Mapping[str, Any]], identity: str,
                          "review_signature": expected.get("review_signature"),
                          "episode": episode})
         finally:
-            if episode in pool_episodes:        # only a correction pays for the scan
-                pool = _replaced(pool, episode, row.get("current_hash"))
-            if episode is not None and pool and pool[-1]["hash"] == row.get("current_hash"):
-                pool_episodes.add(episode)
-            else:
-                pool_episodes.discard(episode)
+            # a row the lens could not compare replaces nothing (step 98)
+            if recorded.get("status") != STATUS_NOT_COMPARABLE:
+                if episode in pool_episodes:    # only a correction pays for the scan
+                    pool = _replaced(pool, episode, row.get("current_hash"))
+                if (episode is not None and pool
+                        and pool[-1]["hash"] == row.get("current_hash")):
+                    pool_episodes.add(episode)
+                else:
+                    pool_episodes.discard(episode)
     return {"ok": not mismatches, "checked": checked, "mismatches": mismatches}
 
 

@@ -77,3 +77,18 @@ def test_step_91_without_a_correction_nothing_is_rescanned(monkeypatch):
     book.decide(MIDDLE, "deny", subject="case-0")
     bp.precedents_from_rows(book.rows, book.lens.identity)
     assert calls == ["case-0"]
+
+
+def test_step_98_a_correction_the_lens_cannot_compare_leaves_the_precedent_standing(roster):  # noqa: F811
+    profile, _ = roster
+    book = CaseBook(profile)
+    book.decide(MIDDLE, "approve", subject="middle")
+    partial = {name: value for name, value in MIDDLE.items() if name != "dti"}
+    corrected = book.decide(partial, "deny", subject="middle")
+    assert corrected["status"] == bp.STATUS_NOT_COMPARABLE
+    # the approval still binds: a stronger applicant denied later breaks with it
+    later = book.decide(STRONG, "deny", subject="strong")
+    assert later["status"] == bp.STATUS_BREAK_UNEXPLAINED and later["against"] == ["h0"]
+    assert [p["hash"] for p in bp.precedents_from_rows(book.rows, book.lens.identity)] == [
+        "h0", "h2"]
+    assert bp.recheck_rows(book.rows, book.lens.identity, profile)["ok"] is True
