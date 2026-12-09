@@ -117,3 +117,10 @@ def test_step_65_an_obligation_with_the_sealed_horizon_is_exempt():
 def test_step_65_an_obligation_the_sealed_policy_contradicts_is_held(row):
     assert not recorded_without_governor(row)
     assert found([decision(1, "strict"), row]) == [2]
+
+
+def test_step_84_an_oversized_sealed_horizon_is_held_not_raised():
+    """Retest 9, D1: the sealed policy's own horizon too large for a float."""
+    row = _sealing("loan_performance@3y", 10 ** 400)
+    assert not recorded_without_governor(row)
+    assert found([decision(1, "strict"), row]) == [2]
