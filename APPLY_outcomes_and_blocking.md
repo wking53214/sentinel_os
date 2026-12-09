@@ -31,6 +31,9 @@ no customer yet. Builds on `APPLY_precedent_watch_only.md` (steps 47 to 73), who
 | 95 | Retest 10, D8: the episode digest uses plain JSON as before step 86 and falls back to text keys only when JSON cannot write or sort them, so int-keyed episodes keep their sealed digest and 1 and `"1"` stay apart wherever they could. |
 | 96 | Retest 10, D10: `loan_results.decide`'s docstring says only `replaces_hash` takes a decision out of force (an Item 6 supersession is its own row and is not read). |
 | 97 | Docs: this record, `COMPLIANCE.md`, the runbook. |
+| 98 | Retest 11, D1: a row the lens cannot compare replaces nothing in the pool, so a declared correction that leaves a factor out no longer takes the decision it corrects out of precedent. Live lens, replay, `precedents_from_rows` and `equal_footing.py` agree. |
+| 99 | Retest 11, D3: a declared correction whose content matches an earlier decision under its id and whose events are all that decision's own is a late redelivery, acked as a duplicate instead of dead-lettered as `correction_events_recorded`. |
+| 100 | Docs: this record, `COMPLIANCE.md`, the runbook. |
 
 ## Pre-existing tests edited (rule 6)
 
@@ -80,6 +83,17 @@ no customer yet. Builds on `APPLY_precedent_watch_only.md` (steps 47 to 73), who
     falls overdue; the loan's result stands on the replaced decision. A person decides what that obligation becomes.
 16. Step 93: the event id lookup and the write are not one transaction. An id recorded by another job in between is
     still refused by the unique index, as before step 93 (retried, then dead-lettered).
+17. Retest 11, D2: a reviewer's signature over the same case, bands, outcome and reason is the same bytes every time
+    (Ed25519 is deterministic and the signed payload has no nonce), so it is refused as `signature_reused` on a
+    correction that changes only something outside the bands. Another reviewer, or another reason, signs it. Kept:
+    it is the strict direction, and `Tests/test_precedent_correction_judged.py` asserts it.
+18. Retest 11, D3, without events: a declared correction carrying no events cannot be told from a late redelivery
+    of an earlier one (retest 10, D5 needs the first reading), so a late redelivery of an eventless correction is
+    recorded again and reverts the decision in force. With events, which the production intake requires, step 99
+    tells them apart.
+19. Retest 11, D4: a correction recorded under step 82's rule (judged without its own earlier decision) no longer
+    rechecks under step 90's. Steps 82 to 89 were never merged, so only a ledger built from this branch between
+    them could hold one.
 
 ## Independent retests
 
@@ -94,4 +108,9 @@ no customer yet. Builds on `APPLY_precedent_watch_only.md` (steps 47 to 73), who
   low-medium), D6 (one loan could carry two resolved results, low), D7, D8 and D9 (low), D10 (informational). D1 and
   D4 fixed in step 90, D3 in 91, D5 in 92, D2 in 93, D6 in 94, D8 in 95, D10 in 96; D7 and D9 recorded as known
   limits 13 and 14.
-- Steps 90 to 96 have not yet had an independent retest.
+- Retest 11 (December 9, 2026, at `effe686`): steps 90 to 96. 88 probes, 4 defects and 1 compatibility note, none
+  letting a decision past an enforced block: D1 (a not-comparable correction removed a binding precedent,
+  medium-low) fixed in step 98; D3 (a late redelivery of an earlier correction was not acked, low) fixed in step 99
+  for corrections with events; D2, D3 without events and D4 recorded as known limits 17 to 19. Every property it
+  confirmed for steps 90 to 96 still holds after steps 98 and 99.
+- Steps 98 and 99 have been checked against retest 11's own probes only.
