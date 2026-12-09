@@ -102,15 +102,33 @@ def episode_digest(episode: Episode) -> str:
         "outcome_reasons": list(episode.outcome_reasons),
         "attributes": episode.attributes,
     }
-    text = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
-                      default=_digest_text)
+    text = json.dumps(_text_keys(body), sort_keys=True, separators=(",", ":"),
+                      ensure_ascii=False, default=_digest_text)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _text_keys(value: Any) -> Any:
+    """Every mapping key as text, as JSON writes it for a number, bool or
+    None and as str() for anything else (a tuple key from a library caller),
+    so a key JSON cannot write, or keys of mixed types it cannot sort, do
+    not fail the decision's write. Keys that were text are unchanged."""
+    if isinstance(value, dict):
+        return {(key if isinstance(key, str)
+                 else json.dumps(key) if key is None or isinstance(key, (bool, int, float))
+                 else str(key)): _text_keys(item)
+                for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_text_keys(item) for item in value]
+    return value
 
 
 def _digest_text(value: Any) -> Any:
     """A value JSON has no form for (a Decimal or date from a library caller,
-    which the queue path never carries), in a form that is the same in every
-    process: a set as its sorted members' text, anything else as its text."""
+    which the queue path never carries), as text: a set as its sorted
+    members' text, anything else as str(). Stable across processes for
+    values whose text is (a Decimal, a date); not for an object whose text
+    is its default repr, which names a memory address. Text is not
+    distinct from a string: Decimal("300000") digests as "300000" does."""
     if isinstance(value, (set, frozenset)):
         return sorted(str(member) for member in value)
     return str(value)
