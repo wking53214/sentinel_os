@@ -525,10 +525,13 @@ class GovernanceHarnessJobAdapter:
             # A payload that says "correction": true is recorded instead,
             # as a new decision replacing the newest one under this id.
             try:
-                sealed = [d for d in self.harness.ledger.episode_decision_digests(
-                    episode.episode_id) if d is not None]
-                if (sealed and episode_digest(episode) not in sealed
-                        and payload.get(CORRECTION_KEY) is True):
+                digests = self.harness.ledger.episode_decision_digests(episode.episode_id)
+                sealed = [d for d in digests if d is not None]
+                # A declared correction is compared with the newest decision
+                # only: a change back to earlier content, or a correction of
+                # a decision that sealed no digest, is recorded, not dropped.
+                if (payload.get(CORRECTION_KEY) is True and digests
+                        and digests[-1] != episode_digest(episode)):
                     replaces_hash = self.harness.ledger.latest_episode_decision_hash(
                         episode.episode_id)
             except Exception:

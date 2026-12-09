@@ -53,3 +53,35 @@ def test_a_correction_for_an_episode_never_recorded_is_an_ordinary_decision(test
         assert row["replaces_hash"] is None
     finally:
         adapter.shutdown()
+
+
+def test_step_92_a_correction_back_to_earlier_content_is_recorded(test_ledger):
+    """Retest 10, defect 5: A, then B, then a correction back to A's content
+    was acked as a duplicate, leaving B in force."""
+    adapter = _adapter()
+    try:
+        adapter.process_call(_cut("K-4"))
+        assert adapter.process_call(_corrected("K-4", 200000.0))["error"] is None
+        back = dict(_cut("K-4"), **{CORRECTION_KEY: True})
+        assert adapter.process_call(back)["error"] is None
+        first, second, third = _decisions(_chain())
+        assert third["replaces_hash"] == second["current_hash"]
+        assert adapter.process_call(back)["error"] == "duplicate_sid"     # now the newest
+    finally:
+        adapter.shutdown()
+
+
+def test_step_92_a_correction_of_a_decision_with_no_digest_is_recorded(test_ledger, monkeypatch):
+    import governance_harness
+    adapter = _adapter()
+    try:
+        monkeypatch.setattr(governance_harness, "EPISODE_DIGEST_KEY", "not_the_digest")
+        adapter.process_call(_cut("K-5"))                    # as written before step 68
+        monkeypatch.undo()
+        assert adapter.harness.ledger.episode_decision_digests("K-5") == [None]
+        assert adapter.process_call(_cut("K-5", granted=200000.0))["error"] == "duplicate_sid"
+        assert adapter.process_call(_corrected("K-5", 200000.0))["error"] is None
+        first, second = _decisions(_chain())
+        assert second["replaces_hash"] == first["current_hash"]
+    finally:
+        adapter.shutdown()
