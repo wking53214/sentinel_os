@@ -226,6 +226,30 @@ python sentinel_os/obligation_sweep.py \
 
 `DERIVED` This is the procedure that produces the system's fairness evidence, and its execution depends entirely on an operator remembering to run it. An examiner asking whether cohort reviews are current is asking about operator diligence, not about an automated control.
 
+### Loan results and the outcome schedule
+
+`FACT` Every recorded mortgage decision owes a 3-year outcome, and nothing closes it except a recorded result. `loan_results.py` reads a results CSV from the servicing system (the id column, default `loan_number`, plus `resolution_type`, `resolution_date`, `outstanding_balance_at_resolution` and `recovery_amount`), finds each loan's live decision on the primary, and records the result on the twin. Only an open obligation with a resolution the cassette classifies (`paid_in_full`, `involuntary_closure`) is written; every other row is reported with why, and a re-run writes nothing new:
+
+```bash
+python sentinel_os/loan_results.py --results results.csv --provenance verified \
+  --ledger-dsn "postgresql://..." --receiver-url "http://twin:7001" \
+  --replica-id sentinel-primary-1 --dry-run
+```
+
+`FACT` `--provenance` is required: `verified` for results from the servicing system of record, `attested` for results someone vouches for, `estimated` only with `--method`. Forbearance and permanent modification are not results; a modification abandons the old obligation through `obligation_supersession.py`. The twin must have derived the obligation first (`POST /replica/{id}/obligations/derive`), or the loan is reported as not derived.
+
+`INTERPRETATION` A schedule, in order, since each step reads what the one before wrote. Nothing in this repository runs it; a deployment needs a scheduler (cron, a Kubernetes CronJob) to:
+
+| When | What | Why |
+|---|---|---|
+| Continuously | `twin_sync_worker.py` | Ships decisions to the twin |
+| Daily | `POST /replica/{id}/obligations/derive` | Opens the obligation for each shipped decision |
+| Daily | `obligation_supersession.py` | Abandons the obligations of modified loans |
+| On each servicing export (at least monthly) | `loan_results.py --dry-run`, review the reported rows, then without `--dry-run` | Closes obligations with real results |
+| Monthly, after the import | `obligation_sweep.py` | Runs the fairness dimensions over the resolved outcomes |
+
+`DERIVED` Without the import, every obligation becomes overdue at 3 years and the sweep has nothing resolved to test. Check `GET /replica/{id}/obligations` for `overdue` in its summary after each run.
+
 ### Binding Precedent lens (watch-only)
 
 `FACT` Off unless both variables are set. Each reviewer runs the keygen once; the private key file stays with that reviewer and only the public half goes into the roster the operator holds:
