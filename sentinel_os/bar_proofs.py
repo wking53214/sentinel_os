@@ -326,6 +326,21 @@ def counterparty_problem(name: Any) -> Optional[str]:
     return None
 
 
+def canonical_key(pub_b64: Any) -> Optional[bytes]:
+    """The 32 raw bytes of an Ed25519 public key written in its one canonical
+    base64 form, or None for anything else (wrong length, stray characters,
+    non-zero unused bits, whitespace)."""
+    if not isinstance(pub_b64, str):
+        return None
+    try:
+        raw = base64.b64decode(pub_b64, validate=True)
+    except ValueError:
+        return None
+    if len(raw) != 32 or base64.b64encode(raw).decode("ascii") != pub_b64:
+        return None
+    return raw
+
+
 def roster_problem(roster: Any) -> Optional[str]:
     """None when `roster` maps at least NOTICE_QUORUM reviewer names to
     public keys, each key under one name only."""
@@ -334,7 +349,13 @@ def roster_problem(roster: Any) -> Optional[str]:
     if not all(isinstance(n, str) and n.strip() and isinstance(k, str) and k
                for n, k in roster.items()):
         return "the roster has a nameless reviewer or a missing key"
-    if len(set(roster.values())) != len(roster):
+    # One Ed25519 key has several base64 spellings (the last character's unused
+    # bits and stray whitespace are ignored by the decoder), so a key must be
+    # written one way only, and duplicates are judged on the decoded bytes
+    # (round 7, R7-1).
+    if not all(canonical_key(k) is not None for k in roster.values()):
+        return "the roster has a key that is not written in its canonical form"
+    if len({canonical_key(k) for k in roster.values()}) != len(roster):
         return "the roster lists one key under two names"
     if len(roster) < NOTICE_QUORUM:
         return f"the roster has fewer than {NOTICE_QUORUM} reviewers"
