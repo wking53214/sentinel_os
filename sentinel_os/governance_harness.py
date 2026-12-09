@@ -546,9 +546,15 @@ class GovernanceHarness:
             ) from exc
 
         # Only if the conservation boundary accepted: persist to ledger
-        self.ledger_breaker.call(
+        written = self.ledger_breaker.call(
             self.ledger.append_decision, record, governance_params=params,
             episode=episode, observed_events=observed_events)
+        # A refusal inside the ledger's lock (a racing duplicate) comes back
+        # as a value, so the breaker above saw a normal call. Raised here,
+        # after it, so the decision is never reported as recorded.
+        from governance.ledger_postgres import DecisionBlocked, DecisionBlockedError
+        if isinstance(written, DecisionBlocked):
+            raise DecisionBlockedError(written)
 
     # ---- housekeeping ----
 
