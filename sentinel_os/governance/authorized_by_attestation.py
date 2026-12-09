@@ -144,12 +144,12 @@ ROTATION RUNBOOK
 2. Move the current key A into ``ICEBERG_LEDGER_ATTESTATION_KEYS_PREVIOUS``
    (append; keep everything already there).
 3. Set ``ICEBERG_LEDGER_ATTESTATION_KEY`` = B. Roll the fleet.
-4. New rows now carry ``abv2.<fp(B)>.…``; old rows verify via A from the
+4. New rows now carry ``abv2.<fp(B)>.…`` or ``abv3.<fp(B)>.…``; old rows verify via A from the
    PREVIOUS list. Confirm the cutover:
        SELECT split_part(authorized_by_sig, '.', 2) AS keyfp,
               count(*), max(timestamp)
        FROM ledger_entries
-       WHERE authorized_by_sig LIKE 'abv2.%'
+       WHERE authorized_by_sig LIKE 'abv%'
        GROUP BY 1;
    -- once no rows with fp(A) appear after the cutover instant, every writer
    has moved.

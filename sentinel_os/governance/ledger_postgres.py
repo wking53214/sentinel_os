@@ -712,7 +712,7 @@ class PostgreSQLLedger:
             # carries the signing key's fingerprint for rotation; a legacy
             # bare 64-hex digest still fits and still verifies. No index: this
             # column is read back alongside the row it attests, and the
-            # rotation dashboard query filters on a LIKE 'abv2.%' prefix. See
+            # rotation dashboard query filters on a LIKE 'abv%' prefix. See
             # governance/authorized_by_attestation.py.
             if "authorized_by_sig" not in existing_columns:
                 cursor.execute("""
