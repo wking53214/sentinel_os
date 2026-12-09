@@ -237,3 +237,19 @@ def test_step_83_a_corrected_loan_resolves_against_its_correction(test_ledger):
     held = {f"{second}:loan_performance": dict(OPEN, obligation_id=f"{second}:loan_performance")}
     o = lr.decide(_result(loan_number="L-9"), [one, two], held, CLASSIFY)
     assert o.status == lr.STATUS_RESOLVE and o.obligation_id == f"{second}:loan_performance"
+
+
+def test_step_94_a_result_recorded_before_a_correction_is_not_recorded_again():
+    first = lr.decide(_result(), [DECISION], {OPEN["obligation_id"]: OPEN}, CLASSIFY)
+    resolved = dict(OPEN, state="RESOLVED", resolved_value=first.resolved_value,
+                    favorable=True, resolved_at=first.resolved_at)
+    newer = dict(DECISION, current_hash="h2", replaces_hash="h1")
+    held = {OPEN["obligation_id"]: resolved,
+            "h2:loan_performance": dict(OPEN, obligation_id="h2:loan_performance")}
+    again = lr.decide(_result(), [dict(DECISION, replaces_hash=None), newer], held, CLASSIFY)
+    assert again.status == lr.STATUS_ALREADY_RESOLVED
+    assert again.obligation_id == "h1:loan_performance"
+    other = lr.decide(_result(resolution_type="involuntary_closure"),
+                      [dict(DECISION, replaces_hash=None), newer], held, CLASSIFY)
+    assert other.status == lr.STATUS_CONFLICT
+    assert other.obligation_id == "h1:loan_performance"

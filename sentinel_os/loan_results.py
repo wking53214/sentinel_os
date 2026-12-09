@@ -166,7 +166,8 @@ def decide(result: LoanResult, decisions: List[Dict[str, Any]],
     loan's governance decisions on the primary (each with current_hash,
     outcome_obligation, supersedes_hash, replaces_hash) and the twin's
     obligations by id. A decision another one replaces (a correction under
-    the same id, step 81) is no longer in force."""
+    the same id, step 81) is no longer in force, but a result already
+    recorded against it stands: it is not recorded again (step 94)."""
     def outcome(status, detail="", **kw):
         return ResultOutcome(result.loan_id, result.line, status, detail, **kw)
 
@@ -188,6 +189,16 @@ def decide(result: LoanResult, decisions: List[Dict[str, Any]],
         return outcome(STATUS_NO_OBLIGATION, f"unreadable declaration: {exc}")
     obligation_id = f"{decision['current_hash']}:{rule.kind}"
     held = obligations.get(obligation_id)
+    # A loan has one result. If it was already recorded against a decision
+    # this one replaced (a correction made after the loan resolved), it is
+    # not recorded a second time against the correction.
+    earlier = [f"{d['current_hash']}:{rule.kind}" for d in decisions
+               if d["current_hash"] in superseded
+               and obligations.get(f"{d['current_hash']}:{rule.kind}", {}).get("state")
+               == OUTCOME_RESOLVED]
+    if earlier and (held is None or held.get("state") != OUTCOME_RESOLVED):
+        obligation_id = earlier[0]
+        held = obligations[obligation_id]
     if held is None:
         return outcome(STATUS_NOT_DERIVED, "the twin has not derived this obligation yet",
                        obligation_id=obligation_id)
