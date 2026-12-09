@@ -132,7 +132,10 @@ def _obligation_allowed(obligation: Any, policy: Any) -> bool:
     if spec is None:
         return True
     days = spec.get("value") if isinstance(spec, dict) else None
-    return type(days) is int and rule.horizon_seconds == days * 86400.0
+    try:
+        return type(days) is int and rule.horizon_seconds == days * 86400.0
+    except OverflowError:   # a sealed horizon too large to compare is not this one
+        return False
 
 
 def strictness_floor_findings(rows: Iterable[Mapping[str, Any]]

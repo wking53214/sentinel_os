@@ -93,16 +93,19 @@ undone.
     application resubmitted with a cut) is never governed. Since steps 69 and 71 it is refused out loud: while the
     queue holds that id, `POST /submit-decision` answers 409 `episode_conflict`; after that, the worker dead-letters
     it as `episode_conflict`. A row written before step 68 sealed no digest, so a changed resubmission against it
-    still reads as a duplicate. A changed decision still needs a new episode id; nothing links it to the first.
+    still reads as a duplicate. Since step 81 (`APPLY_outcomes_and_blocking.md`), a changed decision declared as
+    `"correction": true` is recorded as replacing the first; undeclared, it still needs a new episode id.
 12. For a decision recorded without a governor the worker's job result says `governance_approved` false (no governor
     approved it), while its row seals `approved` true and the gate outcome pass (the gate let it through). Both are
     true; read `governed` false on the row to tell them apart.
 13. Nothing checks that a recorded decision owes its outcome: on a cassette that declares outcome obligations, a row
     written with no obligation, governed or not, verifies clean and derives none, so "track every approval" cannot be
-    checked from the rows alone (retest 7, D3, low; true before step 63 for governed rows too).
+    checked from the rows alone (retest 7, D3, low; true before step 63 for governed rows too). Addressed by step 76
+    (`APPLY_outcomes_and_blocking.md`): `verify_chain` reports such a row under `unobligated`.
 14. The cohort sweep cannot tell governed from ungoverned decisions: with the lens inserted, below-trigger approvals
     join the same domain and obligation-kind cohort, and nothing on the obligation or the cohort review says which is
     which, so reviews with and without the lens cover different populations under one key (retest 7, D4, low).
+    Step 77 (`APPLY_outcomes_and_blocking.md`) records each review's `governance_split`; the findings are not split.
 15. The floor ties a below-trigger row's obligation to the horizon its sealed policy seals (`outcome_horizon_days`),
     not to its kind, which no policy seals: `other_kind@3y` on a mortgage row is still exempt. A cassette that seals
     no horizon is checked only for a readable declaration.

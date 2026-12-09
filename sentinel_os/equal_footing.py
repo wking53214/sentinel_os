@@ -129,6 +129,8 @@ def statement_payload(rows: Iterable[Mapping[str, Any]], decision_hash: str,
             + ", ".join(str(m["hash"]) for m in recheck["mismatches"])
             + " no longer follow(s) from the rows before")
 
+    # the pool this decision was judged against: the rows before it, the
+    # newest comparable decision per case, its own earlier decision included
     pool = bp.precedents_from_rows(rows[:index], identity)
     bands = own["bands"]
     no_stronger_favoured = [p for p in pool if p["outcome"] == bp.OUTCOME_FAVOURABLE
