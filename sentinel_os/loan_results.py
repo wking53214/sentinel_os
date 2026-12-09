@@ -167,7 +167,11 @@ def decide(result: LoanResult, decisions: List[Dict[str, Any]],
     outcome_obligation, supersedes_hash, replaces_hash) and the twin's
     obligations by id. A decision another one replaces (a correction under
     the same id, step 81) is no longer in force, but a result already
-    recorded against it stands: it is not recorded again (step 94)."""
+    recorded against it stands: it is not recorded again (step 94).
+    supersedes_hash is never set on a governance decision (an Item 6
+    supersession is its own decision_supersession row, which opens no
+    obligation and is not read here), so a decision a person superseded
+    keeps tracking the loan; only replaces_hash takes one out of force."""
     def outcome(status, detail="", **kw):
         return ResultOutcome(result.loan_id, result.line, status, detail, **kw)
 
