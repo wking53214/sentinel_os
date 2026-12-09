@@ -46,7 +46,7 @@ approved-but-reduced — not just formal denials).
 
 ## The cassettes in this directory
 
-- `ivr_cassette.py` — the **full-capability example**: the domain
+- `ivr_cassette.py`, the **full-capability example**: the domain
   that happens to enable the most capabilities (telephony, routing,
   self-healing). The kernel's `GovernanceHarness` refuses it because it
   declares telephony, so it is the negative fixture, not the reference
