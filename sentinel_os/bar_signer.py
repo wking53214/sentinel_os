@@ -326,7 +326,9 @@ class BarSigner:
                        retracted_cells: Optional[Iterable[Sequence[int]]] = None
                        ) -> Dict[str, Any]:
         """The terms reviewers sign. By default every cell the last
-        commitment covers is retracted."""
+        commitment covers is retracted. Operating rule (R6-3, limit 21): no
+        decision is in flight between this call and record_notice, or its
+        person reads LENS_NOT_IN_FORCE."""
         self._own_lens(from_identity)
         self._own_lens(to_identity)
         chain = self.chain()
