@@ -46,10 +46,12 @@ approved-but-reduced — not just formal denials).
 
 ## The cassettes in this directory
 
-- `ivr_cassette.py` — the **reference implementation**: the domain
+- `ivr_cassette.py`, the **full-capability example**: the domain
   that happens to enable the most capabilities (telephony, routing,
-  self-healing). A reference, not a
-  template other domains contort into.
+  self-healing). The kernel's `GovernanceHarness` refuses it because it
+  declares telephony, so it is the negative fixture, not the reference
+  for new domains (`mortgage_cassette.py` and `banking_cassette.py` are).
+  It is not a template other domains contort into.
 - `banking_cassette.py` — first cassette to use the split honestly:
   routing + self_healing, **no** telephony (no real banking call
   data exists yet, so the capability is off rather than faked).

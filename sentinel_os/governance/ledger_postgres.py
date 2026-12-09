@@ -50,6 +50,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from psycopg2.pool import SimpleConnectionPool
+import psycopg2.errors
 
 #: The one way a governance decision may reach the ledger without the episode
 #: it was judged from. Development machines and the test suite only: the
@@ -172,6 +173,52 @@ class GovernanceDecisionRecord:
     #   as `cost` on its decision dicts -- passed straight through, never
     #   recomputed here. None for a decision that never called the API.
     ai_cost: Optional[Dict[str, Any]] = None
+
+
+# A decision write the ledger refused inside its own lock (see
+# PostgreSQLLedger._decision_block). Each refusal leaves a chained note, so
+# the chain shows that an attempt was made and what stopped it.
+BLOCKED_ATTEMPT_ACTION = "decision_attempt_blocked"
+BLOCKED_DUPLICATE = "duplicate_original"   # the episode already has its original decision
+BLOCKED_REPLACED = "already_replaced"      # another decision already replaced that one
+
+# The episode-uniqueness backstop indexes created at boot (see the schema
+# setup). Partial: rows with no episode id never collide.
+_EPISODE_UNIQUE_INDEXES = (
+    ("idx_unique_original_decision",
+     "CREATE UNIQUE INDEX IF NOT EXISTS idx_unique_original_decision "
+     "ON ledger_entries ((input_data->>'episode_id')) "
+     "WHERE record_kind = 'governance_decision' AND replaces_hash IS NULL;"),
+    ("idx_unique_replaced_decision",
+     "CREATE UNIQUE INDEX IF NOT EXISTS idx_unique_replaced_decision "
+     "ON ledger_entries (replaces_hash) "
+     "WHERE record_kind = 'governance_decision' AND replaces_hash IS NOT NULL;"),
+)
+
+
+@dataclass(frozen=True)
+class DecisionBlocked:
+    """What append_decision returns when it refused the write. Falsy, so a
+    caller that tests the return value reads it as "not recorded". It is a
+    return, not a raise, because a refused duplicate is a normal outcome of a
+    race and must not count as a ledger failure against the circuit breaker."""
+    reason: str
+    episode_id: str
+    existing_hash: Optional[str]
+    note_hash: str
+
+    def __bool__(self) -> bool:
+        return False
+
+
+class DecisionBlockedError(Exception):
+    """Raised by the harness (not the ledger) when append_decision returned a
+    DecisionBlocked, after the breaker has seen the call succeed."""
+
+    def __init__(self, blocked: "DecisionBlocked"):
+        self.blocked = blocked
+        super().__init__(
+            f"decision for episode {blocked.episode_id} refused: {blocked.reason}")
 
 
 def gate_outcome_of(output: Dict[str, Any]) -> str:
@@ -724,6 +771,34 @@ class PostgreSQLLedger:
                         ON ledger_entries ((input_data->>'event_id'))
                         WHERE record_kind = 'observed_event';
                 """)
+            # Episode uniqueness backstop, same posture as the two above:
+            # append_decision refuses a duplicate under its lock (see
+            # _decision_block); these indexes catch any writer that skips
+            # that path. One original decision per episode id, and each
+            # decision replaced at most once. A ledger that already holds
+            # such duplicates cannot take the index: boot goes on, warns,
+            # and the lock check still refuses new ones. What to do about
+            # the old duplicates is an owner decision, never made here.
+            for index_name, index_ddl in _EPISODE_UNIQUE_INDEXES:
+                cursor.execute(
+                    "SELECT 1 FROM pg_indexes WHERE schemaname = 'public' "
+                    "AND tablename = 'ledger_entries' AND indexname = %s;",
+                    (index_name,))
+                if cursor.fetchone() is not None:
+                    continue
+                cursor.execute("SAVEPOINT episode_unique_index;")
+                try:
+                    cursor.execute(index_ddl)
+                except psycopg2.errors.UniqueViolation:
+                    cursor.execute("ROLLBACK TO SAVEPOINT episode_unique_index;")
+                    import sys
+                    print(
+                        f"WARNING: ledger_entries already holds duplicate governance "
+                        f"decisions, so {index_name} was not created. New duplicates are "
+                        f"still refused under the ledger lock. Find the existing ones with "
+                        f"find_episode_duplicates().", file=sys.stderr, flush=True)
+                else:
+                    cursor.execute("RELEASE SAVEPOINT episode_unique_index;")
             # Item 10: timestamp column made timezone-aware. The original
             # TIMESTAMP (no zone) column stored CURRENT_TIMESTAMP under
             # whatever timezone the Postgres session happened to be
@@ -1400,10 +1475,82 @@ class PostgreSQLLedger:
         finally:
             self.pool.putconn(conn)
     
+    @staticmethod
+    def _decision_block(cursor, record: GovernanceDecisionRecord) -> Optional[Tuple[str, str, str]]:
+        """(reason, episode_id, existing_hash) when this decision may not be
+        written, else None. Called with the ledger lock held, so the answer
+        cannot change before the insert. A record with no episode id is not
+        an episode decision and is never blocked here."""
+        episode_id = record.input_data.get("episode_id")
+        if not isinstance(episode_id, str) or not episode_id:
+            return None
+        if record.replaces_hash is None:
+            cursor.execute(
+                "SELECT current_hash FROM ledger_entries "
+                "WHERE record_kind = 'governance_decision' "
+                "AND input_data->>'episode_id' = %s AND replaces_hash IS NULL "
+                "ORDER BY id LIMIT 1;", (episode_id,))
+            reason = BLOCKED_DUPLICATE
+        else:
+            cursor.execute(
+                "SELECT current_hash FROM ledger_entries "
+                "WHERE record_kind = 'governance_decision' AND replaces_hash = %s "
+                "ORDER BY id LIMIT 1;", (record.replaces_hash,))
+            reason = BLOCKED_REPLACED
+        row = cursor.fetchone()
+        return None if row is None else (reason, episode_id, row[0])
+
+    def _record_blocked_attempt(self, conn, cursor, record: GovernanceDecisionRecord,
+                                reason: str, episode_id: str,
+                                existing_hash: str) -> "DecisionBlocked":
+        """Chain a note that a decision write was refused, in the same
+        transaction and under the same lock as the refusal, so the refusal
+        and its note stand or fall together. A base row (the same canonical
+        form append() writes), so every verifier already recomputes it; the
+        detail rides in the hashed data. Never a new column."""
+        cursor.execute("SELECT current_hash FROM ledger_entries ORDER BY id DESC LIMIT 1")
+        head = cursor.fetchone()
+        previous_hash = head[0] if head else "genesis"
+        note = {
+            "record_kind": BLOCKED_ATTEMPT_ACTION,
+            "parameter_changed": False,
+            "blocked_as": reason,
+            "episode_id": episode_id,
+            "existing_decision_hash": existing_hash,
+            "attempted_replaces_hash": record.replaces_hash,
+            "attempted_output": record.output,
+        }
+        note = json.loads(json.dumps(note, sort_keys=True, default=str))
+        text = (f"decision write refused ({reason}) for episode {episode_id}; "
+                f"the decision already on the chain is {existing_hash}")
+        canonical_entry = {
+            "action_type": BLOCKED_ATTEMPT_ACTION,
+            "node": record.node,
+            "previous_value": None,
+            "applied_value": None,
+            "reason": text,
+            "data": note,
+            "previous_hash": previous_hash,
+        }
+        current_hash = hashlib.sha256(
+            json.dumps(canonical_entry, sort_keys=True, default=str).encode()
+        ).hexdigest()
+        cursor.execute("""
+            INSERT INTO ledger_entries
+            (action_type, node, previous_value, applied_value, reason,
+             previous_hash, current_hash, data)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+        """, (BLOCKED_ATTEMPT_ACTION, record.node, None, None, text,
+              previous_hash, current_hash, json.dumps(note)))
+        conn.commit()
+        self._anchor_head(conn)
+        return DecisionBlocked(reason=reason, episode_id=episode_id,
+                               existing_hash=existing_hash, note_hash=current_hash)
+
     def append_decision(self, record: GovernanceDecisionRecord,
                        governance_params: Optional[Any] = None,
                        observed_events: "Optional[Any]" = None,
-                       episode: "Optional[Any]" = None) -> bool:
+                       episode: "Optional[Any]" = None) -> "bool | DecisionBlocked":
         """Append one structured governance decision (transaction).
 
         MANDATORY CONSERVATION BOUNDARY, enforced here and not only in the
@@ -1603,6 +1750,14 @@ class PostgreSQLLedger:
                     )
 
             cursor.execute("SELECT pg_advisory_xact_lock(hashtext('ledger_entries'))")
+
+            # One original decision per episode, and each decision replaced
+            # once. The worker's episode_decision_exists() pre-check runs
+            # outside this lock, so two workers can both pass it; the check
+            # that counts is this one, made under the lock the write holds.
+            blocked = self._decision_block(cursor, record)
+            if blocked is not None:
+                return self._record_blocked_attempt(conn, cursor, record, *blocked)
 
             # Precedent Transparency (RT-1): for each counterparty whose
             # lens screened this decision and that has a bar chain, the last
@@ -4292,11 +4447,10 @@ class PostgreSQLLedger:
         already-done rather than written a second time.
         episode_id lives inside the JSONB input_data column
         (GovernanceHarness._write_decision's record shape), not a
-        dedicated column the way call_sid is -- there is no unique
-        index backstopping this one, so a caller relying on it for
-        correctness under real concurrency (not just crash recovery)
-        would need one; this is the same pre-check-only posture
-        sid_exists documents for its own DB-level backstop.
+        dedicated column the way call_sid is. This is a pre-check only:
+        under real concurrency two callers can both see False. The
+        guarantee is append_decision's check under the ledger lock, with
+        idx_unique_original_decision as the database backstop.
         """
         conn = self.pool.getconn()
         try:
@@ -4307,6 +4461,37 @@ class PostgreSQLLedger:
                 (episode_id,)
             )
             return cursor.fetchone() is not None
+        finally:
+            self.pool.putconn(conn)
+
+    def find_episode_duplicates(self) -> Dict[str, List[Dict[str, Any]]]:
+        """Read-only scan for decisions the episode-uniqueness rule forbids:
+        episode ids with more than one original decision, and decisions
+        replaced more than once. Each entry lists the offending rows (id,
+        current_hash) in chain order. Changes nothing: the chain is
+        append-only, and what to do about old duplicates is an owner call."""
+        conn = self.pool.getconn()
+        try:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT input_data->>'episode_id', id, current_hash FROM ledger_entries "
+                "WHERE record_kind = 'governance_decision' AND replaces_hash IS NULL "
+                "AND input_data->>'episode_id' IN ("
+                "  SELECT input_data->>'episode_id' FROM ledger_entries "
+                "  WHERE record_kind = 'governance_decision' AND replaces_hash IS NULL "
+                "  AND input_data->>'episode_id' IS NOT NULL "
+                "  GROUP BY 1 HAVING COUNT(*) > 1) ORDER BY id;")
+            originals = [{"episode_id": e, "id": i, "current_hash": h}
+                         for e, i, h in cursor.fetchall()]
+            cursor.execute(
+                "SELECT replaces_hash, id, current_hash FROM ledger_entries "
+                "WHERE record_kind = 'governance_decision' AND replaces_hash IN ("
+                "  SELECT replaces_hash FROM ledger_entries "
+                "  WHERE record_kind = 'governance_decision' AND replaces_hash IS NOT NULL "
+                "  GROUP BY 1 HAVING COUNT(*) > 1) ORDER BY id;")
+            replaced = [{"replaces_hash": r, "id": i, "current_hash": h}
+                        for r, i, h in cursor.fetchall()]
+            return {"duplicate_originals": originals, "replaced_more_than_once": replaced}
         finally:
             self.pool.putconn(conn)
 
