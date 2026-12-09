@@ -6,7 +6,7 @@ New to the vocabulary (cassette, twin, ζ, δ, TACK and so on)? See [`docs/GLOSS
 
 ## 1. Where this fits in ≡TACK
 
-≡TACK is the whole family of separate repositories (the company's entire library), each doing one governance job. This one does **custody**: it observes what a decision system did, judges the outcome afterward against rules fixed beforehand, and keeps a tamper-evident record that a party outside the system can check. It does not make or carry out the business decision. In ≡TACK's layer vocabulary it supplies Layer 5, verdict receipts (see [`STACK.md`](STACK.md), this repo's one-page role statement).
+≡TACK (written STACK in plain text, and in the other documents of this repo) is the whole family of separate repositories (the company's entire library), each doing one governance job. This one does **custody**: it observes what a decision system did, judges the outcome afterward against rules fixed beforehand, and keeps a tamper-evident record that a party outside the system can check. It does not make or carry out the business decision. In ≡TACK's layer vocabulary it supplies Layer 5, verdict receipts (see [`STACK.md`](STACK.md), this repo's one-page role statement).
 
 **What it receives and hands on.** It receives an episode and its events from the caller (GSA-815 for IVR), plus a verdict from Conservation_Kernel. It hands on ledger rows, encrypted twin copies and receipts that an outside party can check offline.
 
