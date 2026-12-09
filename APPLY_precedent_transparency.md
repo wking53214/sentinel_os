@@ -165,15 +165,19 @@ cassette labels carry, so no cassette version label changed (`test_cassette_vers
 20. The twin holds one lens profile for every lens identity of its counterparty. A new version that keeps the grid
     but changes, say, the baseline bar or the outcome fields is refused when the honest signer commits under it
     until the twin is given that version's profile. Not built: a profile per identity in the twin.
-21. (Round 6, R6-3; owner decision pending.) A decision evaluated under the lens in force before a notice moved the
+21. (Round 6, R6-3; owner chose option (a) on December 9, 2026, Step 61.) A decision evaluated under the lens in force before a notice moved the
     watch, and stamped after the notice, reads `LENS_NOT_IN_FORCE` (or `BAR_NOT_CURRENT`). The ledger stamps after
     evaluation, and the decision row does not record when it was evaluated, so no slip rule can tell an honest decision
     in flight across the change from one made under the wrong lens. Not built. Options: (a) keep this a documented limit,
     with the operating rule that no decision is in flight between `prepare_notice` and `record_notice`; (b) record in each
     decision's hashed output the chain position it was evaluated at, and judge it against the lens in force there (a
     change to every new decision row, and to the harness that writes them). Report mode rules out blocking decisions while
-    a notice is pending. Recommendation: (a) now, and (b) before a pilot if operations cannot keep decisions quiet across
-    a notice.
+    a notice is pending. The owner chose (a). The operating rule, which the lender must keep: no decision is in flight
+    between `prepare_notice` and `record_notice`, that is, none is evaluated before the notice is recorded and stamped
+    after it. A decision that does cross a notice reads `LENS_NOT_IN_FORCE` for its person; that is a false alarm, not a
+    hidden break, and the lender answers it from its own log of the decision's evaluation time. Revisit (b), recording
+    the evaluation position in each decision's hashed output, before a pilot if operations cannot keep decisions quiet
+    across a notice.
 
 ## Not independently checked
 
@@ -359,7 +363,7 @@ attack tests are kept privately, outside this repository.
 
 Status after Step 52: R6-1 closed (Steps 46 and 47); R6-2 closed by construction (Step 47: one watched lens, so an
 approval under another lens neither flags nor hides); R6-4 closed (Step 48); the lock finding closed (Step 49); R6-5,
-R6-6 and R6-7 closed (Steps 50 to 52); R6-5 is closed on the command line and stays open for a library caller who gives no anchor (limit 9). R6-3 is open and is the owner's decision (limit 21). Limits 1, 9 and 18 were
+R6-6 and R6-7 closed (Steps 50 to 52); R6-5 is closed on the command line and stays open for a library caller who gives no anchor (limit 9). R6-3 was left open for the owner's decision, and on December 9, 2026 the owner chose (a), a documented limit with an operating rule (limit 21, Step 61). Limits 1, 9 and 18 were
 updated for Steps 46, 49 and 50. Deployment: the pinned keys (`ICEBERG_BAR_PINNED_KEYS`) carry a `lens` entry per
 counterparty, and `tools/verify_bar.py` takes `--lens`, and with `--export` also `--anchor` and `--trusted-fingerprints`.
 A chain committed before Step 48 under a profile with bar-moving reasons has another grid and must be genesised again.
@@ -408,8 +412,8 @@ A chain committed before Step 48 under a profile with bar-moving reasons has ano
 ## Red-team round 7 fixes (December 9, 2026)
 
 A seventh reviewer, given the code after Step 54, reported 5 findings (R7-1 to R7-3 Medium, R7-4 and R7-5 Low). All
-five reproduced against a copy of that code. They are fixed as Steps 55 to 59. The R6-3 decision is still the owner's
-(limit 21). The findings and their attack tests are kept privately, outside this repository.
+five reproduced against a copy of that code. They are fixed as Steps 55 to 59. The R6-3 decision was the owner's, and
+it was made on December 9, 2026 (option (a), limit 21, Step 61). The findings and their attack tests are kept privately, outside this repository.
 
 | Step | Finding | What changed |
 |---|---|---|
@@ -431,3 +435,10 @@ refused.
   `test_a_commitment_that_names_no_roster_is_refused` and asserts the refusal (the ledger raises and the chain is
   unchanged) where it asserted that the entry was recorded. Its fixture, its entry and its first line are unchanged;
   the module docstring line that described the old behaviour is updated, and `pytest` is imported for the check.
+
+## Owner decision on R6-3 (December 9, 2026), Step 61
+
+The owner chose option (a): keep the in-flight decision across a lens change a documented limit (limit 21), with the
+operating rule that no decision is in flight between `prepare_notice` and `record_notice`. No behaviour changed. This
+step edits the delivery record, `COMPLIANCE.md` and one docstring (`BarSigner.prepare_notice`). No pre-existing test
+was edited. Option (b) stays available before a pilot.
