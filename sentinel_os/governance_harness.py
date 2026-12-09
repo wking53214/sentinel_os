@@ -102,8 +102,16 @@ def episode_digest(episode: Episode) -> str:
         "outcome_reasons": list(episode.outcome_reasons),
         "attributes": episode.attributes,
     }
-    text = json.dumps(_text_keys(body), sort_keys=True, separators=(",", ":"),
-                      ensure_ascii=False, default=_digest_text)
+    try:
+        # the form every digest sealed before step 86 used, kept unchanged
+        text = json.dumps(body, sort_keys=True, separators=(",", ":"),
+                          ensure_ascii=False, default=_digest_text)
+    except TypeError:
+        # keys JSON cannot write, or cannot sort: only these go through
+        # _text_keys (step 95), so no digest that could be written before
+        # changes and 1 and "1" stay apart wherever they could
+        text = json.dumps(_text_keys(body), sort_keys=True, separators=(",", ":"),
+                          ensure_ascii=False, default=_digest_text)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
