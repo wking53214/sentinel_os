@@ -210,7 +210,7 @@ The full runbook is in [`sentinel_os/DEPLOYMENT.md`](sentinel_os/DEPLOYMENT.md) 
 - **Order matters.** Add the old key to `..._PREVIOUS` and let that reach every instance before the new key becomes current, or the whole earlier history reports `unknown_key` until it is restored.
 - **A key id is a label.** Each signature names its key by a truncated fingerprint (16 hex characters of a hash of the key). The fingerprint identifies which key signed; it does not authenticate anything and gives no use of the key.
 - **Keys are service-level.** Anyone holding a key can forge any signature made under it, and a row does not say which holder wrote it. Use a distinct key per environment.
-- **Check the form you query for.** Decision rows are now signed in the `abv3` form (`abv3.<keyfp>.<digest>`). The example query in the DEPLOYMENT.md rotation runbook, step 4, matches only `abv2.%` and so would not count them; match `abv%` instead.
+- **Check the form you query for.** Decision rows are now signed in the `abv3` form (`abv3.<keyfp>.<digest>`). The example query in the DEPLOYMENT.md rotation runbook, step 4, matches `abv%`, which covers both `abv3` (decision rows) and `abv2` (other record kinds); a query that matches only `abv2.%` would not count decision rows.
 
 ## 11. Interfaces: HTTP routes, command lines, environment variables
 

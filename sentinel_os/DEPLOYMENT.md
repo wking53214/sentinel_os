@@ -108,8 +108,8 @@ signatures. See `governance/authorized_by_attestation.py`.
 
 ### Key rotation
 
-Every v2 signature carries a 16-hex fingerprint of the key that made it
-(`authorized_by_sig` looks like `abv2.<keyfp>.<digest>`). Verification holds a
+Every v2 or v3 signature carries a 16-hex fingerprint of the key that made it
+(`authorized_by_sig` looks like `abv2.<keyfp>.<digest>` or `abv3.<keyfp>.<digest>`). Verification holds a
 set of keys and matches each row to the one that signed it, so a rotation does
 not make old rows read as forged.
 
@@ -142,9 +142,12 @@ Three roles, each with an env var and a `_FILE` variant:
    ```sql
    SELECT split_part(authorized_by_sig,'.',2) AS keyfp, count(*), max(timestamp)
    FROM ledger_entries
-   WHERE authorized_by_sig LIKE 'abv2.%'
+   WHERE authorized_by_sig LIKE 'abv%'
    GROUP BY 1;
    ```
+   `abv%` covers both envelope versions the ledger writes: `abv3` on decision
+   rows and `abv2` on other record kinds that carry `authorized_by`. Matching
+   only `abv2.%` would miss every new decision row.
    Once no rows with A's fingerprint appear after the cutover instant, the
    rotation is complete.
 5. **Leave A in `..._PREVIOUS` indefinitely.** Keys are tiny; retaining them
