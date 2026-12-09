@@ -168,3 +168,66 @@ def test_the_same_entry_asked_twice_gets_the_same_countersignature(tmp_path):
     twin, (entry, opening), _ = _twin_and_two_commitments(tmp_path, lambda: [])
     assert twin.countersign(entry, opening) == twin.countersign(entry, opening)
     assert len(twin.chain()) == 1
+
+
+# --------------------------------------------------------------------------
+# Step 59: R7-4, a bar is not read from a row the rule could not have written
+# --------------------------------------------------------------------------
+def _approval_row(row_id, bands, lens="binding_precedent:acme/precedent:1.0"):
+    return {"id": row_id, "record_kind": "governance_decision", "current_hash": f"h{row_id}",
+            "decision_output": {"live_lenses": {lens: {
+                "bands": bands, "outcome": "favourable", "binding": True,
+                "status": "consistent", "pool_size": 0, "against": [], "against_count": 0}}}}
+
+
+_PROFILE_59 = {
+    "factors": {"x": {"direction": "higher", "bands": [10, 20]},
+                "y": {"direction": "lower", "bands": [5, 50]}},
+    "outcome_field": "approved", "favourable_values": [True], "adverse_values": [False],
+    "on_break": "flag", "review_field": "review", "break_reasons": ["b"],
+    "exception_reasons": ["e"], "bar_moving_reasons": [], "pool_limit": 1000,
+    "cited_precedents": 3, "counterparty_id": "acme",
+}
+
+
+@pytest.mark.parametrize("bands", [{"x": 99, "y": -9}, {"x": -1, "y": 99}, {"x": 1.0, "y": 0},
+                                   {"x": True, "y": 0}, {"x": 1}])
+def test_a_bar_is_not_read_from_bands_the_rule_could_not_write(bands):
+    import precedent_transparency as pt
+
+    with pytest.raises(ValueError, match="not one the rule writes"):
+        pt.bar_bits([_approval_row(1, bands)], "binding_precedent:acme/precedent:1.0",
+                    _PROFILE_59)
+
+
+def test_a_bar_is_still_read_from_honest_bands():
+    import precedent_transparency as pt
+
+    out = pt.bar_bits([_approval_row(1, {"x": 1, "y": 1})],
+                      "binding_precedent:acme/precedent:1.0", _PROFILE_59)
+    assert any(out["bits"])
+
+
+def test_the_twin_will_not_countersign_a_bar_built_from_such_a_row(tmp_path):
+    import secrets
+
+    import precedent_transparency as pt
+    from bar_witness import BarWitness, WitnessRefusal
+
+    lens = "binding_precedent:acme/precedent:1.0"
+    rows = [_approval_row(1, {"x": 99, "y": -9})]
+    signer_priv, signer_pub = bpf.generate_keypair()
+    roster = {"r1": bpf.generate_keypair()[1], "r2": bpf.generate_keypair()[1]}
+    twin = BarWitness("acme", signer_pub, bpf.generate_keypair()[0], str(tmp_path / "twin"),
+                      roster, lens, lambda: rows, _PROFILE_59)
+    grid = pt.grid_of(_PROFILE_59)
+    cells = list(bpf.grid_cells(grid["sizes"]))
+    opening = [[False, secrets.token_hex(16)] for _ in cells]
+    root = bpf.tree_levels([bpf.leaf_hash(c, b, s) for c, (b, s) in zip(cells, opening)])[-1][0]
+    body = {"schema": bpf.COMMITMENT_SCHEMA, "counterparty": "acme", "grid": grid, "seq": 0,
+            "prev_digest": bpf.GENESIS, "lens_identity": lens, "roster": dict(roster),
+            "last_row_id": 1, "map_root": root}
+    body["digest"] = bpf.entry_digest(body)
+    body["signer_sig"] = bpf.sign(bpf.entry_body(body), signer_priv)
+    with pytest.raises(WitnessRefusal, match="the bar cannot be read from my replica's rows"):
+        twin.countersign(body, opening)

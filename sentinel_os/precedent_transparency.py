@@ -75,6 +75,14 @@ def bar_bits(rows: Iterable[Mapping[str, Any]], identity: str,
     """
     index = bp.PrecedentIndex(identity, profile)
     for entry in bp.precedents_from_rows(rows, identity):
+        # Bands the rule could not have written (outside 0..cuts, not whole
+        # numbers) would move the bar in a way no lens does: a binding approval
+        # that covers nothing, or everything. The bar is not read from such a
+        # row; the signer and the twin refuse to seal or countersign it
+        # (round 7, R7-4).
+        unreadable = bp._unreadable_entry(entry, profile)
+        if unreadable is not None:
+            raise ValueError(f"a row's lens entry is not one the rule writes ({unreadable})")
         index.add(dict(entry, binding=implied_binding(entry, profile)))
     floor = list(index._favourable) + list(index._baseline)
     grid = grid_of(profile)
