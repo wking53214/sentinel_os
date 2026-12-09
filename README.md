@@ -2,11 +2,13 @@
 
 Domain-blind **custody runtime** with pluggable cassettes, Episode observation and provenance tracking, independent twin replication, and a Postgres-backed hash-chained ledger. Second product candidate after the governed action gate in [`observe-perceive`](https://github.com/wking53214/observe-perceive). **Needs Postgres, Redis and operator-supplied configuration to run; see `sentinel_os/DEPLOYMENT.md`.**
 
+**Contents:** [1. Where this fits](#1-where-this-fits-in-tack) | [Role, authority and trust](#role-authority-and-trust-summary) | [2. Scope](#2-full-system-scope--architectural-depth) | [3. Non-goals](#3-what-it-does-not-do--non-goals) | [4. Status and gaps](#4-brutally-honest-current-status--gaps) | [5. Invariants](#5-core-invariants--guarantees) | [6. Inputs and outputs](#6-inputs-outputs--type-contracts) | [7. Dependencies](#7-dependencies-and-pins) | [8. Quick start](#8-quick-start-and-required-services) | [9. Hashed, signed, neither](#9-what-is-hashed-signed-and-neither) | [10. Keys and rotation](#10-key-handling-and-rotation) | [11. Interfaces](#11-interfaces-http-routes-command-lines-environment-variables) | [12. Document map](#12-document-map)
+
 New to the vocabulary (cassette, twin, ζ, δ, TACK and so on)? See [`docs/GLOSSARY_v1.md`](docs/GLOSSARY_v1.md).
 
 ## 1. Where this fits in ≡TACK
 
-≡TACK is the whole family of separate repositories (the company's entire library), each doing one governance job. This one does **custody**: it observes what a decision system did, judges the outcome afterward against rules fixed beforehand, and keeps a tamper-evident record that a party outside the system can check. It does not make or carry out the business decision. In ≡TACK's layer vocabulary it supplies Layer 5, verdict receipts (see [`STACK.md`](STACK.md), this repo's one-page role statement).
+≡TACK (written STACK in plain text, and in the other documents of this repo) is the whole family of separate repositories (the company's entire library), each doing one governance job. This one does **custody**: it observes what a decision system did, judges the outcome afterward against rules fixed beforehand, and keeps a tamper-evident record that a party outside the system can check. It does not make or carry out the business decision. In ≡TACK's layer vocabulary it supplies Layer 5, verdict receipts (see [`STACK.md`](STACK.md), this repo's one-page role statement).
 
 **What it receives and hands on.** It receives an episode and its events from the caller (GSA-815 for IVR), plus a verdict from Conservation_Kernel. It hands on ledger rows, encrypted twin copies and receipts that an outside party can check offline.
 
@@ -33,7 +35,7 @@ That is an order, not an import chain. The orchestrator path is [`observe-percei
 
 - **This repo's side:** `sentinel_os/governance/ledger_postgres.py` and `sentinel_os/twin_custody.py` import `cns.gate`. This is required: the ledger does not load without it. `sentinel_os/sage_k/graph_extractor.py` imports `cns.graph`, which is not on the custody path.
 - **CNS's side:** CNS's connection list (`contracts/cns-links.json`) carries this repo as **two-way**: `to_cns` is `sentinel_os/twin_custody.py` and `from_cns` is `cns_composition/consumers.py`, which pins the exact names this repo imports. The list names one of the three importing files.
-- **Built, tested, used:** built (the imports exist); tested (`Tests/test_verdict_receipts.py`, `Tests/test_dependency_provenance.py` and the full suite); used on the decision path: `PostgreSQLLedger.append_decision` records the gate identity through `cns.gate`. The older `PostgreSQLLedger.append(action_type, node, ...)` path does not go through `cns.gate` (INSPECTED 2026-11-15), so not every ledger write does.
+- **Built, tested, used:** built (the imports exist); tested (`sentinel_os/Tests/test_verdict_receipts.py`, `sentinel_os/Tests/test_dependency_provenance.py` and the full suite); used on the decision path: `PostgreSQLLedger.append_decision` records the gate identity through `cns.gate`. The older `PostgreSQLLedger.append(action_type, node, ...)` path does not go through `cns.gate` (INSPECTED 2026-11-15), so not every ledger write does.
 - **Checked** 2026-11-10 against CNS `03eca66` (v2.3.0 plus later commits). This repo now pins v4.4.0 (see `sentinel_os/requirements.txt`); that check predates the pin and has not been rerun against v4.4.0.
 
 ## Role, authority and trust (summary)
@@ -41,7 +43,7 @@ That is an order, not an import chain. The orchestrator path is [`observe-percei
 - **Owns:** custody. It records decisions and outcomes in a hash-chained Postgres ledger, keeps an independent twin copy, and attests rows with an HMAC. It has no authority over the decision itself.
 - **Does not own:** the orchestrator path, admission, authorization of any person, or enforcement. It does not verify who a human is.
 - **Evidence only, not enforcement:** hashing and an HMAC show a row was not altered after writing. They are integrity checks, not authentication of a person and not authorization. Logging is not complete auditability. Rows written through the older `append` path carry no HMAC, only the unkeyed hash chain. EXECUTED 2026-11-16 on a throwaway database with no anchor and no twin: the restricted role could not change a row, but the owner credential switched off the append-only trigger, rewrote such a row and recomputed the chain, and `verify_chain` reported no violation.
-- **One symmetric key.** Row attestation uses one service-level HMAC key (`ICEBERG_LEDGER_ATTESTATION_KEY`). Anyone who holds it can forge any row's attestation. Verifying needs the same key that can forge.
+- **One symmetric key.** Row attestation uses one service-level HMAC key (`ICEBERG_LEDGER_ATTESTATION_KEY`). Anyone who holds it can forge any row's attestation. Verifying needs the same key that can forge. For rotation, verification also accepts keys listed in `ICEBERG_LEDGER_ATTESTATION_KEYS_PREVIOUS` and `ICEBERG_LEDGER_ATTESTATION_KEYS_RETIRED`, but new rows are signed under the one current key.
 - **The writer holds the secrets.** In `sentinel_os/docker-compose.yml` the writer service is given the Postgres owner password (`POSTGRES_USER: iceberg`, `POSTGRES_PASSWORD`), the runtime password, the attestation key and the anchor path (INSPECTED 2026-11-15, lines near 118 to 150). The ledger also opens an owner connection at startup to set the restricted role's password. So the restricted `ledger_reader` role limits what the running code does by default; it does not protect the ledger from a compromised writer process that has those values. The anchor and the twin detect; they do not prevent. The anchor catches a rewrite made by someone who has only the database: with the anchor configured, the same owner rewrite was reported as `TRUNCATED` (EXECUTED 2026-11-16). It does not catch a compromised writer, because the writer also holds the key that signs the anchor and the path it lives at: after the anchor was re-sealed with that key, `verify_chain` reported no violation (EXECUTED 2026-11-16). For that case the customer-held twin is the only detection layer, and only for rows that reached it before the tampering. The outstanding design for moving signing and anchoring out of the writer is in [`docs/architecture/OUTSTANDING_SEPARATE_SIGNER_v1.md`](docs/architecture/OUTSTANDING_SEPARATE_SIGNER_v1.md). Nothing in it is built.
 - **Failure behavior:** the ledger refuses to start without a non-owner runtime role. Cassette load and the conservation boundary fail closed. DIT in `record` mode (the default) does not change decisions, and an unavailable DIT evaluation does not block. The HTTP ingress (`api_server_v2.py`) attaches API-key auth and rate limiting only when `ICEBERG_API_KEYS` is set. With it unset and `ICEBERG_REQUIRE_API_KEYS` not true, the module starts with no guard on the submit, job and queue-stats routes (EXECUTED 2026-11-16), unless `FORTRESS_ENV` is `production`, in which case it refuses to start (EXECUTED 2026-12-04, `Tests/test_api_key_production_refusal.py`). `docker-compose.yml` sets `ICEBERG_REQUIRE_API_KEYS` to true and refuses to start without keys (INSPECTED).
 
@@ -60,7 +62,7 @@ Thesis: decouple governance from the systems being governed so both can evolve w
 | `cassette_loader.py` / `cassette_interface.py` / `cassette_schema.py` | Fail-closed load of domain packs |
 | `cassettes/` | `ivr_cassette`, `banking_cassette`, `mortgage_cassette`. The kernel's `GovernanceHarness` deliberately refuses a cassette that declares telephony, so IVR does not run through it |
 | `regulatory_cassettes/cfpb_reg_b.py`, `regulatory_deck.py` | Regulatory overlay (CFPB Reg B) and the deck lenses are inserted into |
-| `regulatory_cassettes/binding_precedent.py`, `equal_footing.py`, `tools/verify_precedent.py` | Binding Precedent: a lens that holds each decision to earlier decisions under a declared factor list, a signed per-person statement, and an offline replay that prints `CONSISTENT` or `INCONSISTENT`. Not wired into any worker |
+| `regulatory_cassettes/binding_precedent.py`, `equal_footing.py`, `tools/verify_precedent.py` | Binding Precedent: a lens that holds each decision to earlier decisions under a declared factor list, a signed per-person statement, and an offline replay that prints `CONSISTENT` or `INCONSISTENT`. Off by default. `sentinel_worker.py` wires it in only when `SENTINEL_PRECEDENT_RULEBOOK` and `SENTINEL_PRECEDENT_ROSTER` are both set |
 | `governance/lens_floor.py`, `governance/floor_policy.py` | Lens floor: a decision that lost its lens with no recorded removal is reported by `verify_chain`, and is a violation after a recorded `floor_policy` row |
 | `contract_cassettes/`, `contract_attestation.py` | Contract compliance attestation: each counterparty can check that their own data-use contract is honored |
 | `obligation_sweep.py`, `human_review_ledger.py` | Cohort assembly for the fairness screens (a deployer must schedule it); recording of a human's concur, override or escalate |
@@ -164,4 +166,83 @@ Pins and relationships are in sections 1 and 4. ICEBURG and ICEBERG are lineage 
 
 Apache-2.0, copyright William N. King. The documents are indexed in [`docs/README.md`](docs/README.md), which separates current documents from the dated `docs/pass3/` briefs. Those briefs describe the code as it was in July to September 2026 and are not a description of what runs today.
 
-Status: product candidate, not a shipped product. Last checked 2026-11-19 at commit `55aa6b7` (reviewed 2026-11-15 at `cf4bbc1`). The six commits since removed the last fallbacks to the database password `iceberg` and stopped tracking `fortress_audit.log`, a signed log anyone could forge; no statement in this README changed as a result (INSPECTED). License: Apache-2.0 (`LICENSE`). Test results above are from 2026-11-10; they were not re-run on 2026-11-15. EXECUTED 2026-11-19 at `55aa6b7` with CI's command, as root, with PostgreSQL 16 and Redis started locally: 1218 passed, 0 failed, 22 skipped. Maintainer: William N. King.
+Status: product candidate, not a shipped product. Last checked 2026-11-19 at commit `55aa6b7` (reviewed 2026-11-15 at `cf4bbc1`); the repository has moved on since (177 commits to `2cfa47a` on 2026-12-09) and that check was not repeated. The six commits since removed the last fallbacks to the database password `iceberg` and stopped tracking `fortress_audit.log`, a signed log anyone could forge; no statement in this README changed as a result (INSPECTED). License: Apache-2.0 (`LICENSE`). Test results above are from 2026-11-10; they were not re-run on 2026-11-15. EXECUTED 2026-11-19 at `55aa6b7` with CI's command, as root, with PostgreSQL 16 and Redis started locally: 1218 passed, 0 failed, 22 skipped. Maintainer: William N. King.
+
+## 8. Quick start and required services
+
+Not clone-and-run: the full suite and the ledger need **PostgreSQL** (a role and database named `iceberg` for the tests; CI installs the runner's default `postgresql` package, the repo's reports record runs on 15 and 16, and no older version is tested), **Redis 7+** (the `redis-server` binary on `PATH`) and `openssl` (a local certificate for the TLS tests). CI uses Python 3.12. The authoritative setup is `.github/workflows/tests.yml`; [`CONTRIBUTING.md`](CONTRIBUTING.md) copies it in prose, and every environment variable is in [`sentinel_os/DEPLOYMENT.md`](sentinel_os/DEPLOYMENT.md).
+
+A check that needs no service (EXECUTED 2026-12-09 at `134587f`, Python 3.13, in a fresh virtual environment):
+
+```bash
+python3 -m venv .venv && . .venv/bin/activate
+pip install -r sentinel_os/requirements.txt pytest
+cd sentinel_os
+python3 -m pytest Tests/test_dependency_provenance.py Tests/test_api_key_production_refusal.py \
+    Tests/test_conservation_boundary.py Tests/test_cns_pin_docs.py -q    # 23 passed
+```
+
+The whole suite, the way CI runs it, is `python3 -m pytest . ../tools` from `sentinel_os/` with the services running. It was not run for this section.
+
+## 9. What is hashed, signed, and neither
+
+For a decision row written by `PostgreSQLLedger.append_decision` (read in `sentinel_os/governance/ledger_postgres.py` and `sentinel_os/canonical_fields.py`, 2026-12-09). Other record kinds build their own canonical form in the same file, so this table is not a statement about them.
+
+Only a row that carries an `authorized_by` claim is signed, and only when a signing key is configured (see section 10).
+
+| Part of the row | In `current_hash` | Covered by the HMAC | Notes |
+|---|---|---|---|
+| `record_kind`, `action_type`, `node`, `cassette_version`, `input_data`, `policy_parameters`, `reasoning` (column `reason`), `output` (column `decision_output`), `previous_value`, `applied_value`, `parameter_changed`, `previous_hash` | Yes | Yes, through a digest of the hashed content (signature form `abv3`) | The fixed core of the hash. |
+| The optional fields in `OPTIONAL_HASHED_FIELDS` (`cassette_hash`, `cassette_code_hash`, `model_identity`, `authorized_by`, `supersedes_hash`, `outcome_obligation`, `replaces_hash`, `ai_cost`, `shadow_run_hash`, `decision_hash`, `authorized_by_sig`, `subject_digest`, `shuffle_seed`) | Yes, only when present and truthy | `authorized_by` directly, the rest through the content digest; `authorized_by_sig` is the tag itself | A row written before a field existed hashes to the same bytes as before. |
+| `cassette_snapshot` (the raw body) | No; only its digest `cassette_hash` is | No | Editing the body leaves the chain valid. The twin cross-checks it against its own copy (`test_twin_snapshot_forgery.py`). |
+| `id`, `timestamp`, `call_sid`, `supersedes_id`, `data` | No | No | `timestamp` is stated as never hashed in the ledger code. `supersedes_id` is the row number; the hashed link is `supersedes_hash`. |
+
+Rows written by the older `PostgreSQLLedger.append(action_type, node, ...)` path hash `action_type`, `node`, `previous_value`, `applied_value`, `reason`, `data` and `previous_hash`, and carry no HMAC.
+
+The repository rule is that no new unhashed ledger column is added: new hashed data goes into the `output` mapping or into `OPTIONAL_HASHED_FIELDS`, as one present-when-truthy line (see `CLAUDE.md`).
+
+## 10. Key handling and rotation
+
+The full runbook is in [`sentinel_os/DEPLOYMENT.md`](sentinel_os/DEPLOYMENT.md) ("Key rotation"); the code's own account is the header of `sentinel_os/governance/authorized_by_attestation.py`. In short (read in both, 2026-12-09):
+
+- **One current key signs.** New rows are signed under `ICEBERG_LEDGER_ATTESTATION_KEY` (or its `_KEY_FILE` form, which is re-read on every call, so rewriting the file rotates the key with no restart). With no key the ledger refuses to start, unless the developer-only `ICEBERG_LEDGER_ATTESTATION_DEV_OVERRIDE` is set. There is no default key in the code (`attestation_key()` returns nothing when none is configured).
+- **Old keys stay listed.** `ICEBERG_LEDGER_ATTESTATION_KEYS_PREVIOUS` holds keys no longer signing but still trusted, so older rows verify as `ok`. `ICEBERG_LEDGER_ATTESTATION_KEYS_RETIRED` holds keys the operator distrusts: a row under one reports `retired_key`, a violation under enforcement. A row signed by a key in neither list reports `unknown_key`, a violation in every configuration.
+- **Order matters.** Add the old key to `..._PREVIOUS` and let that reach every instance before the new key becomes current, or the whole earlier history reports `unknown_key` until it is restored.
+- **A key id is a label.** Each signature names its key by a truncated fingerprint (16 hex characters of a hash of the key). The fingerprint identifies which key signed; it does not authenticate anything and gives no use of the key.
+- **Keys are service-level.** Anyone holding a key can forge any signature made under it, and a row does not say which holder wrote it. Use a distinct key per environment.
+- **Check the form you query for.** Decision rows are now signed in the `abv3` form (`abv3.<keyfp>.<digest>`). The example query in the DEPLOYMENT.md rotation runbook, step 4, matches only `abv2.%` and so would not count them; match `abv%` instead.
+
+## 11. Interfaces: HTTP routes, command lines, environment variables
+
+**HTTP ingress** (`sentinel_os/api_server_v2.py`, read 2026-12-09). Run from `sentinel_os/` with `python3 api_server_v2.py`. It listens on `INGRESS_HOST` (default `0.0.0.0`) and `INGRESS_PORT` (default `8000`), with `INGRESS_WORKERS` (default 1), and serves TLS when both `SSL_CERTFILE` and `SSL_KEYFILE` are set. A worker, `sentinel_worker.py`, takes jobs from the Redis queue and writes the ledger.
+
+| Route | Method | Guard | What it does |
+|---|---|---|---|
+| `/submit-call` | POST | ingress guards | Queues a Twilio-style call record; returns 202 with a `job_id` (the call `sid`; a retry of the same `sid` is not queued twice). |
+| `/submit-decision` (also `/submit-mortgage-decision`) | POST | ingress guards | Queues a decision payload for the worker's configured cassette; returns 202. |
+| `/job/{job_id}` | GET | ingress guards | Status of a queued job. |
+| `/queue/stats` | GET | ingress guards | Queue depth per state. |
+| `/governance/decisions/{decision_id}` | GET | API key | The stored decision record, for a reviewer. |
+| `/governance/decisions/{decision_id}/human-selection` | POST | API key | Records a human's concur, override or escalate against the stored decision hash. |
+| `/health`, `/ready` | GET | none | Liveness, and readiness of the queue. |
+
+"Ingress guards" means API-key authentication, attached only when `ICEBERG_API_KEYS` is set or `ICEBERG_REQUIRE_API_KEYS` is true (see "Failure behavior" in section 1 for what happens when it is not).
+
+**Command lines** (each has `--help` or a header comment): `sentinel_os/scripts/verify_ledger.py` (run the ledger's own integrity check), `sentinel_os/scripts/export_ledger.py` (export rows for offline checks), `sentinel_os/scripts/ledger_backup_verify.sh` (back up, restore and verify), `sentinel_os/scripts/record_floor_policy.py` and `record_reviewer_revocation.py` (append a policy or revocation row), `tools/verify_receipts.py` and `tools/verify_precedent.py` (offline verification, no database), `tools/doc_freshness.py` (CI check on `COMPLIANCE.md`), and `tools/wiring_verify/` (see its README).
+
+**Environment variables**: the reference is [`sentinel_os/DEPLOYMENT.md`](sentinel_os/DEPLOYMENT.md). The ingress also reads `TRANSMISSION_REDIS_URL` and `TRANSMISSION_NAMESPACE` (named in the header of `api_server_v2.py`).
+
+## 12. Document map
+
+[`docs/README.md`](docs/README.md) is the full index and separates current documents from dated ones. The ones to start with:
+
+| Question | Read |
+|---|---|
+| What are cassette, twin, ζ, δ? | [`docs/GLOSSARY_v1.md`](docs/GLOSSARY_v1.md) |
+| What is this repo's one-page role in ≡TACK? | [`STACK.md`](STACK.md) |
+| How do I configure and deploy it? | [`sentinel_os/DEPLOYMENT.md`](sentinel_os/DEPLOYMENT.md) |
+| What does it claim for regulators? | [`sentinel_os/COMPLIANCE.md`](sentinel_os/COMPLIANCE.md) |
+| How does an auditor check the ledger? | [`sentinel_os/AUDIT_PLAYBOOK.md`](sentinel_os/AUDIT_PLAYBOOK.md) |
+| How do I set up and run the tests? | [`CONTRIBUTING.md`](CONTRIBUTING.md), [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md) |
+| How do I report a vulnerability, and what does it not defend against? | [`SECURITY.md`](SECURITY.md) |
+| What is outstanding and not built? | [`docs/architecture/OUTSTANDING_SEPARATE_SIGNER_v1.md`](docs/architecture/OUTSTANDING_SEPARATE_SIGNER_v1.md) |
