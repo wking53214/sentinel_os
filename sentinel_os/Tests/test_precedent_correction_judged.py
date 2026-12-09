@@ -60,3 +60,20 @@ def test_after_the_correction_only_the_newest_decision_binds(roster):  # noqa: F
     assert [p["hash"] for p in bp.precedents_from_rows(book.rows, book.lens.identity)] == [
         "h1", "h2"]
 
+
+def test_step_91_without_a_correction_nothing_is_rescanned(monkeypatch):
+    """Retest 10, defect 3: every row rescanned the pool, so a cold rebuild
+    of the live index took quadratic time. Only a correction pays now."""
+    calls = []
+    real = bp._without_episode
+    monkeypatch.setattr(bp, "_without_episode", lambda pool, ep: calls.append(ep) or real(pool, ep))
+    book = CaseBook()
+    for i, fields in enumerate([MIDDLE, STRONG, MIDDLE, STRONG]):
+        book.decide(fields, "approve", subject=f"case-{i}")
+    bp.precedents_from_rows(book.rows, book.lens.identity)
+    index = bp.PrecedentIndex(book.lens.identity, book.lens._profile)
+    index.refresh(lambda limit: book.rows[-limit:])
+    assert calls == []
+    book.decide(MIDDLE, "deny", subject="case-0")
+    bp.precedents_from_rows(book.rows, book.lens.identity)
+    assert calls == ["case-0"]

@@ -626,10 +626,15 @@ def precedents_from_rows(rows: Iterable[Mapping[str, Any]], identity: str
     """The pool: every comparable entry under this identity, in row order,
     only the newest decision per episode."""
     pool: List[Dict[str, Any]] = []
+    held: set = set()           # episodes with an entry in the pool
     for episode, entry in _pool_steps(rows, identity):
-        pool = _without_episode(pool, episode)
+        if episode in held:     # only a correction pays for the scan
+            pool = _without_episode(pool, episode)
+            held.discard(episode)
         if entry is not None:
             pool.append(entry)
+            if episode is not None:
+                held.add(episode)
     return pool
 
 
@@ -690,10 +695,13 @@ class PrecedentIndex:
         # every signature an entry was acknowledged with, kept when a
         # correction replaces that entry: one signature, one decision
         self.signatures: set = set()
+        self._episodes: set = set()     # episodes with an entry held
 
     def add(self, entry: Dict[str, Any]) -> None:
         self.entries.append(entry)
         self.by_hash[entry["hash"]] = entry
+        if entry.get("episode") is not None:
+            self._episodes.add(entry["episode"])
         if entry.get("review_signature"):
             self.signatures.add(entry["review_signature"])
         if not entry["binding"]:
@@ -710,7 +718,7 @@ class PrecedentIndex:
     def _drop(self, episode: Optional[str]) -> None:
         """Forget every entry for this episode (a newer decision replaces
         it) and rebuild the frontiers from what is left."""
-        if episode is None or not any(e.get("episode") == episode for e in self.entries):
+        if episode is None or episode not in self._episodes:
             return
         kept = _without_episode(self.entries, episode)
         last, signatures = self.last_hash, self.signatures
@@ -895,6 +903,7 @@ def recheck_rows(rows: Iterable[Mapping[str, Any]], identity: str,
     mismatches: List[Dict[str, Any]] = []
     revoked: set = set()
     signed: set = set()     # every signature an entry was acknowledged with
+    pool_episodes: set = set()  # episodes with an entry in the pool
     checked = 0
     for row in rows:
         gone = revocation_of_row(row, identity)
@@ -964,7 +973,12 @@ def recheck_rows(rows: Iterable[Mapping[str, Any]], identity: str,
                          "review_signature": expected.get("review_signature"),
                          "episode": episode})
         finally:
-            pool = _replaced(pool, episode, row.get("current_hash"))
+            if episode in pool_episodes:        # only a correction pays for the scan
+                pool = _replaced(pool, episode, row.get("current_hash"))
+            if episode is not None and pool and pool[-1]["hash"] == row.get("current_hash"):
+                pool_episodes.add(episode)
+            else:
+                pool_episodes.discard(episode)
     return {"ok": not mismatches, "checked": checked, "mismatches": mismatches}
 
 
