@@ -58,3 +58,23 @@ def test_a_redelivered_correction_is_still_a_duplicate(test_ledger):
         assert len(_decisions(_chain())) == 2
     finally:
         adapter.shutdown()
+
+
+def test_step_99_a_late_redelivery_of_an_earlier_correction_is_a_duplicate(test_ledger):
+    adapter = _adapter()
+    try:
+        adapter.process_call(_with_events("EV-4", 250000.0, "EV-4:a"))
+        b = _with_events("EV-4", 200000.0, "EV-4:b", correction=True)
+        assert adapter.process_call(b)["error"] is None
+        c = _with_events("EV-4", 150000.0, "EV-4:c", correction=True)
+        assert adapter.process_call(c)["error"] is None
+        # B's job comes back after C (its worker died before the ack)
+        assert adapter.process_call(b)["error"] == "duplicate_sid"
+        decisions = _decisions(_chain())
+        assert len(decisions) == 3
+        # a correction back to B's amount under new event ids is recorded
+        back = _with_events("EV-4", 200000.0, "EV-4:b2", correction=True)
+        assert adapter.process_call(back)["error"] is None
+        assert _decisions(_chain())[-1]["replaces_hash"] == decisions[-1]["current_hash"]
+    finally:
+        adapter.shutdown()

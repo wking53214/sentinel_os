@@ -541,10 +541,18 @@ class GovernanceHarnessJobAdapter:
                 # a decision that sealed no digest, is recorded, not dropped.
                 if (payload.get(CORRECTION_KEY) is True and digests
                         and digests[-1] != episode_digest(episode)):
-                    replaces_hash = self.harness.ledger.latest_episode_decision_hash(
-                        episode.episode_id)
                     reused = (self.harness.ledger.recorded_event_ids(
                         [event.event_id for event in events]) if events else [])
+                    if (events and episode_digest(episode) in sealed
+                            and set(reused) == {event.event_id for event in events}):
+                        # an earlier decision's own content and events: a late
+                        # redelivery of that decision, acked below as a
+                        # duplicate (step 99); a real correction carries new
+                        # event ids, so its digest is new
+                        reused = []
+                    else:
+                        replaces_hash = self.harness.ledger.latest_episode_decision_hash(
+                            episode.episode_id)
             except Exception:
                 return {
                     "error": None,
