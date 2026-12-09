@@ -155,6 +155,7 @@ REJECTED_REVIEWER = "reviewer_not_declared"
 REJECTED_UNSIGNED = "signature_missing"
 REJECTED_SIGNATURE = "signature_invalid"
 REJECTED_REVOKED = "reviewer_revoked"
+REJECTED_REUSED = "signature_reused"
 
 REVOCATION_KIND = "reviewer_revocation"       # canonical_fields.REVIEWER_REVOCATION_RECORD_KIND
 
@@ -405,7 +406,7 @@ def sign_review(identity: str, subject_id: str, bands: Mapping[str, int], outcom
 def _acknowledgment(review: Any, reasons: List[str], profile: Mapping[str, Any],
                     identity: Optional[str], subject_id: Optional[str],
                     bands: Mapping[str, int], outcome: str,
-                    revoked: Iterable[str] = ()
+                    revoked: Iterable[str] = (), used: Iterable[str] = ()
                     ) -> Tuple[bool, Optional[str], Optional[str]]:
     """(acknowledged, signature that proved it, why a declared-roster review
     was refused). With no roster declared, a listed reason and a name are
@@ -439,7 +440,13 @@ def _acknowledgment(review: Any, reasons: List[str], profile: Mapping[str, Any],
             signature, roster[reviewer])
     except Exception:  # an unreadable signature or key proves nothing
         proven = False
-    return (True, signature, None) if proven else (False, None, REJECTED_SIGNATURE)
+    if not proven:
+        return False, None, REJECTED_SIGNATURE
+    if signature in used:
+        # one signature acknowledges one decision: a sign-off that already
+        # cleared an earlier entry clears nothing else
+        return False, None, REJECTED_REUSED
+    return True, signature, None
 
 
 def evaluate(bands: Mapping[str, int], outcome: str, review: Any,
@@ -488,8 +495,9 @@ def evaluate(bands: Mapping[str, int], outcome: str, review: Any,
         entry.update(status=STATUS_CONSISTENT, binding=True)
         return entry
 
+    used = {p["review_signature"] for p in pool if p.get("review_signature")}
     acknowledged, signature, refused = _acknowledgment(
-        review, reasons, profile, identity, subject_id, bands, outcome, revoked)
+        review, reasons, profile, identity, subject_id, bands, outcome, revoked, used)
     if acknowledged:
         entry.update(
             status=f"{kind}_acknowledged",
@@ -575,7 +583,8 @@ def precedents_from_rows(rows: Iterable[Mapping[str, Any]], identity: str
             continue
         pool.append({"hash": row.get("current_hash"), "bands": entry["bands"],
                      "outcome": entry["outcome"], "binding": bool(entry.get("binding")),
-                     "status": entry.get("status"), "reason": entry.get("reason")})
+                     "status": entry.get("status"), "reason": entry.get("reason"),
+                     "review_signature": entry.get("review_signature")})
     return pool
 
 
@@ -879,7 +888,8 @@ def recheck_rows(rows: Iterable[Mapping[str, Any]], identity: str,
                                "recorded": {k: recorded.get(k) for k in differing},
                                "recomputed": {k: expected.get(k) for k in differing}})
         pool.append({"hash": row.get("current_hash"), "bands": recorded["bands"],
-                     "outcome": recorded["outcome"], "binding": expected["binding"]})
+                     "outcome": recorded["outcome"], "binding": expected["binding"],
+                     "review_signature": expected.get("review_signature")})
     return {"ok": not mismatches, "checked": checked, "mismatches": mismatches}
 
 
