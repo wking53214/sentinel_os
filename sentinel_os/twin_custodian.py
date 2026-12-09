@@ -492,9 +492,12 @@ def build_app(state: CustodianState) -> FastAPI:
             elif not state.consume_nonce(str(body["nonce"])):
                 refuse = "nonce replay"
 
+        # the nonce is logged so the customer can match every grant against
+        # the requests it really sent (twin_probe.assess_custodian_log)
+        nonce = None if body.get("nonce") is None else str(body.get("nonce"))
         if refuse:
             state.log({"event": "decrypt", "replica_id": replica_id,
-                       "primary_id": primary_id, "requester": requester,
+                       "primary_id": primary_id, "requester": requester, "nonce": nonce,
                        "granted": False, "reason": refuse})
             raise HTTPException(status_code=403, detail=refuse)
 
@@ -503,12 +506,13 @@ def build_app(state: CustodianState) -> FastAPI:
                                       body["aad"])
         except CustodyError as exc:
             state.log({"event": "decrypt", "replica_id": replica_id,
-                       "primary_id": primary_id, "requester": requester,
+                       "primary_id": primary_id, "requester": requester, "nonce": nonce,
                        "granted": False, "reason": f"envelope failed: {exc}"})
             raise HTTPException(status_code=422, detail=str(exc))
 
         state.log({"event": "decrypt", "replica_id": replica_id,
-                   "primary_id": primary_id, "requester": requester, "granted": True})
+                   "primary_id": primary_id, "requester": requester, "nonce": nonce,
+                   "granted": True})
         return {"plaintext_b64": base64.b64encode(plaintext).decode("ascii")}
 
     @app.post("/sign-statement")
@@ -529,7 +533,8 @@ def build_app(state: CustodianState) -> FastAPI:
         requester = str(body.get("requester", "unknown"))
         decision_hash = body.get("decision_hash")
         logged = {"event": "sign_statement", "replica_id": text(replica_id),
-                  "requester": requester, "decision_hash": text(decision_hash)}
+                  "requester": requester, "decision_hash": text(decision_hash),
+                  "nonce": None if body.get("nonce") is None else str(body.get("nonce"))}
 
         def refuse(status: int, why: str):
             state.log({**logged, "granted": False, "reason": why})

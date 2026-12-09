@@ -12,7 +12,13 @@ pre-cook:
   * for custody model D: verification of the custodian audit log (chain +
     custodian signatures) and an attribution summary -- decrypt grants and
     refusals per requester -- so "Sentinel requested zero decrypts" is a
-    checked statement, not a quote.
+    checked statement, not a quote. Three customer-side checks, each run
+    when its input is given: the log must be signed by the custodian log key
+    the customer recorded at setup (--custodian-log-key), not by whatever key
+    the custodian serves beside it; every key registered for the replica
+    must be the customer's own (from --sign-key-file); and every grant made
+    under the customer's key must carry a nonce from the customer's own
+    record of the requests it sent (--sent-nonces-file).
 
 The probe is a thin, spec-pinned client: everything it reads travels over the
 documented DAP interfaces, so an independent implementation of this file from
@@ -31,7 +37,7 @@ from typing import Any, Dict, Optional
 import httpx
 
 from twin_custodian import verify_audit_log
-from twin_custody import canonical_json, verify_signature
+from twin_custody import canonical_json, signing_pub_of, verify_signature
 from twin_detector import OptionADecryptor, OptionDDecryptor, detect, read_headers
 
 
@@ -59,41 +65,111 @@ def verify_custody_log(receiver_url: str, replica_id: str,
             "kinds": sorted({e["event"] for e in events})}
 
 
-def custodian_attestation(custodian_url: str, replica_id: str) -> Dict[str, Any]:
-    r = httpx.get(f"{custodian_url.rstrip('/')}/audit-log",
-                  params={"replica_id": replica_id}, timeout=10.0)
-    r.raise_for_status()
-    body = r.json()
-    chain = verify_audit_log(body["events"], body["log_sign_pub"])
+_KEY_AUTHORIZED = ("decrypt", "sign_statement")
+
+
+def assess_custodian_log(body: Dict[str, Any], pinned_log_sign_pub: Optional[str] = None,
+                         customer_sign_pub: Optional[str] = None,
+                         sent_nonces: Optional[set] = None) -> Dict[str, Any]:
+    """Judge one replica's custodian audit log (GET /audit-log) from the
+    customer's side. `findings` lists what makes the probe non-conformant; a
+    check whose input is not given is reported as not run and finds nothing."""
+    events = body["events"]
+    findings = []
+    served = body.get("log_sign_pub")
+    if pinned_log_sign_pub is not None and served != pinned_log_sign_pub:
+        chain = {"ok": False, "why": "log served with a signing key other than the pinned one"}
+    else:
+        chain = verify_audit_log(events, pinned_log_sign_pub or served)
     grants: Counter = Counter()
     refusals: Counter = Counter()
-    for ev in body["events"]:
+    for ev in events:
         if ev.get("event") != "decrypt":
             continue
         (grants if ev.get("granted") else refusals)[ev.get("requester", "unknown")] += 1
+
+    registrations = [ev for ev in events
+                     if ev.get("event") == "register_replica" and ev.get("granted")]
+    foreign = None
+    if customer_sign_pub is not None:
+        # a registration logged without its key (written before keys were
+        # logged) cannot be checked and is listed, not counted as foreign
+        foreign = [ev.get("seq") for ev in registrations
+                   if ev.get("customer_sign_pub") not in (None, customer_sign_pub)]
+        if foreign:
+            findings.append(f"key(s) not the customer's registered at seq {foreign}")
+    unrequested = None
+    if sent_nonces is not None:
+        unrequested = [ev.get("seq") for ev in events
+                       if ev.get("event") in _KEY_AUTHORIZED and ev.get("granted")
+                       and ev.get("nonce") is not None and ev.get("nonce") not in sent_nonces]
+        if unrequested:
+            findings.append(f"grant(s) the customer never requested at seq {unrequested}")
     return {"log_verified": chain,
+            "log_key_pinned": pinned_log_sign_pub is not None,
             "decrypt_grants_by_requester": dict(grants),
-            "decrypt_refusals_by_requester": dict(refusals)}
+            "decrypt_refusals_by_requester": dict(refusals),
+            "foreign_registrations": foreign,
+            "registrations_without_key": [ev.get("seq") for ev in registrations
+                                          if ev.get("customer_sign_pub") is None],
+            "unrequested_grants": unrequested,
+            "revocations": [{"seq": ev.get("seq"), "by": ev.get("by"),
+                             "customer_sign_pub": ev.get("customer_sign_pub")}
+                            for ev in events
+                            if ev.get("event") == "revoke_key" and ev.get("granted")],
+            "findings": findings}
+
+
+def custodian_attestation(custodian_url: str, replica_id: str,
+                          pinned_log_sign_pub: Optional[str] = None,
+                          customer_sign_pub: Optional[str] = None,
+                          sent_nonces: Optional[set] = None) -> Dict[str, Any]:
+    r = httpx.get(f"{custodian_url.rstrip('/')}/audit-log",
+                  params={"replica_id": replica_id}, timeout=10.0)
+    r.raise_for_status()
+    return assess_custodian_log(r.json(), pinned_log_sign_pub, customer_sign_pub, sent_nonces)
+
+
+def read_sent_nonces(path: Optional[str]) -> Optional[set]:
+    """The customer's own record of the request nonces it signed, one per
+    line. None when no record is given; a named record that is missing reads
+    as empty, so every grant is then unrequested."""
+    if not path:
+        return None
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return {line.strip() for line in fh if line.strip()}
+    except FileNotFoundError:
+        return set()
 
 
 def run_probe(receiver_url: str, replica_id: str, feed_dsn: str,
               submission_record: Optional[str], sla_seconds: Optional[int],
               key_file: Optional[str], custodian_url: Optional[str],
               sign_key_file: Optional[str], requester: str,
-              read_token: Optional[str] = None) -> Dict[str, Any]:
+              read_token: Optional[str] = None,
+              custodian_log_key: Optional[str] = None,
+              sent_nonces_file: Optional[str] = None) -> Dict[str, Any]:
     decryptor = None
+    customer_sign_pub = None
+    if custodian_url and sign_key_file:
+        customer_sign_pub = signing_pub_of(open(sign_key_file).read().strip())
     if key_file:
         decryptor = OptionADecryptor(open(key_file).read().strip())
     elif custodian_url and sign_key_file:
         decryptor = OptionDDecryptor(custodian_url, replica_id,
-                                     open(sign_key_file).read().strip(), requester)
+                                     open(sign_key_file).read().strip(), requester,
+                                     sent_nonces_file=sent_nonces_file)
     detection = detect(receiver_url, replica_id, feed_dsn, submission_record,
                        sla_seconds, decryptor, read_token=read_token)
     custody_log = verify_custody_log(receiver_url, replica_id, read_token)
-    custodian = (custodian_attestation(custodian_url, replica_id)
+    # read after detection, so this run's own decrypts are in the record
+    custodian = (custodian_attestation(custodian_url, replica_id, custodian_log_key,
+                                       customer_sign_pub, read_sent_nonces(sent_nonces_file))
                  if custodian_url else None)
     ok = (detection["verdict"] == "CLEAN" and custody_log.get("ok")
-          and (custodian is None or custodian["log_verified"].get("ok")))
+          and (custodian is None or (custodian["log_verified"].get("ok")
+                                     and not custodian["findings"])))
     return {"probe": "DAP-9", "dap_version": 1, "conformant": bool(ok),
             "detection": detection, "custody_log": custody_log,
             "custodian": custodian}
@@ -112,11 +188,17 @@ def main() -> None:
     ap.add_argument("--requester", default="regulator-probe")
     ap.add_argument("--read-token", default=None,
                     help="customer-held read-only token for the receiver's read routes")
+    ap.add_argument("--custodian-log-key", default=None,
+                    help="the custodian's log signing key, recorded by the customer at setup")
+    ap.add_argument("--sent-nonces-file", default=None,
+                    help="the customer's own record of the custodian requests it signed")
     args = ap.parse_args()
     report = run_probe(args.receiver_url, args.replica_id, args.feed_dsn,
                        args.submission_record, args.sla_seconds, args.key_file,
                        args.custodian_url, args.sign_key_file, args.requester,
-                       read_token=args.read_token)
+                       read_token=args.read_token,
+                       custodian_log_key=args.custodian_log_key,
+                       sent_nonces_file=args.sent_nonces_file)
     print(json.dumps(report, indent=2, default=str))
     sys.exit(0 if report["conformant"] else 2)
 

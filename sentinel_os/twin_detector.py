@@ -157,16 +157,25 @@ class OptionDDecryptor:
     via = "custodian"
 
     def __init__(self, custodian_url: str, replica_id: str,
-                 customer_sign_priv_b64: str, requester: str):
+                 customer_sign_priv_b64: str, requester: str,
+                 sent_nonces_file: Optional[str] = None):
         self.url = custodian_url.rstrip("/")
         self.replica_id = replica_id
         self.sign_priv = customer_sign_priv_b64
         self.requester = requester
+        # The customer's own record of every request it signs, kept apart
+        # from the custodian: a grant in the custodian's log whose nonce is
+        # not here was made with the key by someone else.
+        self.sent_nonces_file = sent_nonces_file
 
     def open(self, envelope: Dict[str, Any], aad: Dict[str, Any]) -> bytes:
         import base64
         import uuid
         nonce = uuid.uuid4().hex
+        if self.sent_nonces_file:
+            # recorded before sending, so a request that times out is still known
+            with open(self.sent_nonces_file, "a", encoding="utf-8") as fh:
+                fh.write(nonce + "\n")
         auth_payload = {"replica_id": self.replica_id, "primary_id": aad["primary_id"],
                         "nonce": nonce, "requester": self.requester}
         body = {"replica_id": self.replica_id, "primary_id": aad["primary_id"],
