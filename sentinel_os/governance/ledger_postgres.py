@@ -174,6 +174,39 @@ class GovernanceDecisionRecord:
     ai_cost: Optional[Dict[str, Any]] = None
 
 
+# A decision write the ledger refused inside its own lock (see
+# PostgreSQLLedger._decision_block). Each refusal leaves a chained note, so
+# the chain shows that an attempt was made and what stopped it.
+BLOCKED_ATTEMPT_ACTION = "decision_attempt_blocked"
+BLOCKED_DUPLICATE = "duplicate_original"   # the episode already has its original decision
+BLOCKED_REPLACED = "already_replaced"      # another decision already replaced that one
+
+
+@dataclass(frozen=True)
+class DecisionBlocked:
+    """What append_decision returns when it refused the write. Falsy, so a
+    caller that tests the return value reads it as "not recorded". It is a
+    return, not a raise, because a refused duplicate is a normal outcome of a
+    race and must not count as a ledger failure against the circuit breaker."""
+    reason: str
+    episode_id: str
+    existing_hash: Optional[str]
+    note_hash: str
+
+    def __bool__(self) -> bool:
+        return False
+
+
+class DecisionBlockedError(Exception):
+    """Raised by the harness (not the ledger) when append_decision returned a
+    DecisionBlocked, after the breaker has seen the call succeed."""
+
+    def __init__(self, blocked: "DecisionBlocked"):
+        self.blocked = blocked
+        super().__init__(
+            f"decision for episode {blocked.episode_id} refused: {blocked.reason}")
+
+
 def gate_outcome_of(output: Dict[str, Any]) -> str:
     """The CNS GateOutcome a decision output amounts to, as its value.
 
@@ -1400,10 +1433,82 @@ class PostgreSQLLedger:
         finally:
             self.pool.putconn(conn)
     
+    @staticmethod
+    def _decision_block(cursor, record: GovernanceDecisionRecord) -> Optional[Tuple[str, str, str]]:
+        """(reason, episode_id, existing_hash) when this decision may not be
+        written, else None. Called with the ledger lock held, so the answer
+        cannot change before the insert. A record with no episode id is not
+        an episode decision and is never blocked here."""
+        episode_id = record.input_data.get("episode_id")
+        if not isinstance(episode_id, str) or not episode_id:
+            return None
+        if record.replaces_hash is None:
+            cursor.execute(
+                "SELECT current_hash FROM ledger_entries "
+                "WHERE record_kind = 'governance_decision' "
+                "AND input_data->>'episode_id' = %s AND replaces_hash IS NULL "
+                "ORDER BY id LIMIT 1;", (episode_id,))
+            reason = BLOCKED_DUPLICATE
+        else:
+            cursor.execute(
+                "SELECT current_hash FROM ledger_entries "
+                "WHERE record_kind = 'governance_decision' AND replaces_hash = %s "
+                "ORDER BY id LIMIT 1;", (record.replaces_hash,))
+            reason = BLOCKED_REPLACED
+        row = cursor.fetchone()
+        return None if row is None else (reason, episode_id, row[0])
+
+    def _record_blocked_attempt(self, conn, cursor, record: GovernanceDecisionRecord,
+                                reason: str, episode_id: str,
+                                existing_hash: str) -> "DecisionBlocked":
+        """Chain a note that a decision write was refused, in the same
+        transaction and under the same lock as the refusal, so the refusal
+        and its note stand or fall together. A base row (the same canonical
+        form append() writes), so every verifier already recomputes it; the
+        detail rides in the hashed data. Never a new column."""
+        cursor.execute("SELECT current_hash FROM ledger_entries ORDER BY id DESC LIMIT 1")
+        head = cursor.fetchone()
+        previous_hash = head[0] if head else "genesis"
+        note = {
+            "record_kind": BLOCKED_ATTEMPT_ACTION,
+            "parameter_changed": False,
+            "blocked_as": reason,
+            "episode_id": episode_id,
+            "existing_decision_hash": existing_hash,
+            "attempted_replaces_hash": record.replaces_hash,
+            "attempted_output": record.output,
+        }
+        note = json.loads(json.dumps(note, sort_keys=True, default=str))
+        text = (f"decision write refused ({reason}) for episode {episode_id}; "
+                f"the decision already on the chain is {existing_hash}")
+        canonical_entry = {
+            "action_type": BLOCKED_ATTEMPT_ACTION,
+            "node": record.node,
+            "previous_value": None,
+            "applied_value": None,
+            "reason": text,
+            "data": note,
+            "previous_hash": previous_hash,
+        }
+        current_hash = hashlib.sha256(
+            json.dumps(canonical_entry, sort_keys=True, default=str).encode()
+        ).hexdigest()
+        cursor.execute("""
+            INSERT INTO ledger_entries
+            (action_type, node, previous_value, applied_value, reason,
+             previous_hash, current_hash, data)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+        """, (BLOCKED_ATTEMPT_ACTION, record.node, None, None, text,
+              previous_hash, current_hash, json.dumps(note)))
+        conn.commit()
+        self._anchor_head(conn)
+        return DecisionBlocked(reason=reason, episode_id=episode_id,
+                               existing_hash=existing_hash, note_hash=current_hash)
+
     def append_decision(self, record: GovernanceDecisionRecord,
                        governance_params: Optional[Any] = None,
                        observed_events: "Optional[Any]" = None,
-                       episode: "Optional[Any]" = None) -> bool:
+                       episode: "Optional[Any]" = None) -> "bool | DecisionBlocked":
         """Append one structured governance decision (transaction).
 
         MANDATORY CONSERVATION BOUNDARY, enforced here and not only in the
@@ -1603,6 +1708,14 @@ class PostgreSQLLedger:
                     )
 
             cursor.execute("SELECT pg_advisory_xact_lock(hashtext('ledger_entries'))")
+
+            # One original decision per episode, and each decision replaced
+            # once. The worker's episode_decision_exists() pre-check runs
+            # outside this lock, so two workers can both pass it; the check
+            # that counts is this one, made under the lock the write holds.
+            blocked = self._decision_block(cursor, record)
+            if blocked is not None:
+                return self._record_blocked_attempt(conn, cursor, record, *blocked)
 
             # Precedent Transparency (RT-1): for each counterparty whose
             # lens screened this decision and that has a bar chain, the last

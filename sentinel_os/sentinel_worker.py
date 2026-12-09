@@ -135,6 +135,7 @@ from episode import (
 )
 from event_v1 import EventIntegrityError, EventV1, assemble_episode, make_event
 from governance_harness import GovernanceHarness, episode_digest
+from governance.ledger_postgres import DecisionBlockedError
 from operational_resilience import setup_logging
 
 from queue_schema import ClaimedJob, Outcome, Reason, TransmissionQueue
@@ -498,7 +499,7 @@ class GovernanceHarnessJobAdapter:
         self.harness = harness
         self.require_events = require_events
 
-    def process_call(self, payload: Dict) -> Dict:
+    def process_call(self, payload: Dict, _after_block: bool = False) -> Dict:
         try:
             episode, issue_count = _payload_to_episode(self.harness.cassette, payload)
             events = _payload_events(self.harness.cassette, payload)
@@ -592,6 +593,24 @@ class GovernanceHarnessJobAdapter:
                                               **extra)
             else:
                 result = self.harness.process(episode, issue_count, **extra)
+        except DecisionBlockedError:
+            # Another worker's write for this episode (or for the decision
+            # this one corrects) landed between the pre-check above and the
+            # write, and the ledger refused this one under its lock, leaving
+            # a note on the chain. Run the job through the normal path once
+            # more: with the other write now visible, it comes out as the
+            # same duplicate, conflict or correction it would have been had
+            # the two arrived one after the other. Never acked as done
+            # without that look: a racing resubmission with other content is
+            # a conflict, not a duplicate.
+            if not _after_block:
+                return self.process_call(payload, _after_block=True)
+            return {
+                "error": None,
+                "ledger_write_failed": True,
+                "claude_safe": None,
+                "intent": episode.domain,
+            }
         except Exception:
             # GovernanceHarness.process() does not catch a ledger-write
             # failure the way IcebergProductionHarness's process_call
