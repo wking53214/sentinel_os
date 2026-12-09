@@ -22,7 +22,7 @@ psql -h <ledger_host> -U <ledger_user> -d <ledger_db>
 \dt   -- one relevant table: ledger_entries
 ```
 
-**Scope of the ledger.** The ledger holds the decisions an auditor is meant to check: every governed decision, approved or blocked, plus the records that govern them. Episodes below the cassette's `governance_trigger` are not governed and leave no row, so row counts here are not a count of all calls, with one exception: while the watch-only precedent lens is inserted, every decision it screens is recorded, and a below-trigger one carries `decision_output->>'governed' = 'false'` (no governor consulted). This is intentional. Open question: whether anyone will need the whole population (for example fairness review across all decisions, or outcome tracking of below-trigger cases); if so, the ordinary cases would need to be counted somewhere, inside or outside the ledger.
+**Scope of the ledger.** The ledger holds the decisions an auditor is meant to check: every governed decision, approved or blocked, plus the records that govern them. Episodes below the cassette's `governance_trigger` are not governed and leave no row, so row counts here are not a count of all calls, with one exception: while the watch-only precedent lens is inserted, every decision it screens is recorded, and a below-trigger one carries `decision_output->>'governed' = 'false'` (no governor consulted). This is intentional. Open question: whether anyone will need the whole population (for example fairness review across all decisions, or outcome tracking of below-trigger cases, which a recorded below-trigger decision now has); if so, the ordinary cases would need to be counted somewhere, inside or outside the ledger.
 
 Everything in this playbook queries `ledger_entries`. There's no separate table for cassette snapshots, decision records, or anything else — one table, described in full in Section 1.
 
@@ -133,7 +133,7 @@ WHERE record_kind = 'governance_decision'
 GROUP BY 1 ORDER BY 1;
 ```
 
-With the watch-only precedent lens switched on, every decision it screens is recorded, including those below the governance trigger; those carry `decision_output->>'governed' = 'false'`, no governor reasoning and no outcome obligation. Add `AND decision_output->>'governed' IS DISTINCT FROM 'false'` to count governed decisions only, and expect the daily count to rise on the day the lens is switched on.
+With the watch-only precedent lens switched on, every decision it screens is recorded, including those below the governance trigger; those carry `decision_output->>'governed' = 'false'` and no governor reasoning, and each opens the cassette's outcome obligation like a governed decision. Add `AND decision_output->>'governed' IS DISTINCT FROM 'false'` to count governed decisions only, and expect the daily count to rise on the day the lens is switched on.
 
 Watch for days that drop to near-zero against an otherwise steady baseline — a partial-wipe indicator, though also consistent with an outage; corroborate against call volume from the Twilio side before concluding either way.
 

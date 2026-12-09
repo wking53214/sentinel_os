@@ -105,8 +105,11 @@ def build_episode(row, make_episode):
         attributes={"property_address": row["loan_property_address"],
                     "property_state": row["property_state"],
                     "loan_purpose": row["loan_purpose"],
-                    "credit_score": row["credit_score"],
-                    "dti_ratio": row["dti_ratio"]},
+                    # As numbers, so a lens that bands them can compare them
+                    # (csv.DictReader hands every value back as text).
+                    "credit_score": int(row["credit_score"]),
+                    "dti_ratio": float(row["dti_ratio"]),
+                    "ltv_ratio": float(row["ltv_ratio"])},
     )
     return ep, issue_count
 

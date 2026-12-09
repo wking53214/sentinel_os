@@ -37,8 +37,8 @@ floors. Nothing here stops a row from being written.
 
 A decision recorded below its governance trigger with no governor consulted
 (output "governed": False, its hashed input showing an issue count under
-the trigger its sealed policy declares, no model named and no outcome
-obligation) had no reasoning judged, so like a fail-closed refusal it is
+the trigger its sealed policy declares, no model named, and no outcome
+obligation unless that policy declares one) had no reasoning judged, so like a fail-closed refusal it is
 neither reported nor allowed to lower the floor.
 
 Pure function: no database, no clock.
@@ -47,6 +47,9 @@ Pure function: no database, no clock.
 from __future__ import annotations
 
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
+
+from cassette_capabilities import CAPABILITY_OUTCOME_OBLIGATION
+from outcome_v1 import MaturationRule
 
 from .floor_policy import LEVEL_ENFORCED, STRICTNESS_FLOOR, policy_of_row
 
@@ -75,8 +78,10 @@ def recorded_without_governor(row: Mapping[str, Any]) -> bool:
     """True for a decision recorded below its governance trigger with no
     governor consulted: its output says "governed": False and its own
     hashed input shows an issue count under the trigger, which is the
-    trigger its sealed policy_parameters declare; it names no model and
-    opens no outcome obligation. Nothing judged its reasoning, so it says
+    trigger its sealed policy_parameters declare; it names no model, and
+    it opens no outcome obligation unless that sealed policy declares the
+    outcome_obligation capability and the obligation is a readable
+    maturation declaration. Nothing judged its reasoning, so it says
     nothing about the mode. A row that says it
     was not governed while its input shows it was owed governance is not
     one of these, and is held to the floor like any other."""
@@ -85,8 +90,8 @@ def recorded_without_governor(row: Mapping[str, Any]) -> bool:
         return False
     if not isinstance(given, dict):
         return False
-    # A row recorded without a governor names no model and owes no outcome.
-    if row.get("model_identity") is not None or row.get("outcome_obligation") is not None:
+    # A row recorded without a governor names no model.
+    if row.get("model_identity") is not None:
         return False
     count, trigger = given.get("issue_count"), given.get("governance_trigger")
     if not (isinstance(count, int) and not isinstance(count, bool)
@@ -98,7 +103,36 @@ def recorded_without_governor(row: Mapping[str, Any]) -> bool:
     params = policy.get("parameters") if isinstance(policy, dict) else None
     spec = params.get("governance_trigger") if isinstance(params, dict) else None
     sealed = spec.get("value") if isinstance(spec, dict) else None
-    return type(sealed) is int and sealed == trigger
+    if not (type(sealed) is int and sealed == trigger):
+        return False
+    # It may owe an outcome only if its sealed policy declares outcomes owed.
+    return _obligation_allowed(row.get("outcome_obligation"), policy)
+
+
+HORIZON_DAYS_KEY = "outcome_horizon_days"
+
+
+def _obligation_allowed(obligation: Any, policy: Any) -> bool:
+    """None always; otherwise a readable maturation declaration on a row
+    whose sealed policy enables the outcome_obligation capability, with the
+    horizon that policy seals when it seals one (outcome_horizon_days)."""
+    if obligation is None:
+        return True
+    capabilities = policy.get("capabilities") if isinstance(policy, dict) else None
+    if not (isinstance(capabilities, list)
+            and CAPABILITY_OUTCOME_OBLIGATION in capabilities
+            and isinstance(obligation, str)):
+        return False
+    try:
+        rule = MaturationRule.parse(obligation)
+    except (ValueError, OverflowError):
+        return False
+    params = policy.get("parameters")
+    spec = params.get(HORIZON_DAYS_KEY) if isinstance(params, dict) else None
+    if spec is None:
+        return True
+    days = spec.get("value") if isinstance(spec, dict) else None
+    return type(days) is int and rule.horizon_seconds == days * 86400.0
 
 
 def strictness_floor_findings(rows: Iterable[Mapping[str, Any]]

@@ -3948,6 +3948,25 @@ class PostgreSQLLedger:
         finally:
             self.pool.putconn(conn)
 
+    def episode_decision_digests(self, episode_id: str) -> List[Optional[str]]:
+        """The episode digest each recorded governance_decision for this
+        episode_id sealed in its output, oldest first; None for a row
+        written before decisions sealed one. Lets a caller that found the
+        episode already recorded tell a redelivery (same digest) from a
+        changed resubmission under the same id (another digest)."""
+        conn = self.pool.getconn()
+        try:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT decision_output->>'episode_digest' FROM ledger_entries "
+                "WHERE record_kind = 'governance_decision' "
+                "AND input_data->>'episode_id' = %s ORDER BY id;",
+                (episode_id,)
+            )
+            return [row[0] for row in cursor.fetchall()]
+        finally:
+            self.pool.putconn(conn)
+
     def episode_decision_exists(self, episode_id: str) -> bool:
         """Check whether a governance_decision for this episode_id has
         already been recorded.

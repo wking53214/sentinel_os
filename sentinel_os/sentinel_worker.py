@@ -61,6 +61,11 @@ distinction this project has been burned by twice:
                               ledger's own sid dedup caught it. Acking
                               here is what makes that promise true
                               rather than aspirational.
+  episode_conflict         -> FAIL, data_corruption, non-retryable. The
+                              episode id is recorded with other content:
+                              a changed decision under a used id. It
+                              needs a new episode id; acking it would
+                              drop the change silently.
   parse failure            -> FAIL, data_corruption, non-retryable.
                               Bad input won't heal by retrying it.
   ledger_write_failed=True -> FAIL, retryable. THIS IS THE F-2 SHAPE:
@@ -124,7 +129,7 @@ from episode import (
     validate_episode,
 )
 from event_v1 import EventIntegrityError, EventV1, assemble_episode, make_event
-from governance_harness import GovernanceHarness
+from governance_harness import GovernanceHarness, episode_digest
 from operational_resilience import setup_logging
 
 from queue_schema import ClaimedJob, Outcome, Reason, TransmissionQueue
@@ -438,6 +443,10 @@ def _payload_to_episode(cassette: Cassette, payload: Dict) -> Tuple[Episode, int
     return episode, issue_count
 
 
+# A resubmission under a recorded episode id whose content differs from what
+# that id's decision sealed (GovernanceHarnessJobAdapter.process_call).
+EPISODE_CONFLICT = "episode_conflict"
+
 # Kept so existing callers and tests keep working; new code uses _payload_to_episode.
 _payload_to_mortgage_episode = _payload_to_episode
 
@@ -503,6 +512,28 @@ class GovernanceHarnessJobAdapter:
                 "intent": episode.domain,
             }
         if already_done:
+            # Same id, other content: a changed resubmission (say, an
+            # approval later cut), not a redelivery. Refused out loud, so
+            # it is never acked as already done and never governed; it is
+            # dead-lettered with this error. A row written before decisions
+            # sealed a digest cannot be compared and stays a duplicate.
+            try:
+                sealed = [d for d in self.harness.ledger.episode_decision_digests(
+                    episode.episode_id) if d is not None]
+            except Exception:
+                return {
+                    "error": None,
+                    "ledger_write_failed": True,
+                    "claude_safe": None,
+                    "intent": episode.domain,
+                }
+            if sealed and episode_digest(episode) not in sealed:
+                return {
+                    "error": EPISODE_CONFLICT,
+                    "detail": (f"Episode {episode.episode_id} is already recorded with other "
+                               f"content; a changed decision needs a new episode id"),
+                    "sid": episode.episode_id,
+                }
             return {
                 "error": "duplicate_sid",
                 "detail": f"Episode {episode.episode_id} has already been processed",
