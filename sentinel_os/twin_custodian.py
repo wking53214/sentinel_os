@@ -37,31 +37,58 @@ own checks, never text read from the sealed rows, since the log is public.
 Every request, granted or refused, is logged as for decryption.
 
 What the customer's signature is worth rests on the key the custodian has
-registered for that replica. Registration here is unauthenticated, so anyone
-who can reach the custodian (an operator included) can register a key of
-their own for a replica, and a statement request signed with it is then
-accepted. Until registration is authenticated, "only the customer can ask"
-holds only as far as the custodian's network boundary holds.
+registered for that replica, so registration is authenticated, and not by
+Sentinel's operator, the party custody model D guards against:
 
-Reference implementation notes: registration is unauthenticated and state is
-file-backed JSON/JSONL under ~/custodian; a production custodian fronts this
-with its own customer authentication and durable storage. The wire contract
-and log format are the normative parts (spec §7).
+  * Enrollment list. The custodian registers a key for a replica only if the
+    custodian's own operator listed that exact key for it in a file only the
+    custodian account can read (TWIN_CUSTODIAN_ENROLLMENT_FILE, default
+    enrolled_keys.json in its home, mode 0600, reread on every registration).
+    The customer hands its key over directly and confirms the fingerprint by
+    a second channel; that step is procedure, not code. No list, no
+    registration.
+  * Proof of possession. The registration is signed with the key being
+    registered (registration_payload).
+  * Key change, two proofs. Replacing a replica's key also needs the current
+    key's signature over the change (rotation_payload), so a stolen key alone
+    cannot move the replica to a thief's key, and the listing alone cannot
+    move it either. When the current key is lost or stolen, it is revoked
+    first; the new key then needs only the listing and its own signature.
+  * Revocation. POST /revoke-key, signed by the key revoked
+    (revocation_payload) or authorized by the custodian operator's secret
+    (TWIN_CUSTODIAN_OPERATOR_SECRET). A revoked key stops working for
+    decryption and statements at once and, like a key replaced in a change,
+    is retired: it can never be registered again, so an old registration
+    cannot be replayed to bring it back.
+  * Every registration and revocation, granted or refused, is logged with
+    the full public key it concerns, so the customer's probe can see a key
+    that is not its own.
+
+What this does not cover: the custodian's own operator can still list a key
+of its choosing. That operator already holds the decryption key, so this
+adds no trust, but it holds only while the custodian is run by a party
+separate from Sentinel, which is a deployment rule the code cannot check.
+
+Reference implementation notes: state is file-backed JSON/JSONL under
+~/custodian; a production custodian fronts this with durable storage. The
+wire contract and log format are the normative parts (spec §7).
 """
 
 from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import json
 import os
+import stat
 import tempfile
 import threading
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 import uvicorn
-from fastapi import Body, FastAPI, HTTPException
+from fastapi import Body, FastAPI, Header, HTTPException
 
 from twin_custody import (
     CustodyError,
@@ -76,6 +103,79 @@ from twin_custody import (
 )
 
 
+ENROLLMENT_FILE_ENV = "TWIN_CUSTODIAN_ENROLLMENT_FILE"
+OPERATOR_SECRET_ENV = "TWIN_CUSTODIAN_OPERATOR_SECRET"
+
+
+def registration_payload(replica_id: str, customer_sign_pub: str) -> Dict[str, Any]:
+    """What a customer signs, with the key it registers, to register it."""
+    return {"purpose": "custodian_register", "replica_id": replica_id,
+            "customer_sign_pub": customer_sign_pub}
+
+
+def rotation_payload(replica_id: str, old_customer_sign_pub: str,
+                     new_customer_sign_pub: str) -> Dict[str, Any]:
+    """What the replica's current key signs to allow a change to a new key."""
+    return {"purpose": "custodian_rotate", "replica_id": replica_id,
+            "old_customer_sign_pub": old_customer_sign_pub,
+            "new_customer_sign_pub": new_customer_sign_pub}
+
+
+def revocation_payload(replica_id: str, customer_sign_pub: str) -> Dict[str, Any]:
+    """What a key signs to revoke itself. It names the full key, so it can
+    never revoke the key that replaces it."""
+    return {"purpose": "custodian_revoke", "replica_id": replica_id,
+            "customer_sign_pub": customer_sign_pub}
+
+
+class EnrollmentError(ValueError):
+    """The enrollment list cannot be used. Its message names no path or
+    content, since it is logged and the log is public."""
+
+
+def load_enrollment(path: str) -> Dict[str, str]:
+    """The custodian operator's list of replica id to customer signing key.
+    Refused unless it is a regular file (not a link) that only its owner can
+    read or write, holding a JSON object of non-empty strings."""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError as exc:
+        raise EnrollmentError(f"enrollment list unreadable ({type(exc).__name__})") from exc
+    with os.fdopen(fd, encoding="utf-8") as fh:
+        st = os.fstat(fh.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            raise EnrollmentError("enrollment list is not a regular file")
+        if st.st_mode & 0o077:
+            raise EnrollmentError("enrollment list must be readable by the custodian alone "
+                                  "(mode 0600)")
+        try:
+            data = json.load(fh)
+        except ValueError as exc:
+            raise EnrollmentError("enrollment list is not JSON") from exc
+    if not isinstance(data, dict) or not all(
+            isinstance(k, str) and k and isinstance(v, str) and v for k, v in data.items()):
+        raise EnrollmentError("enrollment list must map replica ids to public keys")
+    return data
+
+
+def _signed(payload: Dict[str, Any], signature: Any, pub: str) -> bool:
+    """A missing or malformed signature or key is an invalid signature."""
+    if not isinstance(signature, str) or not signature:
+        return False
+    try:
+        return verify_signature(payload, signature, pub)
+    except Exception:
+        return False
+
+
+def _key_fp(pub: Any) -> Optional[str]:
+    """Display label for a key in the log; the full key is logged beside it."""
+    try:
+        return fingerprint(pub)
+    except Exception:
+        return None
+
+
 class CustodianState:
     def __init__(self, home: str):
         self.home = home
@@ -85,6 +185,9 @@ class CustodianState:
         self.replicas_path = os.path.join(home, "replicas.json")
         self.log_path = os.path.join(home, "audit_log.jsonl")
         self.nonces_path = os.path.join(home, "nonces.json")
+        self.retired_path = os.path.join(home, "retired_keys.json")
+        self.enrollment_path = (os.environ.get(ENROLLMENT_FILE_ENV)
+                                or os.path.join(home, "enrolled_keys.json"))
         if os.path.exists(self.keys_path):
             self.keys = json.load(open(self.keys_path))
         else:
@@ -103,6 +206,9 @@ class CustodianState:
             json.load(open(self.replicas_path)) if os.path.exists(self.replicas_path) else {})
         self.nonces = set(
             json.load(open(self.nonces_path)) if os.path.exists(self.nonces_path) else [])
+        # full public key -> how and when it was retired; never removed
+        self.retired: Dict[str, Dict[str, Any]] = (
+            json.load(open(self.retired_path)) if os.path.exists(self.retired_path) else {})
         self.last_hash = "genesis"
         self.seq = 0
         if os.path.exists(self.log_path):
@@ -135,6 +241,65 @@ class CustodianState:
         with self._lock:
             self.replicas[replica_id] = customer_sign_pub
             self._save(self.replicas_path, self.replicas)
+
+    def enroll(self, replica_id: str, new_pub: str, reg_sig: Any,
+               prev_sig: Any) -> Tuple[int, Optional[str], Optional[str]]:
+        """Register new_pub for replica_id if every check passes. Returns
+        (status, refusal or None, the key it replaced or None). Decided and
+        applied under the lock, so two registrations cannot both change the
+        same replica on a stale view."""
+        with self._lock:
+            try:
+                listed = load_enrollment(self.enrollment_path)
+            except EnrollmentError as exc:
+                return 503, f"registration disabled: {exc}", None
+            if listed.get(replica_id) != new_pub:
+                return 403, ("key is not the one the custodian's operator listed for this "
+                             "replica"), None
+            if new_pub in self.retired:
+                return 403, "key was retired and can never be registered again", None
+            if not _signed(registration_payload(replica_id, new_pub), reg_sig, new_pub):
+                return 403, "registration not signed by the key being registered", None
+            old = self.replicas.get(replica_id)
+            if old == new_pub:
+                return 200, None, None
+            if old is not None and old not in self.retired:
+                if not _signed(rotation_payload(replica_id, old, new_pub), prev_sig, old):
+                    return 403, ("key change not signed by the replica's current key; if that "
+                                 "key is lost or stolen, revoke it first"), None
+                # retired before the new key is stored: a crash between the
+                # two leaves the replica with no usable key, never two
+                self.retired[old] = {"replica_id": replica_id, "by": "rotation",
+                                     "ts": time.time()}
+                self._save(self.retired_path, self.retired)
+            self.replicas[replica_id] = new_pub
+            self._save(self.replicas_path, self.replicas)
+            return 200, None, old
+
+    def revoke(self, replica_id: str, pub: str, by: str) -> Tuple[int, Optional[str], bool]:
+        """Retire the replica's registered key. Returns (status, refusal or
+        None, whether this call retired it). A key already retired is a
+        harmless repeat."""
+        with self._lock:
+            if self.replicas.get(replica_id) != pub:
+                return 403, "not the key registered for this replica", False
+            if pub in self.retired:
+                return 200, None, False
+            self.retired[pub] = {"replica_id": replica_id, "by": by, "ts": time.time()}
+            self._save(self.retired_path, self.retired)
+            return 200, None, True
+
+    def usable_key(self, replica_id: Any) -> Tuple[Optional[str], Optional[str]]:
+        """(key, None) when the replica's key may authorize a request, else
+        (None, why). Read under the lock a revocation takes, so a request
+        checked after a revocation landed is refused."""
+        with self._lock:
+            pub = self.replicas.get(replica_id) if isinstance(replica_id, str) else None
+            if not pub:
+                return None, "replica not registered with custodian"
+            if pub in self.retired:
+                return None, "customer key revoked"
+            return pub, None
 
     def log(self, event: Dict[str, Any]) -> Dict[str, Any]:
         """Append one hash-chained, custodian-signed audit record."""
@@ -259,12 +424,53 @@ def build_app(state: CustodianState) -> FastAPI:
     @app.post("/register-replica")
     def register(body: Dict[str, Any]):
         for f in ("replica_id", "customer_sign_pub"):
-            if not body.get(f):
+            if not body.get(f) or not isinstance(body.get(f), str):
                 raise HTTPException(status_code=422, detail=f"missing '{f}'")
-        state.register(body["replica_id"], body["customer_sign_pub"])
-        state.log({"event": "register_replica", "replica_id": body["replica_id"],
-                   "requester": body.get("requester", "customer"), "granted": True})
-        return {"registered": body["replica_id"]}
+        replica_id, new_pub = body["replica_id"], body["customer_sign_pub"]
+        status, why, replaced = state.enroll(replica_id, new_pub, body.get("reg_sig"),
+                                             body.get("prev_sig"))
+        entry = {"event": "register_replica", "replica_id": replica_id,
+                 "requester": str(body.get("requester", "customer")),
+                 "customer_sign_pub": new_pub, "key_fp": _key_fp(new_pub),
+                 "granted": why is None}
+        if replaced:
+            entry.update(previous_customer_sign_pub=replaced, previous_key_fp=_key_fp(replaced))
+        if why:
+            entry["reason"] = why
+        state.log(entry)
+        if why:
+            raise HTTPException(status_code=status, detail=why)
+        return {"registered": replica_id, "key_fp": _key_fp(new_pub)}
+
+    @app.post("/revoke-key")
+    def revoke_key(body: Dict[str, Any], authorization: Optional[str] = Header(default=None)):
+        replica_id, pub = body.get("replica_id"), body.get("customer_sign_pub")
+        if not (isinstance(replica_id, str) and replica_id and isinstance(pub, str) and pub):
+            raise HTTPException(status_code=422, detail="replica_id and customer_sign_pub required")
+        logged = {"event": "revoke_key", "replica_id": replica_id,
+                  "customer_sign_pub": pub, "key_fp": _key_fp(pub)}
+
+        def refuse(status_code: int, why: str, by: str):
+            state.log({**logged, "by": by, "granted": False, "reason": why})
+            raise HTTPException(status_code=status_code, detail=why)
+
+        if body.get("revoke_sig") is not None:
+            by = "customer"
+            if not _signed(revocation_payload(replica_id, pub), body["revoke_sig"], pub):
+                refuse(403, "revocation not signed by the key it revokes", by)
+        else:
+            by = "operator"
+            secret = os.environ.get(OPERATOR_SECRET_ENV, "")
+            if not secret:
+                refuse(503, "operator revocation disabled: operator secret not configured", by)
+            token = (authorization or "").removeprefix("Bearer ").strip()
+            if not token or not hmac.compare_digest(token.encode(), secret.encode()):
+                refuse(401, "bad operator token", by)
+        status_code, why, retired_now = state.revoke(replica_id, pub, by)
+        if why:
+            refuse(status_code, why, by)
+        state.log({**logged, "by": by, "granted": True, "already_retired": not retired_now})
+        return {"revoked": _key_fp(pub), "already_retired": not retired_now}
 
     @app.post("/decrypt")
     def decrypt(body: Dict[str, Any]):
@@ -273,9 +479,9 @@ def build_app(state: CustodianState) -> FastAPI:
         requester = str(body.get("requester", "unknown"))
         refuse: Optional[str] = None
 
-        customer_pub = state.replicas.get(replica_id or "")
-        if not customer_pub:
-            refuse = "replica not registered with custodian"
+        customer_pub, unusable = state.usable_key(replica_id)
+        if unusable:
+            refuse = unusable
         elif not all(k in body for k in ("envelope", "aad", "nonce", "auth_sig")):
             refuse = "missing envelope/aad/nonce/auth_sig"
         else:
@@ -286,9 +492,12 @@ def build_app(state: CustodianState) -> FastAPI:
             elif not state.consume_nonce(str(body["nonce"])):
                 refuse = "nonce replay"
 
+        # the nonce is logged so the customer can match every grant against
+        # the requests it really sent (twin_probe.assess_custodian_log)
+        nonce = None if body.get("nonce") is None else str(body.get("nonce"))
         if refuse:
             state.log({"event": "decrypt", "replica_id": replica_id,
-                       "primary_id": primary_id, "requester": requester,
+                       "primary_id": primary_id, "requester": requester, "nonce": nonce,
                        "granted": False, "reason": refuse})
             raise HTTPException(status_code=403, detail=refuse)
 
@@ -297,12 +506,13 @@ def build_app(state: CustodianState) -> FastAPI:
                                       body["aad"])
         except CustodyError as exc:
             state.log({"event": "decrypt", "replica_id": replica_id,
-                       "primary_id": primary_id, "requester": requester,
+                       "primary_id": primary_id, "requester": requester, "nonce": nonce,
                        "granted": False, "reason": f"envelope failed: {exc}"})
             raise HTTPException(status_code=422, detail=str(exc))
 
         state.log({"event": "decrypt", "replica_id": replica_id,
-                   "primary_id": primary_id, "requester": requester, "granted": True})
+                   "primary_id": primary_id, "requester": requester, "nonce": nonce,
+                   "granted": True})
         return {"plaintext_b64": base64.b64encode(plaintext).decode("ascii")}
 
     @app.post("/sign-statement")
@@ -323,15 +533,16 @@ def build_app(state: CustodianState) -> FastAPI:
         requester = str(body.get("requester", "unknown"))
         decision_hash = body.get("decision_hash")
         logged = {"event": "sign_statement", "replica_id": text(replica_id),
-                  "requester": requester, "decision_hash": text(decision_hash)}
+                  "requester": requester, "decision_hash": text(decision_hash),
+                  "nonce": None if body.get("nonce") is None else str(body.get("nonce"))}
 
         def refuse(status: int, why: str):
             state.log({**logged, "granted": False, "reason": why})
             raise HTTPException(status_code=status, detail=why)
 
-        customer_pub = state.replicas.get(replica_id) if isinstance(replica_id, str) else None
-        if not customer_pub:
-            refuse(403, "replica not registered with custodian")
+        customer_pub, unusable = state.usable_key(replica_id)
+        if unusable:
+            refuse(403, unusable)
         missing = [k for k in STATEMENT_REQUEST_FIELDS if k not in body]
         if missing:
             refuse(403, f"missing {missing}")

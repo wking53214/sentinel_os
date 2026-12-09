@@ -206,6 +206,13 @@ def generate_signing_keypair() -> Tuple[str, str]:
     return _b64e(priv_raw), _b64e(pub_raw)
 
 
+def signing_pub_of(signing_priv_b64: str) -> str:
+    """The Ed25519 public key, in this module's encoding, of a private key."""
+    priv = Ed25519PrivateKey.from_private_bytes(_b64d(signing_priv_b64))
+    return _b64e(priv.public_key().public_bytes(
+        serialization.Encoding.Raw, serialization.PublicFormat.Raw))
+
+
 def sign(payload: Dict[str, Any], signing_priv_b64: str) -> str:
     priv = Ed25519PrivateKey.from_private_bytes(_b64d(signing_priv_b64))
     return _b64e(priv.sign(canonical_json(payload)))
