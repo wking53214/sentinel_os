@@ -157,6 +157,10 @@ CREATE TABLE IF NOT EXISTS cohort_review_ledger (
 -- retroactively recomputed when the schema gains a field.
 ALTER TABLE cohort_review_ledger ADD COLUMN IF NOT EXISTS dimension_6_cohort_size INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE cohort_review_ledger ADD COLUMN IF NOT EXISTS dimension_6_findings JSONB NOT NULL DEFAULT '[]'::jsonb;
+-- governance_split (how many resolved obligations came from governed,
+-- ungoverned and unfound decisions): same posture, hashed into the
+-- payload only when a review carries it, so earlier rows keep their hash.
+ALTER TABLE cohort_review_ledger ADD COLUMN IF NOT EXISTS governance_split JSONB;
 CREATE INDEX IF NOT EXISTS idx_cohort_review_ledger_key
     ON cohort_review_ledger (replica_id, domain, obligation_kind, seq DESC);
 CREATE TABLE IF NOT EXISTS custody_log (
@@ -610,6 +614,9 @@ def build_app(dsn: str, site: str,
                 "swept_at": review["swept_at"],
                 "prev_hash": prev_hash,
             }
+            split = review.get("governance_split")
+            if split is not None:
+                payload["governance_split"] = split
             curr_hash = hashlib.sha256(canonical_json(payload)).hexdigest()
             cur.execute(
                 """INSERT INTO cohort_review_ledger
@@ -618,8 +625,8 @@ def build_app(dsn: str, site: str,
                       dimension_6_cohort_size,
                       dimension_4_findings, dimension_5_findings,
                       dimension_6_findings, skipped,
-                      swept_at, prev_hash, curr_hash)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                      swept_at, prev_hash, curr_hash, governance_split)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                 (replica_id, seq, review["domain"], review["obligation_kind"],
                  review["total_resolved"], review["dimension_4_cohort_size"],
                  review["dimension_5_cohort_size"], review["dimension_6_cohort_size"],
@@ -627,7 +634,8 @@ def build_app(dsn: str, site: str,
                  json.dumps(review["dimension_5_findings"]),
                  json.dumps(review["dimension_6_findings"]),
                  json.dumps(review["skipped"]), review["swept_at"],
-                 prev_hash, curr_hash))
+                 prev_hash, curr_hash,
+                 json.dumps(split) if split is not None else None))
         return seq, curr_hash
 
     def _latest_states(conn, replica_id: str) -> Dict[str, Dict[str, Any]]:
@@ -854,7 +862,8 @@ def build_app(dsn: str, site: str,
                                   dimension_6_cohort_size,
                                   dimension_4_findings, dimension_5_findings,
                                   dimension_6_findings,
-                                  skipped, swept_at, prev_hash, curr_hash
+                                  skipped, swept_at, prev_hash, curr_hash,
+                                  governance_split
                            FROM cohort_review_ledger WHERE replica_id=%s"""
                 params = [replica_id]
                 if domain is not None:
