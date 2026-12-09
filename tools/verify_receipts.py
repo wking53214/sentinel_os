@@ -58,14 +58,22 @@ VERDICTS = ("VERIFIED", tc.VIOLATION_TAMPERED, tc.VIOLATION_TRANSPLANTED,
 
 
 def load_export(path: str) -> List[Dict[str, Any]]:
+    """The export's rows in id order. Anything that is not an export of rows
+    with ids raises ValueError, so each command prints a verdict and never a
+    traceback (round 6, R6-6)."""
     with open(path, "r", encoding="utf-8") as fh:
         export = json.load(fh)
     if not isinstance(export, dict) or export.get("format") != EXPORT_FORMAT:
-        raise SystemExit(f"{path}: not a {EXPORT_FORMAT} export")
+        raise ValueError(f"{path}: not a {EXPORT_FORMAT} export")
     rows = export.get("rows")
     if not isinstance(rows, list):
-        raise SystemExit(f"{path}: export carries no rows list")
-    return sorted(rows, key=lambda r: int(r["id"]))
+        raise ValueError(f"{path}: export carries no rows list")
+    if not all(isinstance(r, dict) for r in rows):
+        raise ValueError(f"{path}: a row is not an object")
+    try:
+        return sorted(rows, key=lambda r: int(r["id"]))
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f"{path}: a row has no usable id ({type(exc).__name__})") from exc
 
 
 def trusted_keys(key_file: str | None, fingerprints: List[str]) -> att.KeySet:
@@ -119,6 +127,12 @@ def main(argv=None) -> int:
         anchor = tc.read_head_anchor(args.anchor)
     except tc.CustodyError as exc:
         print(f"{tc.VIOLATION_TRUNCATED} row=- {exc}")
+        return 1
+    except (ValueError, RecursionError) as exc:   # a malformed export holds no verifiable chain
+        print(f"{tc.VIOLATION_TAMPERED} row=- {exc}")
+        return 1
+    except OSError as exc:
+        print(f"cannot read the export or the anchor ({type(exc).__name__}: {exc})", file=sys.stderr)
         return 1
 
     verdict, row_id, reason, note = verify(rows, anchor, keys)

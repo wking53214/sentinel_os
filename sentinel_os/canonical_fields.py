@@ -154,6 +154,16 @@ FLOOR_POLICY_RECORD_KIND = "floor_policy"
 #: that reviewer stay what they were.
 REVIEWER_REVOCATION_RECORD_KIND = "reviewer_revocation"
 
+#: Precedent Transparency (bar_proofs.py): one signed entry of a
+#: counterparty's bar chain, a commitment, a notice or a roster change. The entry is stored
+#: whole; its own digest and the signer's signature live inside it. The
+#: counterparty field is not named "counterparty" so get_contract_rows never
+#: reads these rows as contract rows.
+BAR_COMMITMENT_RECORD_KIND = "bar_commitment"
+BAR_NOTICE_RECORD_KIND = "bar_notice"
+BAR_ROSTER_RECORD_KIND = "bar_roster"
+BAR_RECORD_KINDS = (BAR_COMMITMENT_RECORD_KIND, BAR_NOTICE_RECORD_KIND, BAR_ROSTER_RECORD_KIND)
+
 CONTRACT_CANONICAL_FIELDS: Dict[str, tuple] = {
     # Data arrived under a contract. Starts the retention clock.
     "contract_ingest": ("counterparty", "ingest_id", "data_scope",
@@ -177,6 +187,9 @@ CONTRACT_CANONICAL_FIELDS: Dict[str, tuple] = {
     # has the same fixed shape, so it uses this list and its three sites.
     FLOOR_POLICY_RECORD_KIND: ("floor", "level", "set_at"),
     REVIEWER_REVOCATION_RECORD_KIND: ("lens_identity", "reviewer", "revoked_at"),
+    BAR_COMMITMENT_RECORD_KIND: ("bar_counterparty", "seq", "entry"),
+    BAR_NOTICE_RECORD_KIND: ("bar_counterparty", "seq", "entry"),
+    BAR_ROSTER_RECORD_KIND: ("bar_counterparty", "seq", "entry"),
 }
 
 # Which contract kinds carry a finding body (stored in decision_output and
