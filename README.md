@@ -198,3 +198,14 @@ Only a row that carries an `authorized_by` claim is signed, and only when a sign
 Rows written by the older `PostgreSQLLedger.append(action_type, node, ...)` path hash `action_type`, `node`, `previous_value`, `applied_value`, `reason`, `data` and `previous_hash`, and carry no HMAC.
 
 The repository rule is that no new unhashed ledger column is added: new hashed data goes into the `output` mapping or into `OPTIONAL_HASHED_FIELDS`, as one present-when-truthy line (see `CLAUDE.md`).
+
+## 10. Key handling and rotation
+
+The full runbook is in [`sentinel_os/DEPLOYMENT.md`](sentinel_os/DEPLOYMENT.md) ("Key rotation"); the code's own account is the header of `sentinel_os/governance/authorized_by_attestation.py`. In short (read in both, 2026-12-09):
+
+- **One current key signs.** New rows are signed under `ICEBERG_LEDGER_ATTESTATION_KEY` (or its `_KEY_FILE` form, which is re-read on every call, so rewriting the file rotates the key with no restart). With no key the ledger refuses to start, unless the developer-only `ICEBERG_LEDGER_ATTESTATION_DEV_OVERRIDE` is set. There is no default key in the code (`attestation_key()` returns nothing when none is configured).
+- **Old keys stay listed.** `ICEBERG_LEDGER_ATTESTATION_KEYS_PREVIOUS` holds keys no longer signing but still trusted, so older rows verify as `ok`. `ICEBERG_LEDGER_ATTESTATION_KEYS_RETIRED` holds keys the operator distrusts: a row under one reports `retired_key`, a violation under enforcement. A row signed by a key in neither list reports `unknown_key`, a violation in every configuration.
+- **Order matters.** Add the old key to `..._PREVIOUS` and let that reach every instance before the new key becomes current, or the whole earlier history reports `unknown_key` until it is restored.
+- **A key id is a label.** Each signature names its key by a truncated fingerprint (16 hex characters of a hash of the key). The fingerprint identifies which key signed; it does not authenticate anything and gives no use of the key.
+- **Keys are service-level.** Anyone holding a key can forge any signature made under it, and a row does not say which holder wrote it. Use a distinct key per environment.
+- **Check the form you query for.** Decision rows are now signed in the `abv3` form (`abv3.<keyfp>.<digest>`). The example query in the DEPLOYMENT.md rotation runbook, step 4, matches only `abv2.%` and so would not count them; match `abv%` instead.
