@@ -218,13 +218,14 @@ Under model D the recipient key belongs to a neutral custodian process running u
 | Method + path | Behavior |
 |---|---|
 | `GET  /public-keys` | Recipient public key + fingerprint, and the custodian's log-signing public key. |
-| `POST /register-replica` | Register a replica's customer signing pub (authorizes future decrypt requests). |
+| `POST /register-replica` | Register a replica's customer signing pub (authorizes future decrypt and statement requests). Granted only when the custodian's own operator listed that exact key for the replica (an owner-only enrollment file) and the body's `reg_sig` is the key's signature over `{purpose: "custodian_register", replica_id, customer_sign_pub}`. Replacing a registered key also needs `prev_sig`, the current key's signature over `{purpose: "custodian_rotate", replica_id, old_customer_sign_pub, new_customer_sign_pub}`, unless the current key was revoked. A replaced key is retired and never accepted again. Grants and refusals are logged with the full key. |
+| `POST /revoke-key` | Revoke a replica's registered key at once, by its own signature (`revoke_sig` over `{purpose: "custodian_revoke", replica_id, customer_sign_pub}`) or with the custodian operator's secret. The key is retired: decryption and statements under it are refused, and it can never be registered again. Logged either way. |
 | `POST /decrypt` | Decrypt one envelope **iff** the request carries the customer's valid Ed25519 signature over `{replica_id, primary_id, nonce, requester}`, the replica is registered, and the nonce is unused. Grants and refusals are both logged with the claimed `requester`. |
 | `GET  /audit-log` | The hash-chained, custodian-signed audit log. |
 
 ### 7.2 Authorization and replay
 
-A decrypt requires the customer's signature over the auth payload. Nonces are single-use — a replayed authorization is refused and logged. A request with a bad signature is refused `403` **and still logged**, with the requester it claimed to be. This is the attribution layer: "the operator requested zero decrypts in this window" becomes a signed, independently verifiable statement, and "the operator *tried* and was refused" is equally on the record. Verified by `test_custodian_attribution_grants_and_refusals` (valid grant logged as `customer-audit`; forged request claiming `sentinel` refused and logged).
+A decrypt requires the customer's signature over the auth payload, from a registered key that is not revoked, and the log records each request's nonce so the customer can match every grant against the requests it really sent (`twin_probe.py --sent-nonces-file`). Nonces are single-use — a replayed authorization is refused and logged. A request with a bad signature is refused `403` **and still logged**, with the requester it claimed to be. This is the attribution layer: "the operator requested zero decrypts in this window" becomes a signed, independently verifiable statement, and "the operator *tried* and was refused" is equally on the record. Verified by `test_custodian_attribution_grants_and_refusals` (valid grant logged as `customer-audit`; forged request claiming `sentinel` refused and logged).
 
 ### 7.3 Audit-log verification
 
