@@ -446,6 +446,10 @@ def _payload_to_episode(cassette: Cassette, payload: Dict) -> Tuple[Episode, int
 # A resubmission under a recorded episode id whose content differs from what
 # that id's decision sealed (GovernanceHarnessJobAdapter.process_call).
 EPISODE_CONFLICT = "episode_conflict"
+# A payload carrying this key set to true, under an episode id already
+# recorded with other content, is recorded as a correction: a new decision
+# whose replaces_hash names the newest one recorded under that id.
+CORRECTION_KEY = "correction"
 
 # Kept so existing callers and tests keep working; new code uses _payload_to_episode.
 _payload_to_mortgage_episode = _payload_to_episode
@@ -511,15 +515,22 @@ class GovernanceHarnessJobAdapter:
                 "claude_safe": None,
                 "intent": episode.domain,
             }
+        replaces_hash = None
         if already_done:
             # Same id, other content: a changed resubmission (say, an
             # approval later cut), not a redelivery. Refused out loud, so
             # it is never acked as already done and never governed; it is
             # dead-lettered with this error. A row written before decisions
             # sealed a digest cannot be compared and stays a duplicate.
+            # A payload that says "correction": true is recorded instead,
+            # as a new decision replacing the newest one under this id.
             try:
                 sealed = [d for d in self.harness.ledger.episode_decision_digests(
                     episode.episode_id) if d is not None]
+                if (sealed and episode_digest(episode) not in sealed
+                        and payload.get(CORRECTION_KEY) is True):
+                    replaces_hash = self.harness.ledger.latest_episode_decision_hash(
+                        episode.episode_id)
             except Exception:
                 return {
                     "error": None,
@@ -527,24 +538,28 @@ class GovernanceHarnessJobAdapter:
                     "claude_safe": None,
                     "intent": episode.domain,
                 }
-            if sealed and episode_digest(episode) not in sealed:
+            if sealed and episode_digest(episode) not in sealed and replaces_hash is None:
                 return {
                     "error": EPISODE_CONFLICT,
                     "detail": (f"Episode {episode.episode_id} is already recorded with other "
-                               f"content; a changed decision needs a new episode id"),
+                               f"content; resubmit it with \"{CORRECTION_KEY}\": true to record "
+                               f"it as a correction, or under a new episode id"),
                     "sid": episode.episode_id,
                 }
-            return {
-                "error": "duplicate_sid",
-                "detail": f"Episode {episode.episode_id} has already been processed",
-                "sid": episode.episode_id,
-            }
+            if replaces_hash is None:
+                return {
+                    "error": "duplicate_sid",
+                    "detail": f"Episode {episode.episode_id} has already been processed",
+                    "sid": episode.episode_id,
+                }
 
         try:
+            extra = {} if replaces_hash is None else {"replaces_hash": replaces_hash}
             if events:
-                result = self.harness.process(episode, issue_count, observed_events=events)
+                result = self.harness.process(episode, issue_count, observed_events=events,
+                                              **extra)
             else:
-                result = self.harness.process(episode, issue_count)
+                result = self.harness.process(episode, issue_count, **extra)
         except Exception:
             # GovernanceHarness.process() does not catch a ledger-write
             # failure the way IcebergProductionHarness's process_call
