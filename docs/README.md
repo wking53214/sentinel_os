@@ -2,7 +2,7 @@
 
 Start with the [repository root README](../README.md). It is the one maintained description of what Sentinel OS is, where it fits in ≡TACK, and what is and is not done. Where any other document here disagrees with the root README or the code, the root README and the code win.
 
-Last checked against the code on 2026-11-10.
+Last checked against the code on 2026-11-10. On 2026-12-10 (at `f7e81e9`) the links in this index were checked to resolve; the descriptions were not re-checked.
 
 ## Current documents (kept in step with the code)
 
@@ -38,7 +38,7 @@ Each of these describes the tree on its own date. Read them for how and why some
 | [history-scrub-record-v2.md](history-scrub-record-v2.md) | The 2026-10-21 history rewrite and what it changed |
 | `../sentinel_os/PHASE2_MIGRATION_NOTES.md` | Phase 2 database migration notes |
 | `../sentinel_os/*_report_v1.md`, `twin_failure_taxonomy_v1.md`, `twin_w_reconciliation_v1.md` | July 18, 2026 verification reports for the twin and the rate limiter. Each carries a banner. |
-| `../APPLY_*.md` | Delivery records, one per agent-run feature (attestation, conservation boundary, operator secret, registration pinning, twin read token, verdict receipts). They say what a run changed on its date. |
+| `../APPLY_*.md` | Delivery records, one per agent-run feature (for example attestation, conservation boundary, operator secret, registration pinning, twin read token, verdict receipts), written under the rules in `../CLAUDE.md`. They say what a run changed on its date. |
 
 ## Not documentation
 
