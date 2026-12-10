@@ -36,8 +36,8 @@ from typing import Any, Dict, Optional
 
 import httpx
 
-from twin_custodian import verify_audit_log
-from twin_custody import canonical_json, signing_pub_of, verify_signature
+from twin_custodian import verify_audit_log, verify_checkpoint
+from twin_custody import canonical_json, sign, signing_pub_of, verify_signature
 from twin_detector import OptionADecryptor, OptionDDecryptor, detect, read_headers
 
 
@@ -63,6 +63,42 @@ def verify_custody_log(receiver_url: str, replica_id: str,
         prev = ev["curr_hash"]
     return {"ok": True, "events": len(events),
             "kinds": sorted({e["event"] for e in events})}
+
+
+#: The custody-log event under which the customer keeps a copy of a
+#: custodian checkpoint in its own twin.
+CHECKPOINT_EVENT = "custodian_checkpoint"
+
+
+def fetch_checkpoint(custodian_url: str, replica_id: str,
+                     pinned_log_sign_pub: str) -> Dict[str, Any]:
+    """Ask the custodian for a checkpoint of `replica_id`'s chain and return
+    it only if the log key recorded at setup signed it."""
+    r = httpx.get(f"{custodian_url.rstrip('/')}/checkpoint",
+                  params={"replica_id": replica_id}, timeout=10.0)
+    r.raise_for_status()
+    checkpoint = r.json().get("checkpoint")
+    if not verify_checkpoint(checkpoint, pinned_log_sign_pub):
+        raise ValueError("custodian checkpoint is not signed by the pinned custodian log key")
+    if checkpoint["chain"] != replica_id:
+        raise ValueError("custodian checkpoint names another chain")
+    return checkpoint
+
+
+def keep_checkpoint_in_twin(receiver_url: str, replica_id: str, ship_token: str,
+                            sign_priv: str, checkpoint: Dict[str, Any],
+                            actor: str = "customer") -> Dict[str, Any]:
+    """Append a copy of `checkpoint` to the customer's own custody log on the
+    twin, signed with the customer's key like every custody event."""
+    content = {"replica_id": replica_id, "event": CHECKPOINT_EVENT,
+               "detail": checkpoint, "actor": actor}
+    body = {"event": CHECKPOINT_EVENT, "detail": checkpoint, "actor": actor,
+            "signer_pub": signing_pub_of(sign_priv), "signature": sign(content, sign_priv)}
+    r = httpx.post(f"{receiver_url.rstrip('/')}/replica/{replica_id}/custody-event",
+                   json=body, headers={"Authorization": f"Bearer {ship_token}"},
+                   timeout=10.0)
+    r.raise_for_status()
+    return r.json()
 
 
 _KEY_AUTHORIZED = ("decrypt", "sign_statement")
