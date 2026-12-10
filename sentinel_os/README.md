@@ -2,7 +2,7 @@
 
 The canonical project README is at the [repository root](../README.md).
 This file is a short orientation for the package directory itself.
-For where this repo fits in STACK, see section 1 of the root README.
+For where this repo fits in ≡TACK, see section 1 of the root README.
 
 `sentinel_os/` is the **domain-blind governance kernel**: it observes a
 decision, judges its outcome against rules fixed and hashed before the
