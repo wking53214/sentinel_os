@@ -19,6 +19,7 @@ from canonical_fields import (CONTRACT_CANONICAL_FIELDS,
                               BAR_NOTICE_RECORD_KIND,
                               BAR_RECORD_KINDS,
                               BAR_ROSTER_RECORD_KIND,
+                              CUSTODIAN_CHECKPOINT_RECORD_KIND,
                               attestation_policy_canonical)
 from cns.gate import GateOutcome, GatePosition, subject_digest as cns_subject_digest
 import os as _os_for_anchor  # noqa: E402  (aliased below; see _head_anchor_path)
@@ -1166,6 +1167,57 @@ class PostgreSQLLedger:
                     and data["reviewer"] not in revoked):
                 revoked.append(data["reviewer"])
         return revoked
+
+    def record_custodian_checkpoint(self, checkpoint: Dict[str, Any], log_sign_pub: str,
+                                    recorded_by: str) -> Dict[str, Any]:
+        """Keep a copy of one signed checkpoint of the neutral custodian's
+        audit log (twin_custodian.py, GET /checkpoint) on this chain.
+
+        `log_sign_pub` is the custodian log key Sentinel's operator recorded
+        when the custodian was set up, never one read from the custodian at
+        the time; a checkpoint it did not sign is refused. The copy is what
+        lets the customer's probe catch a custodian that later shortens or
+        rewrites its log: the custodian holds its log key and can re-sign
+        anything, but it cannot reach this row (check_checkpoints). A
+        checkpoint that contradicts an earlier copy is recorded all the
+        same: it is the evidence. Writes nothing when the newest copy for
+        that chain already names the same position and head. `recorded_by`
+        names who ran it and is the row's authorized_by.
+        """
+        from twin_custodian import verify_checkpoint  # lazy: custodian-side module
+
+        if not isinstance(recorded_by, str) or not recorded_by.strip():
+            raise ValueError("record_custodian_checkpoint requires recorded_by")
+        if not isinstance(log_sign_pub, str) or not log_sign_pub:
+            raise ValueError("record_custodian_checkpoint requires the pinned custodian log key")
+        if not verify_checkpoint(checkpoint, log_sign_pub):
+            raise ValueError("checkpoint is not signed by the pinned custodian log key")
+        chain = checkpoint["chain"]
+        conn = self.pool.getconn()
+        try:
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT data FROM ledger_entries
+                WHERE record_kind = %s AND data->>'custodian_chain' = %s
+                ORDER BY id DESC LIMIT 1
+            """, (CUSTODIAN_CHECKPOINT_RECORD_KIND, chain))
+            last = cursor.fetchone()
+            conn.rollback()
+        finally:
+            self.pool.putconn(conn)
+        if last is not None:
+            kept = (self._as_json(last[0]) or {}).get("checkpoint") or {}
+            if (kept.get("seq"), kept.get("head_hash")) == (checkpoint["seq"],
+                                                             checkpoint["head_hash"]):
+                return {"status": "unchanged", "chain": chain, "seq": checkpoint["seq"]}
+        kept_copy = {k: checkpoint[k] for k in
+                     ("purpose", "chain", "seq", "head_hash", "issued_at", "sig")}
+        return self._append_contract_row(
+            record_kind=CUSTODIAN_CHECKPOINT_RECORD_KIND, cassette_version=None,
+            canonical_extra={"custodian_chain": chain, "checkpoint": kept_copy},
+            finding=None, node="ledger",
+            reason=f"custodian checkpoint of chain {chain} at seq {checkpoint['seq']}",
+            cassette_hash=None, authorized_by=recorded_by.strip())
 
     def record_bar_entry(self, entry: Dict[str, Any], authorized_by: str) -> Dict[str, Any]:
         """Append one signed entry of a counterparty's bar chain
