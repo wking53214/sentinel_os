@@ -34,7 +34,10 @@ resilient API server) is **not in this repo**. It lives in
 ### Prerequisites
 
 - **Python 3.11+** (CI runs 3.12)
-- **PostgreSQL 14+** for the full suite. The tests connect to `localhost:5432` as
+- **PostgreSQL** for the full suite. The stated minimum was 14, but no test
+  run or CI job proves it: as of 2026-12-10 CI job `test` installs the
+  runner's default package (PostgreSQL 18 in that run), and the repo's reports
+  record runs on 15 and 16. The tests connect to `localhost:5432` as
   the role `iceberg` (password `iceberg`, a test fixture in `conftest.py`) and
   use a database named `iceberg`. The twin live suite (`test_twin_live.py`)
   relies on **peer authentication** over a Unix socket.
