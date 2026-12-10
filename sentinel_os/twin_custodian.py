@@ -106,6 +106,24 @@ from twin_custody import (
 ENROLLMENT_FILE_ENV = "TWIN_CUSTODIAN_ENROLLMENT_FILE"
 OPERATOR_SECRET_ENV = "TWIN_CUSTODIAN_OPERATOR_SECRET"
 
+#: The audit log keeps one hash chain per replica, so one customer's records,
+#: or a request naming a replica that does not exist, can never break the
+#: chain another customer checks. A record that names no usable replica id
+#: (a malformed request) goes on this chain, the custodian's own.
+CUSTODIAN_CHAIN = ""
+#: Records written before chains were split carry no "chain" field; they
+#: verify as the single chain they were written as.
+_LEGACY_CHAIN = None
+
+
+def log_chain_of(replica_id: Any) -> str:
+    """The audit-log chain a record about `replica_id` is written on."""
+    return replica_id if isinstance(replica_id, str) and replica_id else CUSTODIAN_CHAIN
+
+
+def _chain_of_record(rec: Dict[str, Any]) -> Any:
+    return rec["chain"] if "chain" in rec else _LEGACY_CHAIN
+
 
 def registration_payload(replica_id: str, customer_sign_pub: str) -> Dict[str, Any]:
     """What a customer signs, with the key it registers, to register it."""
@@ -209,14 +227,13 @@ class CustodianState:
         # full public key -> how and when it was retired; never removed
         self.retired: Dict[str, Dict[str, Any]] = (
             json.load(open(self.retired_path)) if os.path.exists(self.retired_path) else {})
-        self.last_hash = "genesis"
-        self.seq = 0
+        # chain -> (seq, curr_hash) of its last record
+        self.heads: Dict[Any, Tuple[int, str]] = {}
         if os.path.exists(self.log_path):
             for line in open(self.log_path):
                 if line.strip():
                     rec = json.loads(line)
-                    self.last_hash = rec["curr_hash"]
-                    self.seq = rec["seq"]
+                    self.heads[_chain_of_record(rec)] = (rec["seq"], rec["curr_hash"])
 
     def _save_keys(self) -> None:
         # Written whole to a new owner-only file beside it, then swapped in:
@@ -302,10 +319,14 @@ class CustodianState:
             return pub, None
 
     def log(self, event: Dict[str, Any]) -> Dict[str, Any]:
-        """Append one hash-chained, custodian-signed audit record."""
+        """Append one hash-chained, custodian-signed audit record to the
+        chain of the replica the event names (log_chain_of)."""
         with self._lock:
-            self.seq += 1
-            core = {"seq": self.seq, "ts": time.time(), "prev_hash": self.last_hash, **event}
+            chain = log_chain_of(event.get("replica_id"))
+            seq, prev_hash = self.heads.get(chain, (0, "genesis"))
+            seq += 1
+            core = {"seq": seq, "ts": time.time(), "prev_hash": prev_hash, **event,
+                    "chain": chain}
             curr_hash = hashlib.sha256(canonical_json(core)).hexdigest()
             record = {**core, "curr_hash": curr_hash,
                       "sig": sign({**core, "curr_hash": curr_hash}, self.keys["log_sign_priv"])}
@@ -314,7 +335,7 @@ class CustodianState:
             flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
             with os.fdopen(os.open(self.log_path, flags, 0o600), "a", encoding="utf-8") as fh:
                 fh.write(json.dumps(record) + "\n")
-            self.last_hash = curr_hash
+            self.heads[chain] = (seq, curr_hash)
             return record
 
     def consume_nonce(self, nonce: str) -> bool:
@@ -590,7 +611,11 @@ def build_app(state: CustodianState) -> FastAPI:
             for line in open(state.log_path):
                 if line.strip():
                     rec = json.loads(line)
-                    if replica_id is None or rec.get("replica_id") == replica_id:
+                    # one replica's chain, whole: records about that replica,
+                    # and nothing else (legacy records by the id they name)
+                    chain = _chain_of_record(rec)
+                    if replica_id is None or (chain if chain is not _LEGACY_CHAIN
+                                              else rec.get("replica_id")) == replica_id:
                         events.append(rec)
         return {"events": events, "log_sign_pub": state.keys["log_sign_pub"]}
 
@@ -598,19 +623,24 @@ def build_app(state: CustodianState) -> FastAPI:
 
 
 def verify_audit_log(events: list, log_sign_pub: str) -> Dict[str, Any]:
-    """Customer/regulator-side verification of the custodian log: hash chain
-    intact and every record custodian-signed. Importable; used by the probe."""
-    prev = "genesis"
+    """Customer/regulator-side verification of the custodian log: every
+    chain in it intact from genesis and every record custodian-signed. The
+    whole log or one replica's chain (GET /audit-log?replica_id=) verifies
+    the same way. Importable; used by the probe."""
+    prev: Dict[Any, str] = {}
     for rec in events:
+        chain = _chain_of_record(rec)
         core = {k: v for k, v in rec.items() if k not in ("curr_hash", "sig")}
         expected = hashlib.sha256(canonical_json(core)).hexdigest()
-        if rec.get("prev_hash") != prev or rec.get("curr_hash") != expected:
-            return {"ok": False, "at_seq": rec.get("seq"), "why": "hash chain break"}
+        if rec.get("prev_hash") != prev.get(chain, "genesis") or rec.get("curr_hash") != expected:
+            return {"ok": False, "at_seq": rec.get("seq"), "chain": chain,
+                    "why": "hash chain break"}
         if not verify_signature({**core, "curr_hash": rec["curr_hash"]}, rec.get("sig", ""),
                                 log_sign_pub):
-            return {"ok": False, "at_seq": rec.get("seq"), "why": "bad custodian signature"}
-        prev = rec["curr_hash"]
-    return {"ok": True, "records": len(events)}
+            return {"ok": False, "at_seq": rec.get("seq"), "chain": chain,
+                    "why": "bad custodian signature"}
+        prev[chain] = rec["curr_hash"]
+    return {"ok": True, "records": len(events), "chains": len(prev)}
 
 
 def main() -> None:
