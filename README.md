@@ -170,7 +170,7 @@ Status: product candidate, not a shipped product. Last checked 2026-11-19 at com
 
 ## 8. Quick start and required services
 
-Not clone-and-run: the full suite and the ledger need **PostgreSQL** (a role and database named `iceberg` for the tests; CI installs the runner's default `postgresql` package, the repo's reports record runs on 15 and 16, and no older version is tested), **Redis 7+** (the `redis-server` binary on `PATH`) and `openssl` (a local certificate for the TLS tests). CI uses Python 3.12. The authoritative setup is `.github/workflows/tests.yml`; [`CONTRIBUTING.md`](CONTRIBUTING.md) copies it in prose, and every environment variable is in [`sentinel_os/DEPLOYMENT.md`](sentinel_os/DEPLOYMENT.md).
+Not clone-and-run: the full suite and the ledger need **PostgreSQL** (a role and database named `iceberg` for the tests; CI installs the runner's default `postgresql` package, which was PostgreSQL 18 in CI job `test` as of 2026-12-10 (read from the job log); the repo's reports record runs on 15 and 16; no older version is tested, and no CI job pins 15 or 16), **Redis 7+** (the `redis-server` binary on `PATH`; as of 2026-12-10 CI job `test` used a `redis:7` service container plus the apt `redis-server` binary, 8.0.5) and `openssl` (a local certificate for the TLS tests). CI uses Python 3.12. The authoritative setup is `.github/workflows/tests.yml`; [`CONTRIBUTING.md`](CONTRIBUTING.md) copies it in prose, and every environment variable is in [`sentinel_os/DEPLOYMENT.md`](sentinel_os/DEPLOYMENT.md).
 
 A check that needs no service (EXECUTED 2026-12-09 at `134587f`, Python 3.13, in a fresh virtual environment):
 
@@ -182,7 +182,7 @@ python3 -m pytest Tests/test_dependency_provenance.py Tests/test_api_key_product
     Tests/test_conservation_boundary.py Tests/test_cns_pin_docs.py -q    # 23 passed
 ```
 
-The whole suite, the way CI runs it, is `python3 -m pytest . ../tools` from `sentinel_os/` with the services running. It was not run for this section.
+The whole suite, the way CI runs it, is `python3 -m pytest . ../tools` from `sentinel_os/` with the services running. It was not run for this section. As of 2026-12-10, CI job `test` ran it: 2137 passed, 22 skipped (see section 4). The 23 passed on the four-file command above were re-run on 2026-12-10 for this change, with no Postgres or Redis; `python -m pytest ../tools` also passed (32 passed) there.
 
 ## 9. What is hashed, signed, and neither
 
