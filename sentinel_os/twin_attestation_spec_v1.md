@@ -221,7 +221,8 @@ Under model D the recipient key belongs to a neutral custodian process running u
 | `POST /register-replica` | Register a replica's customer signing pub (authorizes future decrypt and statement requests). Granted only when the custodian's own operator listed that exact key for the replica (an owner-only enrollment file) and the body's `reg_sig` is the key's signature over `{purpose: "custodian_register", replica_id, customer_sign_pub}`. Replacing a registered key also needs `prev_sig`, the current key's signature over `{purpose: "custodian_rotate", replica_id, old_customer_sign_pub, new_customer_sign_pub}`, unless the current key was revoked. A replaced key is retired and never accepted again. Grants and refusals are logged with the full key. |
 | `POST /revoke-key` | Revoke a replica's registered key at once, by its own signature (`revoke_sig` over `{purpose: "custodian_revoke", replica_id, customer_sign_pub}`) or with the custodian operator's secret. The key is retired: decryption and statements under it are refused, and it can never be registered again. Logged either way. |
 | `POST /decrypt` | Decrypt one envelope **iff** the request carries the customer's valid Ed25519 signature over `{replica_id, primary_id, nonce, requester}`, the replica is registered, and the nonce is unused. Grants and refusals are both logged with the claimed `requester`. |
-| `GET  /audit-log` | The hash-chained, custodian-signed audit log. |
+| `GET  /audit-log` | The custodian-signed audit log: one hash chain per replica (each record carries `chain`, the replica id it concerns, with its own `seq` and `prev_hash` from `genesis`), and the custodian's own chain (`chain` empty) for requests that name no usable replica id. `?replica_id=ID` returns that replica's whole chain. |
+| `GET  /checkpoint?replica_id=ID` | A checkpoint of that replica's chain, signed with the log key: `{purpose: "custodian_checkpoint", chain, seq, head_hash, issued_at}` plus `sig`. `seq` is the chain's record count and `head_hash` the last record's `curr_hash` (`0` and `genesis` for an empty chain). Issuing one writes nothing to the log. |
 
 ### 7.2 Authorization and replay
 
@@ -229,7 +230,23 @@ A decrypt requires the customer's signature over the auth payload, from a regist
 
 ### 7.3 Audit-log verification
 
-`verify_audit_log(events, log_sign_pub)`: walk the chain (`prev_hash`/`curr_hash`) and verify the custodian's signature on every record. Importable and used by the probe.
+`verify_audit_log(events, log_sign_pub)`: walk every chain in `events` (`prev_hash`/`curr_hash`, each from `genesis`) and verify the custodian's signature on every record. The whole log and one replica's chain verify the same way. Records written before chains were split carry no `chain` field and verify as the one chain they were. Importable and used by the probe.
+
+### 7.4 Checkpoints kept outside the custodian
+
+The custodian holds its log key, so a log it shortened or rewrote and signed again verifies under that key. Checkpoints close that gap for everything after the first one: a copy kept by someone else is a record the custodian cannot reach. The customer keeps copies in its own custody log on the twin (§5, event `custodian_checkpoint`, detail the signed checkpoint, signed by the customer's key); Sentinel's side keeps copies on the primary ledger as `custodian_checkpoint` rows (`PostgreSQLLedger.record_custodian_checkpoint`, which refuses a checkpoint the pinned log key did not sign). `scripts/record_custodian_checkpoint.py --into twin|ledger` keeps one copy either way; it is meant to run on a schedule from both sides, and nothing runs it on its own.
+
+`check_checkpoints(chain, chain_events, copies, log_sign_pub, max_age_seconds=None, now=None)` holds one chain, as served now, to every kept copy of that chain:
+
+| Finding | Meaning |
+|---|---|
+| `custodian log is shorter than the checkpoint at seq N kept by S` | Records the custodian signed for were removed. |
+| `custodian log differs from the checkpoint at seq N kept by S` | History the custodian signed for was rewritten. |
+| `custodian signed two different heads for seq N` | Two histories, each signed by the custodian: its own proof that it showed different logs to different parties. |
+| `checkpoint kept by S is not signed by the custodian log key` | A copy that does not follow the protocol. |
+| `no custodian checkpoint recorded in the last T seconds` | Only with `max_age_seconds`: the newest copy was recorded (by its keeper, not by the custodian's clock) too long ago, or there is none. |
+
+Limits: nothing the custodian changed before the first kept checkpoint is caught, and two parties acting together (the custodian and whoever keeps the copies on one side) are outside what one party's copies can show. Checkpoints say nothing about what the custodian can read: under model D it holds the decryption key.
 
 ---
 
@@ -248,7 +265,8 @@ The probe is the regulator's one-command red button, run on customer-side inputs
 ```
 twin_probe.py --receiver-url URL --replica-id ID --feed-dsn DSN \
   [--submission-record FILE] [--sla-seconds N] \
-  [--read-token TOKEN] [--key-file KEY | --custodian-url URL --sign-key-file KEY]
+  [--read-token TOKEN] [--key-file KEY | --custodian-url URL --sign-key-file KEY] \
+  [--custodian-log-key KEY] [--sent-nonces-file FILE] [--checkpoint-max-age SECONDS]
 ```
 
 It emits a single JSON object and exits `0` iff conformant, `2` otherwise:
@@ -259,14 +277,17 @@ It emits a single JSON object and exits `0` iff conformant, `2` otherwise:
   "detection": { ...§6 result, incl. counts and covered_window... },
   "custody_log": {"ok": <bool>, "events": <int>, "kinds": [...]},
   "custodian": null | {
-    "log_verified": {"ok": <bool>, "records": <int>},
+    "log_verified": {"ok": <bool>, "records": <int>, "chains": <int>},
     "decrypt_grants_by_requester":   {"<who>": <n>},
-    "decrypt_refusals_by_requester": {"<who>": <n>}
+    "decrypt_refusals_by_requester": {"<who>": <n>},
+    "checkpoints": {"copies": <int>, "newest_recorded_at": <epoch|null>,
+                    "log_length": <int>, "stale": <bool|null>, "findings": [...]},
+    "findings": [...]
   }
 }
 ```
 
-`conformant` is true iff detection is CLEAN, the custody log verifies, and (model D) the custodian audit log verifies. Every field the probe reports is derived from the documented DAP interfaces, so an independent probe built from this spec must reach the same verdict on the same inputs. Verified by `test_probe_clean_and_seeded_findings` (clean → conformant, exit 0; one tamper + one omission → exact counts, exit 2).
+`conformant` is true iff detection is CLEAN, the custody log verifies, and (model D) the custodian audit log verifies with no finding, the checkpoint findings of §7.4 included. Under model D the probe reads the checkpoint copies kept in the customer's custody log and on the primary ledger (over `--feed-dsn`) and holds the replica's chain to all of them; with no copies and no `--checkpoint-max-age` that check finds nothing. Every field the probe reports is derived from the documented DAP interfaces, so an independent probe built from this spec must reach the same verdict on the same inputs. Verified by `test_probe_clean_and_seeded_findings` (clean → conformant, exit 0; one tamper + one omission → exact counts, exit 2).
 
 ---
 
