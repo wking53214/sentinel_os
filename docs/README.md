@@ -1,6 +1,6 @@
 # Documentation index
 
-Start with the [repository root README](../README.md). It is the one maintained description of what Sentinel OS is, where it fits in STACK, and what is and is not done. Where any other document here disagrees with the root README or the code, the root README and the code win.
+Start with the [repository root README](../README.md). It is the one maintained description of what Sentinel OS is, where it fits in ≡TACK, and what is and is not done. Where any other document here disagrees with the root README or the code, the root README and the code win.
 
 Last checked against the code on 2026-11-10.
 
@@ -8,8 +8,8 @@ Last checked against the code on 2026-11-10.
 
 | Document | What it is for |
 |---|---|
-| [../README.md](../README.md) | What this repo is, how it fits in STACK, status and gaps |
-| [../STACK.md](../STACK.md) | One-page statement of this repo's role in STACK |
+| [../README.md](../README.md) | What this repo is, how it fits in ≡TACK, status and gaps |
+| [../STACK.md](../STACK.md) | One-page statement of this repo's role in ≡TACK |
 | [GLOSSARY_v1.md](GLOSSARY_v1.md) | Plain-English meanings of the terms and codenames |
 | [../sentinel_os/README.md](../sentinel_os/README.md) | Orientation for the kernel package and how to run it |
 | [../sentinel_os/DEPLOYMENT.md](../sentinel_os/DEPLOYMENT.md) | Environment variables, TLS and database setup |
