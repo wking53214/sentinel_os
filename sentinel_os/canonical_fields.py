@@ -164,6 +164,12 @@ BAR_NOTICE_RECORD_KIND = "bar_notice"
 BAR_ROSTER_RECORD_KIND = "bar_roster"
 BAR_RECORD_KINDS = (BAR_COMMITMENT_RECORD_KIND, BAR_NOTICE_RECORD_KIND, BAR_ROSTER_RECORD_KIND)
 
+#: A checkpoint of the neutral custodian's audit log (twin_custodian.py),
+#: signed with the custodian's log key and kept on Sentinel's side, so a
+#: later rewrite of that log contradicts a record the custodian does not
+#: hold. The checkpoint is stored whole, signature included.
+CUSTODIAN_CHECKPOINT_RECORD_KIND = "custodian_checkpoint"
+
 CONTRACT_CANONICAL_FIELDS: Dict[str, tuple] = {
     # Data arrived under a contract. Starts the retention clock.
     "contract_ingest": ("counterparty", "ingest_id", "data_scope",
@@ -190,6 +196,7 @@ CONTRACT_CANONICAL_FIELDS: Dict[str, tuple] = {
     BAR_COMMITMENT_RECORD_KIND: ("bar_counterparty", "seq", "entry"),
     BAR_NOTICE_RECORD_KIND: ("bar_counterparty", "seq", "entry"),
     BAR_ROSTER_RECORD_KIND: ("bar_counterparty", "seq", "entry"),
+    CUSTODIAN_CHECKPOINT_RECORD_KIND: ("custodian_chain", "checkpoint"),
 }
 
 # Which contract kinds carry a finding body (stored in decision_output and
