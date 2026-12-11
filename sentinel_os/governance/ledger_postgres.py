@@ -38,6 +38,8 @@ from .authorized_by_attestation import (
     STATUS_UNKNOWN_KEY as _ATT_STATUS_UNKNOWN_KEY,
     attestation_key,
     attestation_keyset,
+    dev_override_set as _attestation_dev_override_set,
+    ENV_DEV_OVERRIDE as _ATT_ENV_DEV_OVERRIDE,
     enforcement_required,
     sign_authorized_by,
     verify_authorized_by_signature,
@@ -62,10 +64,20 @@ _CONSERVATION_TRUTHY = {"1", "true", "yes", "on"}
 _conservation_override_warned = False
 
 
+def _conservation_override_set() -> bool:
+    return os.environ.get(ENV_CONSERVATION_DEV_OVERRIDE, "").strip().lower() in _CONSERVATION_TRUTHY
+
+
 def conservation_boundary_waived() -> bool:
-    """True only when the dev override is set. Warns once per process on stderr."""
+    """True only when the dev override is set. Warns once per process on stderr.
+
+    Under ``FORTRESS_ENV=production`` the override is ignored, so the boundary
+    is never waived there (the ledger also refuses to start with it set).
+    """
     global _conservation_override_warned
-    if os.environ.get(ENV_CONSERVATION_DEV_OVERRIDE, "").strip().lower() not in _CONSERVATION_TRUTHY:
+    if os.environ.get("FORTRESS_ENV") == "production":
+        return False
+    if not _conservation_override_set():
         return False
     if not _conservation_override_warned:
         _conservation_override_warned = True
@@ -368,6 +380,20 @@ class PostgreSQLLedger:
                 f"verifies OK. Set it to a writable path outside the database. "
                 f"Refusing to start."
             )
+        # The two developer-only overrides switch off the conservation boundary
+        # and row signing. A production profile never accepts either, so a
+        # leftover variable in a deployment fails here, by name, not silently.
+        if os.getenv("FORTRESS_ENV") == "production":
+            _set = [name for name, is_set in (
+                (ENV_CONSERVATION_DEV_OVERRIDE, _conservation_override_set()),
+                (_ATT_ENV_DEV_OVERRIDE, _attestation_dev_override_set()),
+            ) if is_set]
+            if _set:
+                raise RuntimeError(
+                    f"Security Exception: a production profile (FORTRESS_ENV=production) "
+                    f"does not accept the developer-only override(s) {', '.join(_set)}. "
+                    f"Unset them. Refusing to start."
+                )
         # Build the verification key set once at startup so a broken
         # ATTESTATION_KEYS_PREVIOUS / _RETIRED file (set but unreadable) fails
         # here, not silently on the first verify_chain. No-op when nothing is

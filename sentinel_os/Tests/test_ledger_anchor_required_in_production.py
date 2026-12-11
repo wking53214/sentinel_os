@@ -57,6 +57,8 @@ def test_production_with_an_anchor_starts_and_anchors_its_head(tmp_path, monkeyp
     path = tmp_path / "ledger.anchor"
     monkeypatch.setenv("FORTRESS_ENV", "production")
     monkeypatch.setenv(HEAD_ANCHOR_ENV, str(path))
+    # A production profile refuses the dev override the suite's conftest sets.
+    monkeypatch.delenv("ICEBERG_LEDGER_CONSERVATION_DEV_OVERRIDE", raising=False)
     ledger = _fresh_ledger()
     try:
         assert ledger.append("threshold_adjust", "billing_queue", 0.5, 0.6,
