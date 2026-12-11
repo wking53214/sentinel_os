@@ -354,6 +354,11 @@ def _warn_once(tag: str, message: str) -> None:
     print(message, file=sys.stderr, flush=True)
 
 
+def dev_override_set() -> bool:
+    """True when the dev-only attestation override variable is set truthy."""
+    return os.environ.get(ENV_DEV_OVERRIDE, "").strip().lower() in _TRUTHY
+
+
 def enforcement_required() -> bool:
     """True unless the dev-only override is set.
 
@@ -365,7 +370,12 @@ def enforcement_required() -> bool:
     ``ICEBERG_LEDGER_REQUIRE_ATTESTATION`` is honoured when truthy (a no-op)
     and ignored when falsy, with a warning, so the override stays the only
     opt-out.
+
+    Under ``FORTRESS_ENV=production`` the override is ignored: enforcement is
+    always on (the ledger also refuses to start with the override set there).
     """
+    if os.environ.get("FORTRESS_ENV") == "production":
+        return True
     if os.environ.get(ENV_DEV_OVERRIDE, "").strip().lower() in _TRUTHY:
         _warn_once("override", (
             f"WARNING: {ENV_DEV_OVERRIDE} is set. authorized_by attestation is "

@@ -6,6 +6,17 @@
 Dated, human-readable summary of notable changes. Git history has the
 full detail; this is the skim version.
 
+## 2026-12-11
+
+- **The container is connected to the production switch.** The Dockerfile set
+  `ICEBERG_ENV=production`, which no code reads, so a bare `docker run` started the
+  ingress with no API-key guard and printed a generated development key. It now sets
+  `FORTRESS_ENV=production`, and `docker-compose.yml` states it for the ingress and the
+  worker. Under that switch `PostgreSQLLedger` also refuses to start with
+  `ICEBERG_LEDGER_CONSERVATION_DEV_OVERRIDE` or `ICEBERG_LEDGER_ATTESTATION_DEV_OVERRIDE`
+  set, and the two checks ignore them. Outside production nothing changes. Delivery
+  record: `APPLY_connect_production_switch.md`.
+
 ## 2026-10-29
 
 - **A source root can now be vouched for by the observed events.** New

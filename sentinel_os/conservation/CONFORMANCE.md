@@ -8,7 +8,7 @@ with no episode is refused, and `governance_harness._write_decision` hands the
 ledger its episode (it also verifies first, so the check runs twice on that
 path). The one exception is the dev-only
 `ICEBERG_LEDGER_CONSERVATION_DEV_OVERRIDE`, which permits a missing episode and
-never waives a supplied one. Tests: `Tests/test_ledger_conservation_boundary.py`.
+never waives a supplied one. A `FORTRESS_ENV=production` ledger refuses to start with it set. Tests: `Tests/test_ledger_conservation_boundary.py`, `Tests/test_production_refuses_dev_overrides.py`.
 
 ## Conformant (2026-09-03)
 
