@@ -1,16 +1,17 @@
 # governance/
 
-Core governance and ledger logic — the tamper-evident audit trail and the
-policy-enforcement layer that decides whether an action is approved,
-blocked, or requires escalation.
+Core governance and ledger logic: the tamper-evident audit trail and the
+checks that decide whether the ledger records a decision. It refuses its
+own writes when a check fails; it does not approve or block the governed
+action itself (see "Role, authority and trust" in the root README).
 
 ## Key files
 
 - `ledger_postgres.py` — the Postgres-backed, hash-chained ledger.
   Every governance decision is appended here as an immutable row, linked
-  to the previous row's hash. See `ledger_immutability.sql` for the
+  to the previous row's hash. See `../ledger_immutability.sql` for the
   trigger-level protections (blocks UPDATE/DELETE/TRUNCATE).
-- `ledger_immutability.sql` — creates the append-only triggers and the
+- `../ledger_immutability.sql` (in `sentinel_os/`, not this directory): creates the append-only triggers and the
   restricted `ledger_reader` role used as the app's runtime identity.
 - `drift_core_v1.py` / `self_heal_v1.py` — drift detection and
   self-healing policy logic.

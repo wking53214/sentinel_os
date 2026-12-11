@@ -23,7 +23,7 @@ provide.
 | Regulatory / contract lenses | `regulatory_*.py` + `regulatory_cassettes/` (CFPB Reg B), `contract_*.py` + `contract_cassettes/` (DPA attestation), `bisg_estimator.py`, `sealed_demographic_channel.py` |
 | Transmission queue | `queue_schema.py`, `rate_limiter_v2.py`, `lua/`, `sentinel_worker.py`, `api_server_v2.py` (Dockerfile default) |
 | SAGE-K kernel | `sage_k/` (kernel, GSA adapter, graph extractor; the drift/harness code was retired) |
-| Conservation-kernel boundary | `conservation/` (fail-closed: no durable state without conservation verification) |
+| Conservation-kernel boundary | `conservation/` (fail-closed: no durable state without conservation verification, except under the developer-only `ICEBERG_LEDGER_CONSERVATION_DEV_OVERRIDE`, which `conftest.py` sets for the test suite and `FORTRESS_ENV=production` does not refuse) |
 
 ## The IVR / Iceberg application is not here
 
@@ -65,7 +65,7 @@ directory:
 
 ```bash
 pip install -r requirements.txt
-python3 -m pytest .
+python3 -m pytest . ../tools
 ```
 
 See [DEPLOYMENT.md](DEPLOYMENT.md) for environment variables and TLS/DB setup.
