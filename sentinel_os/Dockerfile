@@ -18,9 +18,12 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy code
 COPY . /app
 
-# Set production environment
+# Set production environment. FORTRESS_ENV=production is the repo's one
+# production switch (api_key_auth, the ledger and sage_k read it). This line
+# used to set ICEBERG_ENV, a name no code reads, so a bare `docker run` of
+# this image started with no API-key guard and printed a development key.
 ENV PYTHONUNBUFFERED=1
-ENV ICEBERG_ENV=production
+ENV FORTRESS_ENV=production
 
 # Run as a non-root user
 RUN useradd --create-home --uid 1000 iceberg \

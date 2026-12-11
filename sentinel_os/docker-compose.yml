@@ -74,6 +74,9 @@ services:
       - "8000:8000"
     environment:
       PYTHONUNBUFFERED: 1
+      # The repo's production switch, also the image default. Stated here so
+      # the profile does not depend on the image alone.
+      FORTRESS_ENV: production
       TRANSMISSION_REDIS_URL: redis://redis:6379/0
       # SENTINEL_QUEUE_ID is the ONE identifier this service and the
       # worker below must agree on: the ingress derives its keyspace as
@@ -114,6 +117,9 @@ services:
     command: ["python3", "sentinel_worker.py"]
     environment:
       PYTHONUNBUFFERED: 1
+      # The repo's production switch, also the image default. With it the
+      # ledger refuses to start without the head anchor set below.
+      FORTRESS_ENV: production
       SENTINEL_REDIS_URL: redis://redis:6379/0
       SENTINEL_QUEUE_ID: v12
       POSTGRES_HOST: ledger
