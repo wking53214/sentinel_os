@@ -103,9 +103,13 @@ There is no dependency-free subset: the ledger, queue, and twin tests need
 PostgreSQL and Redis, and they are most of the suite. Tests that cannot reach
 their infrastructure `skip` with a reason rather than passing silently.
 
-`load_test.py` and `load_test_live.py` are load checks. `load_test_live.py`
-sends concurrent requests to a running API server's `/process` and `/batch`
-endpoints. Run them if your change touches the decision hot path.
+`load_test.py` is a load check. Run it if your change touches the decision
+hot path. (`load_test_live.py`, `smoke_test.sh` and `start_production.sh`
+drove the IVR lane's HTTP service (`/process`, `/batch` and `/metrics` on port
+9090) and its production compose file, which now live in the GSA-815
+repository, not here. The three scripts were moved to the Graveyard repository
+on 2026-12-11; the files also remain in this repository's history before that
+date.)
 
 ---
 
