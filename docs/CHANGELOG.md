@@ -16,6 +16,13 @@ full detail; this is the skim version.
   `ICEBERG_LEDGER_CONSERVATION_DEV_OVERRIDE` or `ICEBERG_LEDGER_ATTESTATION_DEV_OVERRIDE`
   set, and the two checks ignore them. Outside production nothing changes. Delivery
   record: `APPLY_connect_production_switch.md`.
+- **The README now starts with something a stranger can run.** A status line, a "Try
+  it in five minutes" section (the fair lending demo on 10,000 synthetic mortgage rows,
+  no database) and a "How this was built (AI assistance)" section sit above the
+  Contents line. A test runs the section's commands and checks the printed results match
+  the prose. `start_production.sh`, `smoke_test.sh` and `load_test_live.py`, which drive
+  the IVR lane's service and compose file now in GSA-815, were moved to the Graveyard
+  repository. Delivery record: `APPLY_outsider_ready_front_page.md`.
 
 ## 2026-10-29
 
