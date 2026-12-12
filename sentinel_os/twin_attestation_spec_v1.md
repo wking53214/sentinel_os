@@ -244,7 +244,7 @@ The custodian holds its log key, so a log it shortened or rewrote and signed aga
 | `custodian log differs from the checkpoint at seq N kept by S` | History the custodian signed for was rewritten. |
 | `custodian signed two different heads for seq N` | Two histories, each signed by the custodian: its own proof that it showed different logs to different parties. |
 | `checkpoint kept by S is not signed by the custodian log key` | A copy that does not follow the protocol. |
-| `no custodian checkpoint recorded in the last T seconds` | Only with `max_age_seconds`: the newest copy was recorded (by its keeper, not by the custodian's clock) too long ago, or there is none. |
+| `no custodian checkpoint recorded in the last T seconds` | Only with `max_age_seconds`: no copy is fresh enough, or there is none. A copy is as fresh as the earlier of when its keeper recorded it and when the custodian signed it (`issued_at`), so neither a keeper recording an old checkpoint again nor a custodian clock running ahead makes a silent custodian look current; a copy whose times are not both finite numbers counts for nothing. A custodian clock running behind makes its own copies look older, which can only cause this finding early. |
 
 Limits: nothing the custodian changed before the first kept checkpoint is caught, and two parties acting together (the custodian and whoever keeps the copies on one side) are outside what one party's copies can show. Checkpoints say nothing about what the custodian can read: under model D it holds the decryption key.
 
@@ -280,7 +280,7 @@ It emits a single JSON object and exits `0` iff conformant, `2` otherwise:
     "log_verified": {"ok": <bool>, "records": <int>, "chains": <int>},
     "decrypt_grants_by_requester":   {"<who>": <n>},
     "decrypt_refusals_by_requester": {"<who>": <n>},
-    "checkpoints": {"copies": <int>, "newest_recorded_at": <epoch|null>,
+    "checkpoints": {"copies": <int>, "newest_recorded_at": <epoch|null>,  // freshest copy, by the earlier of its two times
                     "log_length": <int>, "stale": <bool|null>, "findings": [...]},
     "findings": [...]
   }
