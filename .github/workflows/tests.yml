@@ -275,3 +275,65 @@ jobs:
             | tar -xz gitleaks
           ./gitleaks version
           ./gitleaks dir . --config .gitleaks.toml --no-banner --redact --verbose
+
+  container:
+    # Builds the production image from sentinel_os/Dockerfile and checks what
+    # a bare `docker run` does. Separate job: it needs only Docker, so it runs
+    # in parallel with the suite. The in-repo test (Tests/test_production_
+    # switch_wired.py) reads the Dockerfile as text; this job runs the image
+    # it describes, which is the only thing that proves the dependencies
+    # install and the baked-in environment is what the code reads.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the image
+        run: |
+          # Context is sentinel_os/, the same as docker-compose.yml. The
+          # dependency list pulls sibling repos from GitHub over https; they
+          # are public, so no token is needed (see the test job above).
+          docker build --tag sentinel-os-ci sentinel_os
+
+      - name: The image carries the production switch
+        run: |
+          env_dump="$(docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' sentinel-os-ci)"
+          grep -qx 'FORTRESS_ENV=production' <<<"$env_dump" \
+            || { echo "FAIL: the image does not set FORTRESS_ENV=production"; exit 1; }
+          if grep -q '^ICEBERG_ENV=' <<<"$env_dump"; then
+            echo "FAIL: the image sets ICEBERG_ENV, a name no code reads"; exit 1
+          fi
+
+      - name: The image runs as a non-root user
+        run: |
+          uid="$(docker run --rm --entrypoint id sentinel-os-ci -u)"
+          test "$uid" = "1000" || { echo "FAIL: the image runs as uid $uid, expected 1000"; exit 1; }
+
+      - name: A bare run refuses to start without API keys
+        run: |
+          # No -e flags: exactly what `docker run <image>` does. The ingress
+          # must exit non-zero and say why, and must not print a generated
+          # key. `timeout` ends a run that starts serving; exit 124 means the
+          # guard failed and the ingress came up, so it is a failure too.
+          set +e
+          out="$(timeout 120 docker run --rm sentinel-os-ci 2>&1)"
+          code=$?
+          set -e
+          tail -n 20 <<<"$out"
+          if [ "$code" -eq 0 ] || [ "$code" -eq 124 ]; then
+            echo "FAIL: a bare run did not refuse to start (exit $code)"; exit 1
+          fi
+          grep -q 'FORTRESS_ENV=production' <<<"$out" \
+            || { echo "FAIL: the refusal does not name FORTRESS_ENV=production"; exit 1; }
+          if grep -q 'icebergkey_' <<<"$out"; then
+            echo "FAIL: a generated development key was printed"; exit 1
+          fi
+
+      - name: With a key set, the ingress imports inside the image
+        run: |
+          # Proves every dependency is installed in the image (the old image
+          # skipped requirements.txt and failed on import). Import only: no
+          # database or queue is needed to load the module.
+          docker run --rm --env ICEBERG_API_KEYS=ci-key:ci --entrypoint python3 \
+            sentinel-os-ci -c "import api_server_v2; print('IMPORT_OK')" | tee import.log
+          grep -q IMPORT_OK import.log
