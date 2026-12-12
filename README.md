@@ -2,7 +2,37 @@
 
 Domain-blind **custody runtime** with pluggable cassettes, Episode observation and provenance tracking, independent twin replication, and a Postgres-backed hash-chained ledger. Second product candidate after the governed action gate in [`observe-perceive`](https://github.com/wking53214/observe-perceive). **Needs Postgres, Redis and operator-supplied configuration to run; see `sentinel_os/DEPLOYMENT.md`.**
 
-**Contents:** [1. Where this fits](#1-where-this-fits-in-tack) | [Role, authority and trust](#role-authority-and-trust-summary) | [2. Scope](#2-full-system-scope--architectural-depth) | [3. Non-goals](#3-what-it-does-not-do--non-goals) | [4. Status and gaps](#4-brutally-honest-current-status--gaps) | [5. Invariants](#5-core-invariants--guarantees) | [6. Inputs and outputs](#6-inputs-outputs--type-contracts) | [7. Dependencies](#7-dependencies-and-pins) | [8. Quick start](#8-quick-start-and-required-services) | [9. Hashed, signed, neither](#9-what-is-hashed-signed-and-neither) | [10. Keys and rotation](#10-key-handling-and-rotation) | [11. Interfaces](#11-interfaces-http-routes-command-lines-environment-variables) | [12. Document map](#12-document-map)
+**Status, read this first:** a product candidate, not a shipped product. There is no production customer and no outside review yet: as of 2026-12-11 every commit is by William N. King or Claude. Section 4 lists what is proven and what is not.
+
+## Try it in five minutes (no database needed)
+
+This runs the standalone fair lending test on 10,000 synthetic mortgage decisions. It needs `git` and Python 3.12 or newer. After the install it needs no Postgres, Redis or network.
+
+```bash
+git clone https://github.com/wking53214/sentinel_os.git && cd sentinel_os
+python3 -m venv .venv && . .venv/bin/activate
+pip install -r sentinel_os/requirements.txt
+cd sentinel_os
+python3 fair_lending_test.py ../sample_data/mortgage_cassette_synthetic_customers_v2.csv --out-prefix demo_report
+python3 fair_lending_test.py --verify demo_report.json
+```
+
+What you should see: the test finishes in under a second and prints `overall: flag`, with `approval_rate_by_group: not_evaluated`, `approval_rate_by_geography: flag` and `denial_reason_specificity: pass`. It writes `demo_report.json` and `demo_report.md` in the folder you are in. The second command prints `unsigned_intact: digest matches; the report was never signed` and exits with code 2, which means "intact but never signed" (0 means signed and verified). Running the first command a second time refuses to overwrite the files; pick another `--out-prefix`. (EXECUTED 2026-12-11 at `f007632`, from a fresh clone on Python 3.13: the install took 21 seconds and the run under 1 second. The install fetches three pinned sibling repos from GitHub, listed in section 7.)
+
+What this does and does not show:
+
+- The data is synthetic, so the flags describe made-up loans, not real lending.
+- `not_evaluated` means the file has no applicant race or ethnicity column. The report says so and says what would close it, instead of passing silently.
+- The report is unsigned unless you set `SENTINEL_REPORT_SIGNING_KEY`. An unsigned digest only catches accidental change.
+- This demo does not touch the ledger, the twin or the HTTP service. Those need the services in section 8.
+
+Found something wrong or confusing? Open an issue or start a discussion on this repository. Criticism is the point of publishing this.
+
+## How this was built (AI assistance)
+
+This repository is built with heavy AI assistance, and you should weigh it that way. As of 2026-12-11, 531 of 829 commits (64%) carry a Claude (Anthropic) author, co-author or session line, and Claude Code carried out many of the numbered work steps recorded in the `APPLY_*.md` delivery notes. William N. King sets the direction and decides what merges. Because of that, nothing here counts as true because a document says so: status claims carry an EXECUTED or INSPECTED stamp with a date and a commit, `CLAUDE.md` holds the standing rules every agent run must follow, and CI runs the tests, ruff and bandit as hard gates. Read the stamps, and run the tests yourself where you can.
+
+**Contents:** [Try it](#try-it-in-five-minutes-no-database-needed) | [How this was built](#how-this-was-built-ai-assistance) | [1. Where this fits](#1-where-this-fits-in-tack) | [Role, authority and trust](#role-authority-and-trust-summary) | [2. Scope](#2-full-system-scope--architectural-depth) | [3. Non-goals](#3-what-it-does-not-do--non-goals) | [4. Status and gaps](#4-brutally-honest-current-status--gaps) | [5. Invariants](#5-core-invariants--guarantees) | [6. Inputs and outputs](#6-inputs-outputs--type-contracts) | [7. Dependencies](#7-dependencies-and-pins) | [8. Quick start](#8-quick-start-and-required-services) | [9. Hashed, signed, neither](#9-what-is-hashed-signed-and-neither) | [10. Keys and rotation](#10-key-handling-and-rotation) | [11. Interfaces](#11-interfaces-http-routes-command-lines-environment-variables) | [12. Document map](#12-document-map)
 
 New to the vocabulary (cassette, twin, ζ, δ, TACK and so on)? See [`docs/GLOSSARY_v1.md`](docs/GLOSSARY_v1.md).
 
