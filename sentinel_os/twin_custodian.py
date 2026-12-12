@@ -59,7 +59,10 @@ Sentinel's operator, the party custody model D guards against:
     (TWIN_CUSTODIAN_OPERATOR_SECRET). A revoked key stops working for
     decryption and statements at once and, like a key replaced in a change,
     is retired: it can never be registered again, so an old registration
-    cannot be replayed to bring it back.
+    cannot be replayed to bring it back. The retired list is a file, and
+    each retirement is also a signed record in the audit log; at startup
+    any retirement the log has and the file lacks is restored, so deleting
+    or rolling back the file does not bring a retired key back.
   * Every registration and revocation, granted or refused, is logged with
     the full public key it concerns, so the customer's probe can see a key
     that is not its own.
