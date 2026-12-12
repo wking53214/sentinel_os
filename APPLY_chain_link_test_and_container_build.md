@@ -21,6 +21,12 @@ The 2026-12-11 scorecard of this repository found two gaps that no check would c
 2. Step 2 (`7a2f7a3`): new `container` job in `.github/workflows/tests.yml`, and `Tests/test_container_ci_job_present.py`, which
    fails if the job or its main checks are removed.
 3. Step 3: this record, a changelog entry, and one line each in `SECURITY.md` and `CONTRIBUTING.md`.
+4. Step 4: `sentinel_os/Dockerfile` installs `git` beside `curl`. The first real run of the container job (on `ccd3da5`) failed
+   at the image's requirements step with "Cannot find command 'git'": `requirements.txt` installs Conservation_Kernel, CNS and
+   DIT from GitHub, and `python:3.11-slim` has no git. The Dockerfile on `main` is the same, so the image could not be built
+   there either; the new job found an existing defect. Owner decision (December 12, 2026, option A): the one-line fix, not a
+   multi-stage build. Tradeoff: the final image carries git. Proved only by this pull request's CI; the sandbox that made this
+   change could not reach Docker's image registry.
 
 ## Proof that the new ledger test bites
 

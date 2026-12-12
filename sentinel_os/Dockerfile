@@ -4,7 +4,10 @@ WORKDIR /app
 
 # curl is needed by the healthcheck below (docker-compose-prod.yml also
 # curls /health directly), and it isn't in python:3.11-slim by default.
-RUN apt-get update && apt-get install -y --no-install-recommends curl \
+# git is needed by pip: requirements.txt installs Conservation_Kernel, CNS
+# and DIT from GitHub by commit or tag, and python:3.11-slim has no git, so
+# the requirements step below failed without it.
+RUN apt-get update && apt-get install -y --no-install-recommends curl git \
     && rm -rf /var/lib/apt/lists/*
 
 # Install dependencies from requirements.txt. Previously this only
