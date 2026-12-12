@@ -83,6 +83,7 @@ import base64
 import hashlib
 import hmac
 import json
+import math
 import os
 import stat
 import tempfile
@@ -725,6 +726,17 @@ def verify_checkpoint(checkpoint: Any, log_sign_pub: str) -> bool:
                             checkpoint.get("sig", ""), log_sign_pub)
 
 
+def _vouched_time(recorded_at: Any, issued_at: Any) -> Optional[float]:
+    """The earlier of a kept copy's two times, or None unless both are finite
+    numbers: the keeper's record time alone can be re-stamped on an old
+    checkpoint, and the custodian's signed time alone can run ahead."""
+    times = (recorded_at, issued_at)
+    if not all(isinstance(t, (int, float)) and not isinstance(t, bool) and math.isfinite(t)
+               for t in times):
+        return None
+    return float(min(times))
+
+
 def check_checkpoints(chain: str, chain_events: list, copies: list, log_sign_pub: str,
                       max_age_seconds: Optional[float] = None,
                       now: Optional[float] = None) -> Dict[str, Any]:
@@ -743,10 +755,15 @@ def check_checkpoints(chain: str, chain_events: list, copies: list, log_sign_pub
     the log key did not sign is a finding too: whoever stored it is not
     following the protocol.
 
-    With `max_age_seconds`, the newest verified copy must have been
-    recorded within that many seconds of `now`, so a custodian that stops
-    handing out checkpoints is a finding, not a silence. Without it the
-    check is reported and finds nothing about age.
+    With `max_age_seconds`, the newest verified copy must be fresh within
+    that many seconds of `now`, so a custodian that stops handing out
+    checkpoints is a finding, not a silence. A copy is as fresh as the
+    earlier of two times: when its keeper recorded it, and when the
+    custodian signed it (`issued_at`). So a keeper that records an old
+    checkpoint again does not make a silent custodian look current, and a
+    custodian clock running ahead does not either. A copy whose times are
+    not both finite numbers counts for nothing here. Without
+    `max_age_seconds` the check is reported and finds nothing about age.
     """
     heads = {ev.get("seq"): ev.get("curr_hash") for ev in chain_events}
     length = max((s for s in heads if isinstance(s, int)), default=0)
@@ -773,9 +790,9 @@ def check_checkpoints(chain: str, chain_events: list, copies: list, log_sign_pub
         elif seq > 0 and heads.get(seq) != head:
             findings.append(f"custodian log differs from the checkpoint at seq {seq} "
                             f"kept by {source}")
-        recorded_at = copy.get("recorded_at")
-        if isinstance(recorded_at, (int, float)) and not isinstance(recorded_at, bool):
-            newest = recorded_at if newest is None else max(newest, recorded_at)
+        fresh_at = _vouched_time(copy.get("recorded_at"), cp["issued_at"])
+        if fresh_at is not None:
+            newest = fresh_at if newest is None else max(newest, fresh_at)
     stale = None
     if max_age_seconds is not None:
         clock = time.time() if now is None else now
