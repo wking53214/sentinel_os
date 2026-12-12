@@ -136,7 +136,7 @@ pip install pip-audit==2.10.1
 pip-audit -r requirements.txt --ignore-vuln PYSEC-2026-1845
 ```
 
-Two more gates run in CI:
+Three more gates run in CI:
 
 - **Doc freshness**: `python3 ../tools/doc_freshness.py` (run from `sentinel_os/`).
   It fails when a source file named in `COMPLIANCE.md` has changed since that
@@ -147,6 +147,10 @@ Two more gates run in CI:
 - **Secret scan**: gitleaks 8.30.1 (the version CI downloads) over the working
   tree (`gitleaks dir . --config .gitleaks.toml`). The one allowlist entry is in `.gitleaks.toml`. `certs/` and
   `*.pem` are gitignored; do not commit keys.
+- **Container build**: the `container` job builds `sentinel_os/Dockerfile` and runs the image
+  (it needs Docker, so it only runs in CI unless you have Docker locally). If you change the
+  Dockerfile, the production switch or the startup guards, this job is the check that a bare
+  `docker run` still refuses to start without API keys.
 
 Keep ruff and bandit at zero. `bandit.yaml` holds the skip list: every entry is
 a check verified to have no findings outside test code, with a one-line
