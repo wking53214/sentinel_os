@@ -59,7 +59,10 @@ Sentinel's operator, the party custody model D guards against:
     (TWIN_CUSTODIAN_OPERATOR_SECRET). A revoked key stops working for
     decryption and statements at once and, like a key replaced in a change,
     is retired: it can never be registered again, so an old registration
-    cannot be replayed to bring it back.
+    cannot be replayed to bring it back. The retired list is a file, and
+    each retirement is also a signed record in the audit log; at startup
+    any retirement the log has and the file lacks is restored, so deleting
+    or rolling back the file does not bring a retired key back.
   * Every registration and revocation, granted or refused, is logged with
     the full public key it concerns, so the customer's probe can see a key
     that is not its own.
@@ -85,7 +88,7 @@ import stat
 import tempfile
 import threading
 import time
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import uvicorn
 from fastapi import Body, FastAPI, Header, HTTPException
@@ -214,6 +217,17 @@ def _key_fp(pub: Any) -> Optional[str]:
         return None
 
 
+def _retirements_in(rec: Dict[str, Any]) -> List[Tuple[Any, str]]:
+    """The keys one audit record says were retired: a granted revocation, or
+    the previous key of a granted key change. Anything else retires nothing."""
+    if rec.get("event") == "revoke_key" and rec.get("granted") is True:
+        return [(rec.get("customer_sign_pub"), str(rec.get("by") or "revoke"))]
+    if (rec.get("event") == "register_replica" and rec.get("granted") is True
+            and rec.get("previous_customer_sign_pub")):
+        return [(rec.get("previous_customer_sign_pub"), "rotation")]
+    return []
+
+
 class CustodianState:
     def __init__(self, home: str):
         self.home = home
@@ -249,11 +263,25 @@ class CustodianState:
             json.load(open(self.retired_path)) if os.path.exists(self.retired_path) else {})
         # chain -> (seq, curr_hash) of its last record
         self.heads: Dict[Any, Tuple[int, str]] = {}
+        restored = False
         if os.path.exists(self.log_path):
             for line in open(self.log_path):
                 if line.strip():
                     rec = json.loads(line)
                     self.heads[_chain_of_record(rec)] = (rec["seq"], rec["curr_hash"])
+                    # A retirement the log records but the retired list lacks
+                    # (the list was deleted or restored from an old copy) is
+                    # retired again, if the record carries the log key's
+                    # signature. A forged line retires nothing.
+                    for pub, how in _retirements_in(rec):
+                        if (isinstance(pub, str) and pub and pub not in self.retired
+                                and _signed({k: v for k, v in rec.items() if k != "sig"},
+                                            rec.get("sig"), self.keys["log_sign_pub"])):
+                            self.retired[pub] = {"replica_id": rec.get("replica_id"), "by": how,
+                                                 "ts": rec.get("ts"), "restored_from": "audit_log"}
+                            restored = True
+        if restored:
+            self._save(self.retired_path, self.retired)
 
     def _save_keys(self) -> None:
         # Written whole to a new owner-only file beside it, then swapped in:
