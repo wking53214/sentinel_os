@@ -166,15 +166,23 @@ class EnrollmentError(ValueError):
 def load_enrollment(path: str) -> Dict[str, str]:
     """The custodian operator's list of replica id to customer signing key.
     Refused unless it is a regular file (not a link) that only its owner can
-    read or write, holding a JSON object of non-empty strings."""
+    read or write, holding a JSON object of non-empty strings. Opened without
+    waiting, so a pipe left at the path is refused at once instead of holding
+    the custodian's lock until something writes to it, and the file type is
+    checked before anything is read, so a directory is refused the same way."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        fd = os.open(path, flags)
     except OSError as exc:
         raise EnrollmentError(f"enrollment list unreadable ({type(exc).__name__})") from exc
-    with os.fdopen(fd, encoding="utf-8") as fh:
-        st = os.fstat(fh.fileno())
+    try:
+        st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise EnrollmentError("enrollment list is not a regular file")
+    except BaseException:
+        os.close(fd)
+        raise
+    with os.fdopen(fd, encoding="utf-8") as fh:
         if st.st_mode & 0o077:
             raise EnrollmentError("enrollment list must be readable by the custodian alone "
                                   "(mode 0600)")
