@@ -27,6 +27,8 @@ The 2026-12-11 scorecard of this repository found two gaps that no check would c
    there either; the new job found an existing defect. Owner decision (December 12, 2026, option A): the one-line fix, not a
    multi-stage build. Tradeoff: the final image carries git. Proved only by this pull request's CI; the sandbox that made this
    change could not reach Docker's image registry.
+5. Step 5: `sentinel_os/COMPLIANCE.md` dated note for the step 4 change. `COMPLIANCE.md` names `Dockerfile`, so the
+   doc-freshness gate (`tools/doc_freshness.py`) failed on step 4 alone; the note re-reads the claims that name it.
 
 ## Proof that the new ledger test bites
 
