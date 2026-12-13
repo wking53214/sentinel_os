@@ -14,7 +14,10 @@ connection, and prints exactly one of
                   began, or signed by a key that is not trusted
 
 followed, for a failure, by the first failing row id and the reason. Exit code
-zero only on VERIFIED.
+zero only on VERIFIED. A VERIFIED chain holding decisions written before
+verdicts were bound to their input says so on a second line,
+`  decision_rows_without_subject_digest: N row(s) ...`: their rows are
+verified, their verdicts are not bound, and they are never counted as bound.
 
     python3 tools/verify_receipts.py --export ledger.json --anchor ledger.anchor \\
         --trusted-fingerprints 0123456789abcdef --key-file keys.txt
@@ -139,6 +142,11 @@ def main(argv=None) -> int:
     assert verdict in VERDICTS
     if verdict == "VERIFIED":
         print("VERIFIED")
+        unbound = tc.unbound_decisions(rows)
+        if unbound:
+            print(f"  {tc.UNBOUND_DECISIONS}: {len(unbound)} row(s), ids {unbound[0]}.."
+                  f"{unbound[-1]}: written before verdicts were bound to their input; "
+                  f"the rows are verified, their verdicts are not bound")
         return 0
     print(f"{verdict} row={row_id if row_id is not None else '-'} {reason}")
     if note:

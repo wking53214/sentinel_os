@@ -4,6 +4,7 @@ PostgreSQL Ledger Adapter - Production-grade persistent audit trail
 Replaces LocalDiskAdapter with real database: transactions, durability, ACID
 """
 
+import dataclasses
 import json
 import hashlib
 import math
@@ -22,6 +23,7 @@ from canonical_fields import (CONTRACT_CANONICAL_FIELDS,
                               BAR_ROSTER_RECORD_KIND,
                               CUSTODIAN_CHECKPOINT_RECORD_KIND,
                               attestation_policy_canonical,
+                              declaration_fault,
                               gate_outcome_of,  # noqa: F401  (re-exported: its home before canonical_fields)
                               gate_record)
 from cns.gate import subject_digest as cns_subject_digest
@@ -255,18 +257,27 @@ def jsonb_unfaithful(value: Any, path: str = "") -> Optional[str]:
       * text holding U+0000, in a key or a value. jsonb refuses it, so the
         insert fails after the decision has already passed every gate.
 
+    Two more are refused by PostgreSQL itself, and are named here so the
+    refusal comes before the row rather than as a driver error at insert:
+    NaN and the infinities (Python writes `NaN`, which is not JSON), and
+    text holding a lone surrogate (not encodable as UTF-8).
+
+    -0.0 is not listed: jsonb returns it as 0, which CNS encodes the same
+    way, so the digest survives. The JSON text does not (`-0.0` against
+    `0`), which is why the writer stores it as 0.0; see jsonb_stored_form.
+
     Returned as a path (`["balance"]`, `[2]`) naming the first offender.
     """
     if isinstance(value, float):
-        if math.isfinite(value) and abs(value) >= 1e16:
+        if not math.isfinite(value) or abs(value) >= 1e16:
             return path or "[]"
         return None
     if isinstance(value, str):
-        return (path or "[]") if "\x00" in value else None
+        return (path or "[]") if _jsonb_refuses_text(value) else None
     if isinstance(value, dict):
         for key, item in value.items():
             here = f"{path}[{key!r}]"
-            if isinstance(key, str) and "\x00" in key:
+            if isinstance(key, str) and _jsonb_refuses_text(key):
                 return here
             found = jsonb_unfaithful(item, here)
             if found:
@@ -278,6 +289,45 @@ def jsonb_unfaithful(value: Any, path: str = "") -> Optional[str]:
             if found:
                 return found
     return None
+
+
+def _jsonb_refuses_text(text: str) -> bool:
+    """True when PostgreSQL will not store `text`: it holds U+0000, or a
+    lone surrogate that has no UTF-8 encoding."""
+    return "\x00" in text or any("\ud800" <= ch <= "\udfff" for ch in text)
+
+
+def _without_negative_zero(value: Any) -> Any:
+    if isinstance(value, float):
+        return 0.0 if value == 0.0 else value
+    if isinstance(value, dict):
+        return {key: _without_negative_zero(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_without_negative_zero(item) for item in value]
+    return value
+
+
+def jsonb_stored_form(value: Any, field: str) -> Any:
+    """`value` exactly as jsonb will hand it back, for a mapping that is
+    hashed by the writer and re-read by the primary verifier and the twin.
+
+    A value jsonb would change or refuse (see jsonb_unfaithful) raises
+    ValueError naming `field` and the path, before any row is written. The
+    one change made rather than refused is -0.0, stored as 0.0: the two are
+    equal as numbers and identical under the CNS encoding, and jsonb drops
+    the sign anyway, so storing 0.0 makes the hashed text the stored text.
+    Every other value is returned as given (a fresh copy, so the caller's
+    mapping is never modified).
+    """
+    unfaithful = jsonb_unfaithful(value)
+    if unfaithful:
+        raise ValueError(
+            f"Governance decision rejected: {field}{unfaithful} would not be "
+            "stored as given (jsonb rewrites a float of magnitude 1e16 or "
+            "more as an integer, and refuses NaN, the infinities and text "
+            "holding U+0000 or a lone surrogate), so the hash taken over it "
+            "would not survive storage; send it as text or as an integer")
+    return _without_negative_zero(value)
 
 
 BAR_PINNED_KEYS_ENV = "ICEBERG_BAR_PINNED_KEYS"
@@ -1729,15 +1779,11 @@ class PostgreSQLLedger:
         # written, rather than papered over with a digest of something else.
         # A JSON round trip is not what the witness reads back: jsonb
         # rewrites some values and refuses others (see jsonb_unfaithful), so
-        # those are refused first, for the same reason.
-        unfaithful = jsonb_unfaithful(record.input_data)
-        if unfaithful:
-            raise ValueError(
-                "Governance decision rejected: input_data"
-                f"{unfaithful} would not be stored as given (jsonb rewrites a "
-                "float of magnitude 1e16 or more as an integer and refuses "
-                "text holding U+0000), so the verdict cannot be bound to it; "
-                "send it as text or as an integer")
+        # those are refused next, for the same reason. The same holds for
+        # every jsonb field the content hash covers, so all four are taken
+        # in their stored form here, before the conservation boundary or the
+        # hash sees them. The digest is unchanged by that: the one value the
+        # stored form rewrites, -0.0, CNS already encodes as 0.0.
         try:
             stored_input = json.loads(json.dumps(record.input_data))
             subject_digest = cns_subject_digest(stored_input)
@@ -1746,6 +1792,14 @@ class PostgreSQLLedger:
                 "Governance decision rejected: input_data is not canonically "
                 f"encodable, so the verdict cannot be bound to it ({exc})"
             ) from exc
+        record = dataclasses.replace(
+            record,
+            input_data=jsonb_stored_form(record.input_data, "input_data"),
+            policy_parameters=jsonb_stored_form(
+                record.policy_parameters, "policy_parameters"),
+            output=jsonb_stored_form(record.output, "output"),
+            ai_cost=(jsonb_stored_form(record.ai_cost, "ai_cost")
+                     if record.ai_cost else record.ai_cost))
 
         # The gate identity rides inside the hashed output mapping, not in
         # a column: which gate judged, at which end, and what it said in the
@@ -1764,6 +1818,12 @@ class PostgreSQLLedger:
                 raise ValueError(
                     f"Governance decision rejected: output already carries a "
                     f"'{stamped}' entry; the ledger records the bar heads itself")
+        # One decision, one reading: an output the gate and a truthiness
+        # reader would see differently is refused rather than resolved by
+        # key order (see canonical_fields.declaration_fault).
+        fault = declaration_fault(record.output)
+        if fault:
+            raise ValueError(f"Governance decision rejected: {fault}")
         output = dict(record.output)
         output["gate"] = gate_record(record.output, record.cassette_version)
 
@@ -1787,7 +1847,8 @@ class PostgreSQLLedger:
                     )
                 seen_ids.add(ev.event_id)
                 episode_ids.add(ev.episode_id)
-                event_bodies.append(event_v1_to_body(ev))
+                event_bodies.append(jsonb_stored_form(
+                    event_v1_to_body(ev), f"observed event {ev.event_id!r}"))
             if len(episode_ids) > 1:
                 raise ValueError(
                     f"Governance decision rejected: observed_events span multiple "
@@ -3804,6 +3865,7 @@ class PostgreSQLLedger:
             # First governance_decision carrying a subject_digest: from there
             # on an unbound decision is TRANSPLANTED (twin_custody.binding_downgrade).
             bound_from_row = None
+            unbound: List[Any] = []
 
             for row in rows:
                 (row_id, record_kind, stored_prev, stored_current,
@@ -4121,6 +4183,8 @@ class PostgreSQLLedger:
                             violations.append(f"Entry {row_id}: {downgrade}")
                         if bound_from_row is None and subject_digest:
                             bound_from_row = row_id
+                        if not subject_digest:
+                            unbound.append(row_id)
                     if shuffle_seed:
                         seed_status, seed_detail = _verify_shuffle_seed(
                             shuffle_seed, stored_prev, record_kind, _att_keys)
@@ -4318,7 +4382,7 @@ class PostgreSQLLedger:
             if mode == "strict" and violations:
                 raise Exception(f"Ledger verification failed: {violations}")
             
-            return {
+            result = {
                 "ok": ok,
                 "entries": len(rows),
                 "violations": violations,
@@ -4327,6 +4391,13 @@ class PostgreSQLLedger:
                 "downgraded": downgraded,
                 "unobligated": unobligated,
             }
+            # Decisions written before binding began: verified as rows, not
+            # as bound verdicts (twin_custody.unbound_decisions). Present
+            # only when there are any, so a chain without them reports
+            # exactly what it always has.
+            if unbound:
+                result["unbound_decisions"] = unbound
+            return result
         finally:
             self.pool.putconn(conn)
 
