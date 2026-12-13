@@ -311,7 +311,7 @@ python3 tools/verify_receipts.py --export ledger.json --anchor ledger.anchor \
     --trusted-fingerprints <fingerprints> --key-file keys.txt
 python3 tools/verify_precedent.py --export ledger.json --lens lens.json
 ```
-Pass: `VERIFIED` from the first tool and `CONSISTENT` from the second. `lens.json` is the lens as declared (name, version, profile, regulation, authority); obtain it from the party that declared it, not from the operator, because the tool checks it against the content hash the ledger recorded at insertion. Add `--statement` and `--signer-pub` to check an Equal Footing Statement a person was given. What this can't rule out: the banded facts in each row are the operator's record of the case. The replay shows the bar was applied evenly to what was recorded, not that what was recorded is true.
+Pass: `VERIFIED` from the first tool and `CONSISTENT` from the second. A second line from the first tool naming `decision_rows_without_subject_digest` lists decisions written before verdicts were bound to their input: their rows verify, but their verdicts were never bound, so they are not evidence of what each decision judged. `lens.json` is the lens as declared (name, version, profile, regulation, authority); obtain it from the party that declared it, not from the operator, because the tool checks it against the content hash the ledger recorded at insertion. Add `--statement` and `--signer-pub` to check an Equal Footing Statement a person was given. What this can't rule out: the banded facts in each row are the operator's record of the case. The replay shows the bar was applied evenly to what was recorded, not that what was recorded is true.
 
 ## 8. Audit Checklist & Findings Template
 
