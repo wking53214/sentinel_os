@@ -1,6 +1,6 @@
 # Delivery record: the customer's own key declaration, and probe checks production cannot skip
 
-Branch `gate2-pr2-customer-key-declaration`, from `main` @ `64aeab7` (sentinel_os #199). Date: December 13, 2026.
+Branch `gate2-pr2-customer-key-declaration`, from `main` @ `64aeab7` (sentinel_os #199), replayed onto `afbfe0b` (sentinel_os #200). Date: December 13, 2026.
 
 SENTINEL ZERO GAP, Gate 2, second of two pull requests. The first (`APPLY_custodian_checkpoints.md`, sentinel_os #187)
 gave each customer its own chain in the custodian's log and kept signed checkpoints of it outside the custodian. Still
@@ -45,6 +45,7 @@ Design decisions, one at a time:
 | 4 | New `scripts/record_key_declaration.py`: signs the declaration with the declaration key and keeps it in the twin; refuses a declaration the probe could not read. |
 | 5 | `twin_attestation_spec_v1.md` section 1 (the two claims), new section 7.5, section 9 (usage, report fields, production runs); `DEPLOYMENT.md` row; `COMPLIANCE.md` note; `docs/CHANGELOG.md`; this record; the probe's module docstring. |
 | 6 | Fixes for the fresh-context review below: in production a kept checkpoint copy counts only when the check verified it, and two different declarations for one version are a finding wherever they fall in the log. |
+| 7 | After sentinel_os #200 moved the delivery records, this branch was replayed onto `main` @ `afbfe0b` (one changelog conflict, both entries kept) and this record moved to `docs/delivery-records/` with a row in its index. |
 
 ## Tests
 
