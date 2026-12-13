@@ -19,6 +19,8 @@ DAP addresses that by shipping every committed ledger row, encrypted, to a repli
 2. **Divergence is detectable and attributable.** A customer or regulator can compare the replica against the primary and classify every difference: altered (diverge), dropped (missing), or present-on-replica-but-gone-from-primary (extra / wipe evidence). Where custody is neutral, every decryption is logged and signed, so *who read what, and who tried,* is a checked statement.
 3. **Completeness has an operator-independent check.** Whether the primary ledger dropped a row *before* it was ever chained is invisible to any check that starts from the ledger. DAP adds a second layer — the Independent Completeness Cross-check (§6.4) — anchored in the customer's own submission record, created outside anything Sentinel can edit.
 
+**Two claims, kept apart.** Under custody model D the claim about the record and the claim about reading rest on different ground, and DAP states them separately. *Cannot secretly change the record* is proven by checks: divergence detection (§6), the custody log (§5), the custodian's log held to the checkpoints kept outside it (§7.4) and to the customer's own key declaration (§7.5). *Cannot read* is trusted by design, with detection only: the custodian holds the decryption key and can read every row; DAP records and attributes every decryption requested through the custodian's API (§7.2), and reading done any other way is not detectable. Every probe report carries both claims under `claims` (§9).
+
 **What DAP v1 does not claim.** It does not make decision-time correctness assertions (whether a governance decision was *right*), it does not cover model-identity or content-addressed-cassette provenance (those are separate W-items — see `twin_w_reconciliation_v1.md`), and it does not prevent a wipe — it makes a wipe *evident after the fact* to a party holding a replica.
 
 ---
@@ -248,6 +250,31 @@ The custodian holds its log key, so a log it shortened or rewrote and signed aga
 
 Limits: nothing the custodian changed before the first kept checkpoint is caught, and two parties acting together (the custodian and whoever keeps the copies on one side) are outside what one party's copies can show. Checkpoints say nothing about what the custodian can read: under model D it holds the decryption key.
 
+### 7.5 The customer's key declaration
+
+The custodian's operator can revoke a customer's key and register one of its own, and a custodian can register a key that was never the customer's from the start. The custodian's own rules cannot stop an operator who runs other code, so the check is made from outside. The customer keeps a **declaration key**: a signing key it keeps offline and uses for nothing else (not its everyday key, never registered with the custodian), whose public half it records at setup. With it the customer signs, and keeps in its own custody log on the twin (§5, event `customer_key_declaration`), the full history of the signing keys it has authorized for the replica:
+
+```json
+{"purpose": "customer_key_declaration", "version": <int, from 1>,
+ "authorized": [<every signing key the customer authorized, full public keys, sorted>],
+ "retired":    [<the authorized keys it no longer uses, sorted>]}
+```
+
+The custody event is signed by the declaration key over `{replica_id, event, detail, actor}`, like every custody event. `scripts/record_key_declaration.py` keeps one; run it at setup, and around each rotation (declare the new key, rotate at the custodian, declare the old one retired). Every key a declaration names is a full public key, so matching never depends on a shortened fingerprint; fingerprints appear in findings as labels only.
+
+`assess_key_declaration(custody_events, replica_id, declaration_pub)` reads the declarations. The twin accepts a custody event from anyone holding the ship token, and the operator's side holds it, so only a declaration signed by the pinned declaration key, for this replica, that reads back exactly as written, counts; any other is listed under `ignored`. The newest version counts. A declaration whose version repeats or goes below one already seen is listed under `stale` and changes nothing, so an older declaration sent again cannot undo a retirement.
+
+With `--declaration-key`, the probe holds every key the custodian registered for the replica (granted `register_replica` records) to the newest declaration, in place of the single-key check against `--sign-key-file`. The **active key** is the last key registered, unless a granted revocation of it came after.
+
+| Finding | Meaning |
+|---|---|
+| `key(s) the customer never declared registered: FP at seq N` | The custodian registered a key the customer never authorized: the operator's key swap, or a fake first key. |
+| `the custodian's active key FP is one the customer retired` | The custodian still treats as current a key the customer stopped using. |
+| `two different declarations signed for version N` | The declaration key signed two histories for one version. |
+| `no customer key declaration signed by the pinned declaration key` | A declaration key was pinned and nothing it signed is in the twin. |
+
+Limits: the active key is read from the order of the custodian's log, which is protected only from the first kept checkpoint on (§7.4), so a change made before any copy was kept is not caught. A registration logged without its key (written before keys were logged) cannot be checked and is listed, not counted. A customer that loses its declaration key cannot declare a new key until it sets up a new declaration key and the probe is given it; until then a rotation reads as a finding, a false alarm and never a missed swap.
+
 ---
 
 ## 8. Custody migration (DAP-8)
@@ -266,7 +293,8 @@ The probe is the regulator's one-command red button, run on customer-side inputs
 twin_probe.py --receiver-url URL --replica-id ID --feed-dsn DSN \
   [--submission-record FILE] [--sla-seconds N] \
   [--read-token TOKEN] [--key-file KEY | --custodian-url URL --sign-key-file KEY] \
-  [--custodian-log-key KEY] [--sent-nonces-file FILE] [--checkpoint-max-age SECONDS]
+  [--custodian-log-key KEY] [--sent-nonces-file FILE] [--checkpoint-max-age SECONDS] \
+  [--declaration-key KEY] [--production]
 ```
 
 It emits a single JSON object and exits `0` iff conformant, `2` otherwise:
@@ -274,6 +302,14 @@ It emits a single JSON object and exits `0` iff conformant, `2` otherwise:
 ```json
 {
   "probe": "DAP-9", "dap_version": 1, "conformant": <bool>,
+  "profile": "production" | "development",
+  "missing_inputs": [...],       // customer-side inputs this run lacked
+  "claims": {
+    "cannot_secretly_change_the_record": {"basis": "proven by the checks in this report",
+        "result": "holds" | "partly shown" | "not shown", "checks_not_run": [...]},
+    "cannot_read": {"basis": "trusted by design, detection only",
+        "custody_model": "A" | "D" | null, "statement": "..."}
+  },
   "detection": { ...§6 result, incl. counts and covered_window... },
   "custody_log": {"ok": <bool>, "events": <int>, "kinds": [...]},
   "custodian": null | {
@@ -282,12 +318,18 @@ It emits a single JSON object and exits `0` iff conformant, `2` otherwise:
     "decrypt_refusals_by_requester": {"<who>": <n>},
     "checkpoints": {"copies": <int>, "newest_recorded_at": <epoch|null>,  // freshest copy, by the earlier of its two times
                     "log_length": <int>, "stale": <bool|null>, "findings": [...]},
+    "key_declaration": null | {"version": <int|null>, "ignored": [...], "stale": [...],
+                    "active_key": <fingerprint|null>, "active_key_retired": <bool>,
+                    "undeclared_registrations": [{"seq": <int>, "fingerprint": "..."}],
+                    "findings": [...]},
     "findings": [...]
   }
 }
 ```
 
-`conformant` is true iff detection is CLEAN, the custody log verifies, and (model D) the custodian audit log verifies with no finding, the checkpoint findings of §7.4 included. Under model D the probe reads the checkpoint copies kept in the customer's custody log and on the primary ledger (over `--feed-dsn`) and holds the replica's chain to all of them; with no copies and no `--checkpoint-max-age` that check finds nothing. Every field the probe reports is derived from the documented DAP interfaces, so an independent probe built from this spec must reach the same verdict on the same inputs. Verified by `test_probe_clean_and_seeded_findings` (clean → conformant, exit 0; one tamper + one omission → exact counts, exit 2).
+`conformant` is true iff detection is CLEAN, the custody log verifies, and (model D) the custodian audit log verifies with no finding, the checkpoint findings of §7.4 and the declaration findings of §7.5 included, and, in a production run, no customer-side input is missing.
+
+**Production runs.** A run is a production run when `--production` is given or the repo's production switch is set (`FORTRESS_ENV=production`, which the production image sets). Every report names its `profile` and lists in `missing_inputs` the customer-side inputs the run lacked: a custody model (`--key-file` or `--custodian-url`), and under model D the declaration key (`--declaration-key`), the custodian log key recorded at setup (`--custodian-log-key`) and at least one kept checkpoint copy that the check of §7.4 verified (a copy for another chain, which anyone holding the ship token could keep, does not count). In a production run any of them makes the probe non-conformant, so the customer's own checks cannot be skipped by leaving their inputs out; outside production they are listed and the verdict is as it was. The record of sent nonces stays optional in both. A regulator should accept as production evidence only a report whose `profile` is `production`. Under model D the probe reads the checkpoint copies kept in the customer's custody log and on the primary ledger (over `--feed-dsn`) and holds the replica's chain to all of them; with no copies and no `--checkpoint-max-age` that check finds nothing. Every field the probe reports is derived from the documented DAP interfaces, so an independent probe built from this spec must reach the same verdict on the same inputs. Verified by `test_probe_clean_and_seeded_findings` (clean → conformant, exit 0; one tamper + one omission → exact counts, exit 2).
 
 ---
 

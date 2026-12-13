@@ -15,6 +15,15 @@ full detail; this is the skim version.
   folder. `README.md`, `docs/README.md` and `DEPLOYMENT.md` now point at the folder, and
   `CLAUDE.md` says new notes go there. Delivery record:
   `docs/delivery-records/APPLY_tidy_front_door.md`.
+- **The customer's own key declaration, and probe checks production cannot skip (Gate 2, PR 2).**
+  The customer can keep in its twin a declaration of every signing key it authorized for its
+  replica and which it retired, signed with a declaration key it keeps offline
+  (`scripts/record_key_declaration.py`). With `--declaration-key`, `twin_probe.py` holds every key
+  the custodian registered to it: a key the customer never declared, or a retired key the
+  custodian keeps active, is a finding. A probe run under `FORTRESS_ENV=production` or
+  `--production` is not conformant unless the customer-side inputs were supplied, and every report
+  names its profile and splits "cannot secretly change the record" (proven) from "cannot read"
+  (trusted by design, detection only). Delivery record: `APPLY_customer_key_declaration.md`.
 
 ## 2026-12-12
 
