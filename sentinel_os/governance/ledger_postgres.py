@@ -6,6 +6,7 @@ Replaces LocalDiskAdapter with real database: transactions, durability, ACID
 
 import json
 import hashlib
+import math
 import os
 from canonical_fields import (CONTRACT_CANONICAL_FIELDS,
                               CONTRACT_KINDS_WITH_FINDING,
@@ -20,11 +21,14 @@ from canonical_fields import (CONTRACT_CANONICAL_FIELDS,
                               BAR_RECORD_KINDS,
                               BAR_ROSTER_RECORD_KIND,
                               CUSTODIAN_CHECKPOINT_RECORD_KIND,
-                              attestation_policy_canonical)
-from cns.gate import GateOutcome, GatePosition, subject_digest as cns_subject_digest
+                              attestation_policy_canonical,
+                              gate_outcome_of,  # noqa: F401  (re-exported: its home before canonical_fields)
+                              gate_record)
+from cns.gate import subject_digest as cns_subject_digest
 import os as _os_for_anchor  # noqa: E402  (aliased below; see _head_anchor_path)
-from twin_custody import (CustodyError, HEAD_ANCHOR_ENV, check_head_anchor,
-                          read_head_anchor, write_head_anchor)
+from twin_custody import (CustodyError, HEAD_ANCHOR_ENV, binding_downgrade,
+                          check_head_anchor, read_head_anchor, verify_gate_record,
+                          write_head_anchor)
 from .human_selection_v1 import HUMAN_SELECTIONS
 from .floor_policy import (KNOWN_FLOORS, LEVEL_REPORT, LEVELS as FLOOR_LEVELS,
                            enforced_since as floor_enforced_since)
@@ -234,19 +238,47 @@ class DecisionBlockedError(Exception):
             f"decision for episode {blocked.episode_id} refused: {blocked.reason}")
 
 
-def gate_outcome_of(output: Dict[str, Any]) -> str:
-    """The CNS GateOutcome a decision output amounts to, as its value.
+def jsonb_unfaithful(value: Any, path: str = "") -> Optional[str]:
+    """Where `value` holds something PostgreSQL's jsonb will not hand back
+    as it was given, or None when every part of it round-trips.
 
-    A decision output declares approval under "approved" (GovernanceHarness)
-    or "safe" (the governor's own answer); `is True`, never truthiness, the
-    same guard the harness applies. An output that declares neither passes
-    nothing: fail-closed, the posture of every gate in the library.
+    The subject digest and the content hash are computed by the writer over
+    input_data as Python holds it, and recomputed by the primary verifier
+    and the twin over input_data as jsonb returns it. Two kinds of value do
+    not survive that trip, both measured against PostgreSQL 16 with the CNS
+    digest vectors (Tests/test_cns_decision_contract.py, Step 2):
+
+      * a float of magnitude 1e16 or more. Python writes it with an exponent
+        (`1e+16`), jsonb stores it as numeric and returns the integer
+        `10000000000000000`, so the CNS rendering changes from a float to an
+        integer and both checks report an honest row as tampered;
+      * text holding U+0000, in a key or a value. jsonb refuses it, so the
+        insert fails after the decision has already passed every gate.
+
+    Returned as a path (`["balance"]`, `[2]`) naming the first offender.
     """
-    for key in ("approved", "safe"):
-        if key in output:
-            outcome = GateOutcome.PASS if output[key] is True else GateOutcome.TERMINAL_BREACH
-            return outcome.value
-    return GateOutcome.TERMINAL_BREACH.value
+    if isinstance(value, float):
+        if math.isfinite(value) and abs(value) >= 1e16:
+            return path or "[]"
+        return None
+    if isinstance(value, str):
+        return (path or "[]") if "\x00" in value else None
+    if isinstance(value, dict):
+        for key, item in value.items():
+            here = f"{path}[{key!r}]"
+            if isinstance(key, str) and "\x00" in key:
+                return here
+            found = jsonb_unfaithful(item, here)
+            if found:
+                return found
+        return None
+    if isinstance(value, (list, tuple)):
+        for index, item in enumerate(value):
+            found = jsonb_unfaithful(item, f"{path}[{index}]")
+            if found:
+                return found
+    return None
+
 
 BAR_PINNED_KEYS_ENV = "ICEBERG_BAR_PINNED_KEYS"
 
@@ -1689,13 +1721,23 @@ class PostgreSQLLedger:
             raise ValueError("Governance decision rejected: output must be a non-empty dict")
 
         # TACK Layer 5: bind the verdict to what it judged. The digest is the
-        # CNS canonical digest of input_data exactly as it will be stored (a
-        # JSON round trip, which is what the witness reads back), computed
-        # by the writer and never taken from the record. cns.gate refuses
-        # NaN, the infinities and any type it cannot encode unambiguously.
-        # That refusal is a defect in the gate that produced the input, so
-        # the write is refused here, before any row is written, rather than
-        # papered over with a digest of something else.
+        # CNS canonical digest of input_data exactly as it will be stored,
+        # computed by the writer and never taken from the record. cns.gate
+        # refuses NaN, the infinities and any type it cannot encode
+        # unambiguously. That refusal is a defect in the gate that produced
+        # the input, so the write is refused here, before any row is
+        # written, rather than papered over with a digest of something else.
+        # A JSON round trip is not what the witness reads back: jsonb
+        # rewrites some values and refuses others (see jsonb_unfaithful), so
+        # those are refused first, for the same reason.
+        unfaithful = jsonb_unfaithful(record.input_data)
+        if unfaithful:
+            raise ValueError(
+                "Governance decision rejected: input_data"
+                f"{unfaithful} would not be stored as given (jsonb rewrites a "
+                "float of magnitude 1e16 or more as an integer and refuses "
+                "text holding U+0000), so the verdict cannot be bound to it; "
+                "send it as text or as an integer")
         try:
             stored_input = json.loads(json.dumps(record.input_data))
             subject_digest = cns_subject_digest(stored_input)
@@ -1723,11 +1765,7 @@ class PostgreSQLLedger:
                     f"Governance decision rejected: output already carries a "
                     f"'{stamped}' entry; the ledger records the bar heads itself")
         output = dict(record.output)
-        output["gate"] = {
-            "name": record.cassette_version,
-            "position": GatePosition.OMEGA.value,
-            "outcome": gate_outcome_of(record.output),
-        }
+        output["gate"] = gate_record(record.output, record.cassette_version)
 
         # observed_events: validate the whole batch BEFORE the transaction
         # opens, same fail-early posture as the record checks above. One bad
@@ -3763,6 +3801,9 @@ class PostgreSQLLedger:
             # attestation_policy marker seen so far: from that row forward
             # an accountable claim without a signature is UNATTESTED.
             policy_from_row = None
+            # First governance_decision carrying a subject_digest: from there
+            # on an unbound decision is TRANSPLANTED (twin_custody.binding_downgrade).
+            bound_from_row = None
 
             for row in rows:
                 (row_id, record_kind, stored_prev, stored_current,
@@ -4064,6 +4105,22 @@ class PostgreSQLLedger:
                                 f"row's input_data; recomputed "
                                 f"{str(expected_digest)[:8]}...)"
                             )
+                    # The CNS gate record and the binding cutover: the same
+                    # two functions the witness runs, so both verifiers reach
+                    # the same interpretation of the same decision.
+                    if record_kind == "governance_decision":
+                        gate_row = {"record_kind": record_kind,
+                                    "cassette_version": cassette_version,
+                                    "decision_output": self._as_json(decision_output),
+                                    "subject_digest": subject_digest}
+                        gate_ok, gate_detail = verify_gate_record(gate_row)
+                        if not gate_ok:
+                            violations.append(f"Entry {row_id}: {gate_detail}")
+                        downgrade = binding_downgrade(gate_row, bound_from_row)
+                        if downgrade:
+                            violations.append(f"Entry {row_id}: {downgrade}")
+                        if bound_from_row is None and subject_digest:
+                            bound_from_row = row_id
                     if shuffle_seed:
                         seed_status, seed_detail = _verify_shuffle_seed(
                             shuffle_seed, stored_prev, record_kind, _att_keys)

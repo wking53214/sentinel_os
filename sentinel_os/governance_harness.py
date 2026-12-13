@@ -491,7 +491,10 @@ class GovernanceHarness:
                         replaces_hash: Optional[str] = None) -> None:
         from governance.ledger_postgres import GovernanceDecisionRecord
         from epistemic.dit_gate import integrity_summary
-        output = {"approved": bool(decision.get("safe"))}
+        # `is True`, the guard process() applied to reach its own verdict. This
+        # was `bool(safe)`: a decider answering "yes" was blocked by process()
+        # and recorded here as approved, with a CNS gate outcome of PASS.
+        output = {"approved": decision.get("safe") is True}
         # What this decision judged, by content: lets a resubmission under the
         # same episode id be told apart from a redelivery. Hashed in output.
         output[EPISODE_DIGEST_KEY] = episode_digest(episode)

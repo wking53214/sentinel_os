@@ -51,7 +51,9 @@ class GraphExtractor(ast.NodeVisitor):
             self.nodes[name] = Node(id=name, kind=kind, file=self.filename)
 
     def add_edge(self, src: str, dst: str, kind: str, evidence: str) -> None:
-        self.edges.append(Edge(src, dst, kind, evidence))
+        # By keyword: a field CNS reorders or renames fails here, where built
+        # by position it would silently swap the ends of every edge.
+        self.edges.append(Edge(src=src, dst=dst, kind=kind, evidence=evidence))
 
     def current_qualname(self, name: str) -> str:
         if self.current_scope:

@@ -58,6 +58,7 @@ from canonical_fields import (
     CONTRACT_KINDS_WITH_FINDING as _CONTRACT_KINDS_WITH_FINDING,
     apply_optional_hashed_fields,
     attestation_policy_canonical as _attestation_policy_canonical,
+    gate_record as _gate_record,
     observed_event_canonical as _observed_event_canonical,
 )
 # TACK Layer 5 receipts. The witness recomputes the subject binding with the
@@ -593,6 +594,53 @@ def verify_subject_binding(row: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
     return True, None
 
 
+def verify_gate_record(row: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
+    """A decision's CNS gate record must be the one its own content amounts
+    to: re-derived from the row's output and cassette_version by the
+    function the writer stamped it with (canonical_fields.gate_record), never
+    read off the row. Reported as TRANSPLANTED: a gate record that is not the
+    verdict this decision amounts to was not issued for it. Catches a PASS
+    standing over an output that declares a refusal, a position other than
+    OMEGA, a gate named for another cassette, and a value outside the CNS
+    vocabulary, even when current_hash was recomputed to match.
+
+    A gate record on a row with no subject_digest is refused too: the writer
+    has never stamped one without the other. A decision row with no gate
+    record (written before receipts) has nothing to check here;
+    `binding_downgrade` covers one written after binding began."""
+    if row.get("record_kind") != "governance_decision":
+        return True, None
+    output = row.get("decision_output")
+    if not isinstance(output, dict) or "gate" not in output:
+        return True, None
+    if not row.get("subject_digest"):
+        return False, (f"{VIOLATION_TRANSPLANTED}: the decision carries a gate record "
+                       f"but no subject_digest; the writer stamps both or neither")
+    expected = _gate_record(output, row.get("cassette_version"))
+    if output["gate"] != expected:
+        return False, (f"{VIOLATION_TRANSPLANTED}: gate record {output['gate']!r} is not "
+                       f"the verdict this decision amounts to ({expected!r})")
+    return True, None
+
+
+def binding_downgrade(row: Dict[str, Any], bound_from: Any) -> Optional[str]:
+    """Once a governance_decision on the chain has been bound (it carries a
+    subject_digest), every later one must carry both a subject_digest and a
+    gate record. A decision without them after that point is an unbound
+    verdict (cns.gate.unbound's question) where the writer would have bound
+    it: stripping both and recomputing current_hash would otherwise turn
+    off the TRANSPLANTED check for that row. None when the row holds or
+    binding has not begun. A chain stripped of every binding from the
+    first row on is caught by the head anchor and row signatures, not here."""
+    if bound_from is None or row.get("record_kind") != "governance_decision":
+        return None
+    output = row.get("decision_output")
+    if row.get("subject_digest") and isinstance(output, dict) and "gate" in output:
+        return None
+    return (f"{VIOLATION_TRANSPLANTED}: an unbound decision (no subject_digest or no gate "
+            f"record) after decisions have been bound since row {bound_from}")
+
+
 def verify_shuffle_seed_row(row: Dict[str, Any], keys: Any = None) -> Tuple[bool, Optional[str]]:
     """SEED_FORGED check: a row carrying a shuffle_seed must re-derive it by
     the server's rule (authorized_by_attestation.derive_shuffle_seed) under a
@@ -612,7 +660,9 @@ def verify_rows(rows: List[Dict[str, Any]], keys: Any = None
     (row id, violation kind, detail), or None when every row holds.
 
     Per row, in this order: the link to the previous row and the hash
-    recompute (TAMPERED), the subject binding (TRANSPLANTED), a present
+    recompute (TAMPERED), the subject binding and the gate record
+    (TRANSPLANTED), once a decision has been bound a later decision with no
+    binding (TRANSPLANTED), a present
     signature under the held keys (TAMPERED when invalid, UNATTESTED when
     its key is unknown), a present seed (SEED_FORGED), and, once an
     attestation_policy marker has been passed, an accountable claim with no
@@ -620,6 +670,7 @@ def verify_rows(rows: List[Dict[str, Any]], keys: Any = None
     """
     prev = "genesis"
     policy_from = None
+    bound_from = None
     for row in rows:
         row_id = row.get("id")
         if row.get("previous_hash") != prev:
@@ -633,6 +684,12 @@ def verify_rows(rows: List[Dict[str, Any]], keys: Any = None
                             VIOLATION_SEED_FORGED, VIOLATION_UNATTESTED):
                 kind = VIOLATION_TAMPERED
             return (row_id, kind, detail or "")
+        downgrade = binding_downgrade(row, bound_from)
+        if downgrade:
+            return (row_id, VIOLATION_TRANSPLANTED, downgrade)
+        if (bound_from is None and row.get("record_kind") == "governance_decision"
+                and row.get("subject_digest")):
+            bound_from = row_id
         if (policy_from is not None and row.get("authorized_by")
                 and not row.get(_SIGNATURE_FIELD)):
             return (row_id, VIOLATION_UNATTESTED,
@@ -795,7 +852,8 @@ def check_head_anchor(rows: List[Dict[str, Any]], anchor: Dict[str, Any],
 def deep_verify_row(row: Dict[str, Any], keys: Any = None) -> Tuple[bool, Optional[str]]:
     """(ok, detail). ok=True when the recomputed hash equals the row's
     current_hash AND the row's receipt fields hold: its subject_digest
-    recomputes from its input_data (else TRANSPLANTED) and any shuffle_seed
+    recomputes from its input_data and its gate record re-derives from its
+    output (else TRANSPLANTED), and any shuffle_seed
     re-derives under a held key (else SEED_FORGED). `keys` is what the
     witness holds for the seed check; rows without a seed need none."""
     try:
@@ -806,6 +864,9 @@ def deep_verify_row(row: Dict[str, Any], keys: Any = None) -> Tuple[bool, Option
         return False, (f"{VIOLATION_TAMPERED}: hash-mismatch: recomputed {recomputed[:16]}.. "
                        f"!= stored {str(row.get('current_hash'))[:16]}..")
     ok, detail = verify_subject_binding(row)
+    if not ok:
+        return ok, detail
+    ok, detail = verify_gate_record(row)
     if not ok:
         return ok, detail
     # The seed check runs before the signature check on purpose: an abv3
