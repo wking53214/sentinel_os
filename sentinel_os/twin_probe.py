@@ -207,13 +207,12 @@ def assess_key_declaration(custody_events: list, replica_id: str,
             ignored.append(ev.get("seq"))
             continue
         version = detail["version"]
-        seen = by_version.get(version)
-        if seen is not None and seen != detail:
+        seen = by_version.setdefault(version, detail)
+        if seen != detail:
             findings.append(f"two different declarations signed for version {version}")
         if newest is not None and version <= newest["version"]:
             stale.append(ev.get("seq"))
             continue
-        by_version[version] = detail
         newest = detail
     if newest is None:
         findings.append("no customer key declaration signed by the pinned declaration key")
@@ -450,10 +449,12 @@ def is_production(flag: bool = False) -> bool:
 
 def missing_inputs(key_file: Optional[str], custodian_url: Optional[str],
                    custodian_log_key: Optional[str], declaration_key: Optional[str],
-                   checkpoint_copies: Optional[list]) -> list:
+                   verified_checkpoint_copies: Optional[int]) -> list:
     """The customer-side inputs this run lacks. Listed in every report; in a
     production run any of them makes the probe non-conformant, so the
-    customer's own checks cannot be skipped by leaving their inputs out."""
+    customer's own checks cannot be skipped by leaving their inputs out. A
+    kept checkpoint copy counts only when the check verified it: anyone
+    holding the ship token can keep any detail under the checkpoint event."""
     if not key_file and not custodian_url:
         return ["a custody model: --key-file (model A) or --custodian-url (model D)"]
     if not custodian_url:
@@ -463,8 +464,8 @@ def missing_inputs(key_file: Optional[str], custodian_url: Optional[str],
         missing.append("the customer's key declaration: --declaration-key")
     if not custodian_log_key:
         missing.append("the custodian log key recorded at setup: --custodian-log-key")
-    if not checkpoint_copies:
-        missing.append("a kept custodian checkpoint copy, in the twin or on the ledger: none found")
+    if not verified_checkpoint_copies:
+        missing.append("a kept custodian checkpoint copy, in the twin or on the ledger: none verified")
     return missing
 
 
@@ -521,7 +522,6 @@ def run_probe(receiver_url: str, replica_id: str, feed_dsn: str,
     custody_log = verify_custody_log(receiver_url, replica_id, read_token)
     # read after detection, so this run's own decrypts are in the record
     custodian = None
-    copies = None
     if custodian_url:
         # copies kept on both sides, the customer's twin and Sentinel's ledger
         copies = (twin_checkpoint_copies(receiver_url, replica_id, read_token)
@@ -540,7 +540,8 @@ def run_probe(receiver_url: str, replica_id: str, feed_dsn: str,
           and (custodian is None or (custodian["log_verified"].get("ok")
                                      and not custodian["findings"])))
     profile = "production" if is_production(production) else "development"
-    missing = missing_inputs(key_file, custodian_url, custodian_log_key, declaration_key, copies)
+    verified = ((custodian or {}).get("checkpoints") or {}).get("copies")
+    missing = missing_inputs(key_file, custodian_url, custodian_log_key, declaration_key, verified)
     conformant = bool(ok) and not (profile == "production" and missing)
     model = "A" if key_file else ("D" if custodian_url else None)
     return {"probe": "DAP-9", "dap_version": 1, "conformant": conformant,

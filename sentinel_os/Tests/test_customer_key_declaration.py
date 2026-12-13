@@ -171,6 +171,15 @@ def test_5c_two_different_declarations_for_one_version_are_a_finding(desk):
     assert any("two different declarations" in f for f in decl["findings"])
 
 
+def test_5c2_two_different_old_declarations_after_a_newer_one_are_a_finding(desk):
+    _declare(desk, 2, [desk["pub"]])
+    _declare(desk, 1, [desk["pub"]])
+    _declare(desk, 1, [desk["pub"], tc.generate_signing_keypair()[1]])
+    decl = assess_key_declaration(desk["twin"], REPLICA, desk["decl_pub"])
+    assert decl["version"] == 2 and decl["stale"] == [2, 3]
+    assert any("two different declarations signed for version 1" in f for f in decl["findings"])
+
+
 def test_5d_a_pinned_declaration_key_with_no_declaration_is_a_finding(desk):
     decl = assess_key_declaration(desk["twin"], REPLICA, desk["decl_pub"])
     assert decl["declaration"] is None
@@ -276,6 +285,20 @@ def test_8_production_missing_a_customer_input_is_not_conformant(desk, monkeypat
     report = _probe(desk, production=True, **({drop: None} if drop != "copies" else {}))
     assert report["conformant"] is False
     assert any(named in m for m in report["missing_inputs"])
+
+
+def test_8a_a_checkpoint_copy_that_verifies_nothing_does_not_count(desk, monkeypatch):
+    """Whoever holds the ship token can keep any detail under the checkpoint
+    event; a copy for another chain is skipped by the check, so it is not a
+    kept copy."""
+    _declare(desk, 1, [desk["pub"]])
+    _wire(desk, monkeypatch, copies_in_twin=False)
+    other_priv, _ = tc.generate_signing_keypair()
+    _keep(desk, CHECKPOINT_EVENT, {"chain": "another-replica"}, other_priv)
+    report = _probe(desk, production=True)
+    assert report["custodian"]["checkpoints"]["copies"] == 0
+    assert report["conformant"] is False
+    assert any("checkpoint" in m for m in report["missing_inputs"])
 
 
 def test_8b_production_with_no_custody_model_is_not_conformant(desk, monkeypatch):

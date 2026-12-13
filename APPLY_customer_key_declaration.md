@@ -44,26 +44,38 @@ Design decisions, one at a time:
 | 3 | `twin_probe.py`: every report carries `claims`: `cannot_secretly_change_the_record` (proven by the report's checks: holds, partly shown, or not shown) and `cannot_read` (trusted by design, detection only, worded for the custody model). |
 | 4 | New `scripts/record_key_declaration.py`: signs the declaration with the declaration key and keeps it in the twin; refuses a declaration the probe could not read. |
 | 5 | `twin_attestation_spec_v1.md` section 1 (the two claims), new section 7.5, section 9 (usage, report fields, production runs); `DEPLOYMENT.md` row; `COMPLIANCE.md` note; `docs/CHANGELOG.md`; this record; the probe's module docstring. |
+| 6 | Fixes for the fresh-context review below: in production a kept checkpoint copy counts only when the check verified it, and two different declarations for one version are a finding wherever they fall in the log. |
 
 ## Tests
 
-- `Tests/test_customer_key_declaration.py`, 28 tests, no database: an honest customer is clean (1); the operator's key
+- `Tests/test_customer_key_declaration.py`, 30 tests, no database: an honest customer is clean (1); the operator's key
   swap (2) and a fake first key (3) are findings naming the undeclared key; an honest rotation is clean where the
   single-key check flags it (4); a declaration signed by another key (5), sent again at an older version (5b), signed
-  twice for one version (5c), missing (5d) or made for another replica (5e) is handled as section 7.5 says; a retired
+  twice for one version (5c, and 5c2 after a newer one), missing (5d) or made for another replica (5e) is handled as section 7.5 says; a retired
   key kept active is a finding and a revoked key is not active (6, 6b); malformed declarations are refused when made;
   production with every input and nothing wrong is conformant (7); production missing the declaration key, the
-  custodian log key, every checkpoint copy (8) or a custody model (8b) is not, and the production switch turns the
+  custodian log key, every checkpoint copy (8), every copy that verifies (8a) or a custody model (8b) is not, and the production switch turns the
   profile on (8c); outside production the verdict is as before (9); the claims (10 to 10d); the command line.
 - `Tests/test_customer_key_declaration_twin.py`, 2 tests through a real twin receiver (PostgreSQL, the shared `setup`
   fixture): the command keeps a declaration that reads back and holds; the operator's key swap is caught even after
   whoever holds the ship token adds a declaration of its own.
-- Every new check was broken on purpose, one at a time, and a test failed each time (22 mutations, 22 caught).
+- Every new check was broken on purpose, one at a time, and a test failed each time (25 mutations, 25 caught).
 - No pre-existing test was edited.
 
-Status at the end of the run: the full suite (`pytest . ../tools`, real PostgreSQL 16 and Redis) 2217 passed, 22
-skipped, 0 failed, on step 4; `main`'s CI on `64aeab7` reported 2187 passed, 22 skipped (the 30 new tests account for
-the difference). `ruff check .` and `bandit -r . -c bandit.yaml` clean.
+Status at the end of the run: the full suite (`pytest . ../tools`, real PostgreSQL 16 and Redis) 2219 passed, 22
+skipped, 0 failed, on step 6; `main`'s CI on `64aeab7` reported 2187 passed, 22 skipped (the 32 new tests account for
+the difference). `ruff check .` and `bandit -r . -c bandit.yaml` clean; `tools/doc_freshness.py` FRESH.
+
+## Fresh-context review
+
+Before the pull request, a reviewer that saw only the diff and the plan reported two gaps, both fixed in step 6 with a
+test that failed before the fix:
+
+1. High. The production rule "at least one kept checkpoint copy" counted raw entries, and the checkpoint check skips a
+   copy naming another chain without a finding; whoever holds the ship token could keep such a copy in the twin and
+   make a production run with no verified checkpoint conformant. The rule now counts copies the check verified.
+2. Low. Two different declarations signed for one version went unreported when both came after a newer version. Every
+   counted declaration is now compared by version before the stale check.
 
 ## Rule 3
 
