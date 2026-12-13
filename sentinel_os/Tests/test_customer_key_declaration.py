@@ -301,6 +301,44 @@ def test_9_outside_production_the_verdict_is_as_before(desk, monkeypatch):
     assert report["missing_inputs"]
 
 
+def test_10_the_report_splits_what_is_proven_from_what_is_trusted(desk, monkeypatch):
+    _declare(desk, 1, [desk["pub"]])
+    _wire(desk, monkeypatch)
+    claims = _probe(desk, production=True)["claims"]
+    change = claims["cannot_secretly_change_the_record"]
+    read = claims["cannot_read"]
+    assert change["basis"] == "proven by the checks in this report"
+    assert change["result"] == "holds" and change["checks_not_run"] == []
+    assert read["basis"] == "trusted by design, detection only"
+    assert "custodian holds the decryption key" in read["statement"]
+
+
+def test_10b_a_finding_means_the_record_claim_is_not_shown(desk, monkeypatch):
+    _declare(desk, 1, [desk["pub"]])
+    _operator_swaps_in(desk, monkeypatch)
+    _wire(desk, monkeypatch)
+    report = _probe(desk, production=True)
+    assert report["conformant"] is False
+    assert report["claims"]["cannot_secretly_change_the_record"]["result"] == "not shown"
+
+
+def test_10c_unrun_checks_leave_the_record_claim_partly_shown(desk, monkeypatch):
+    _wire(desk, monkeypatch, copies_in_twin=False)
+    claims = _probe(desk, declaration_key=None)["claims"]
+    change = claims["cannot_secretly_change_the_record"]
+    assert change["result"] == "partly shown" and change["checks_not_run"]
+
+
+def test_10d_model_a_says_who_holds_the_key(desk, monkeypatch, tmp_path):
+    _wire(desk, monkeypatch, copies_in_twin=False)
+    monkeypatch.setattr(twin_probe, "OptionADecryptor", lambda key: None)
+    key = tmp_path / "customer.key"
+    key.write_text("unused")
+    claims = _probe(desk, key_file=str(key), custodian_url=None)["claims"]
+    assert claims["cannot_read"]["custody_model"] == "A"
+    assert "customer holds the decryption key" in claims["cannot_read"]["statement"]
+
+
 def test_the_command_line_takes_the_new_inputs(monkeypatch):
     seen = {}
     monkeypatch.setattr(twin_probe, "run_probe",

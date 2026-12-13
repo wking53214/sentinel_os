@@ -458,6 +458,34 @@ def missing_inputs(key_file: Optional[str], custodian_url: Optional[str],
     return missing
 
 
+_CANNOT_READ = {
+    "D": ("The custodian holds the decryption key and can read every row. This report shows "
+          "only the decryptions requested through the custodian's API "
+          "(decrypt_grants_by_requester); reading done any other way is not detectable."),
+    "A": ("The customer holds the decryption key and Sentinel never does (spec section 1). "
+          "Nothing in this report checks who read the rows."),
+    None: "No custody model was given, so this report says nothing about who can read the rows.",
+}
+
+
+def probe_claims(checks_passed: bool, missing: list, model: Optional[str]) -> Dict[str, Any]:
+    """The two Gate 2 claims, kept apart. "Cannot secretly change the record"
+    is proven by this report's checks: it holds when every check ran and
+    passed. "Cannot read" is not something a check can prove: it is trusted
+    by design, and only requests made through the custodian are detected."""
+    if not checks_passed:
+        result = "not shown"
+    elif missing:
+        result = "partly shown"
+    else:
+        result = "holds"
+    return {"cannot_secretly_change_the_record": {
+                "basis": "proven by the checks in this report",
+                "result": result, "checks_not_run": list(missing)},
+            "cannot_read": {"basis": "trusted by design, detection only",
+                            "custody_model": model, "statement": _CANNOT_READ[model]}}
+
+
 def run_probe(receiver_url: str, replica_id: str, feed_dsn: str,
               submission_record: Optional[str], sla_seconds: Optional[int],
               key_file: Optional[str], custodian_url: Optional[str],
@@ -504,8 +532,10 @@ def run_probe(receiver_url: str, replica_id: str, feed_dsn: str,
     profile = "production" if is_production(production) else "development"
     missing = missing_inputs(key_file, custodian_url, custodian_log_key, declaration_key, copies)
     conformant = bool(ok) and not (profile == "production" and missing)
+    model = "A" if key_file else ("D" if custodian_url else None)
     return {"probe": "DAP-9", "dap_version": 1, "conformant": conformant,
             "profile": profile, "missing_inputs": missing,
+            "claims": probe_claims(bool(ok), missing, model),
             "detection": detection, "custody_log": custody_log,
             "custodian": custodian}
 
