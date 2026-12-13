@@ -18,6 +18,10 @@ zero only on VERIFIED. A VERIFIED chain holding decisions written before
 verdicts were bound to their input says so on a second line,
 `  decision_rows_without_subject_digest: N row(s) ...`: their rows are
 verified, their verdicts are not bound, and they are never counted as bound.
+A VERIFIED chain with rows after the anchor's count says so on the next line,
+`  rows_after_last_anchor_unkeyed: N row(s) ...`: an older anchor vouches
+only for the rows it sealed, and the rows after them are held by the unkeyed
+chain alone. Neither line changes the verdict or the exit code.
 
     python3 tools/verify_receipts.py --export ledger.json --anchor ledger.anchor \\
         --trusted-fingerprints 0123456789abcdef --key-file keys.txt
@@ -56,6 +60,7 @@ import twin_custody as tc  # noqa: E402
 from governance import authorized_by_attestation as att  # noqa: E402
 
 EXPORT_FORMAT = "sentinel_os.ledger_export.v1"
+UNKEYED_TAIL = "rows_after_last_anchor_unkeyed"
 VERDICTS = ("VERIFIED", tc.VIOLATION_TAMPERED, tc.VIOLATION_TRANSPLANTED,
             tc.VIOLATION_SEED_FORGED, tc.VIOLATION_TRUNCATED, tc.VIOLATION_UNATTESTED)
 
@@ -147,6 +152,16 @@ def main(argv=None) -> int:
             print(f"  {tc.UNBOUND_DECISIONS}: {len(unbound)} row(s), ids {unbound[0]}.."
                   f"{unbound[-1]}: written before verdicts were bound to their input; "
                   f"the rows are verified, their verdicts are not bound")
+        # The anchor vouches for its first `entries` rows. Rows after them are
+        # held only by the unkeyed chain, which anyone who can write the export
+        # can recompute, so say so rather than let VERIFIED cover them too.
+        # The name is the limitation code stack-sentinel reports for the same rows.
+        sealed = int(anchor.get("entries") or 0)
+        if sealed < len(rows):
+            print(f"  {UNKEYED_TAIL}: {len(rows) - sealed} row(s), ids {rows[sealed].get('id')}.."
+                  f"{rows[-1].get('id')}: written after the anchor was sealed; the rows "
+                  f"verify against the unkeyed chain only, which anyone who can write the "
+                  f"export can recompute")
         return 0
     print(f"{verdict} row={row_id if row_id is not None else '-'} {reason}")
     if note:
