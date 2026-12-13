@@ -23,6 +23,7 @@ from canonical_fields import (CONTRACT_CANONICAL_FIELDS,
                               BAR_ROSTER_RECORD_KIND,
                               CUSTODIAN_CHECKPOINT_RECORD_KIND,
                               attestation_policy_canonical,
+                              declaration_fault,
                               gate_outcome_of,  # noqa: F401  (re-exported: its home before canonical_fields)
                               gate_record)
 from cns.gate import subject_digest as cns_subject_digest
@@ -1817,6 +1818,12 @@ class PostgreSQLLedger:
                 raise ValueError(
                     f"Governance decision rejected: output already carries a "
                     f"'{stamped}' entry; the ledger records the bar heads itself")
+        # One decision, one reading: an output the gate and a truthiness
+        # reader would see differently is refused rather than resolved by
+        # key order (see canonical_fields.declaration_fault).
+        fault = declaration_fault(record.output)
+        if fault:
+            raise ValueError(f"Governance decision rejected: {fault}")
         output = dict(record.output)
         output["gate"] = gate_record(record.output, record.cassette_version)
 

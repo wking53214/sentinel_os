@@ -24,6 +24,8 @@ from conservation_kernel import (
     UncertaintyState,
 )
 
+from canonical_fields import gate_outcome_of
+from cns.gate import GateOutcome
 from conservation.episode_source import observed_proposition_ids, OBSERVED_EVIDENCE_ID
 from conservation.transport import BaseGem, GemIdentity
 from episode import Episode
@@ -59,7 +61,11 @@ class GovernanceJudgmentTransformer(BaseGem):
         present_roots = tuple(
             pid for pid in self._roots if pid in source.proposition_map()
         )
-        approved = bool((getattr(record, "output", None) or {}).get("approved"))
+        # The verdict the ledger's CNS gate record states for this output,
+        # not a second reading of it (canonical_fields.gate_outcome_of).
+        output = getattr(record, "output", None)
+        approved = (isinstance(output, dict)
+                    and gate_outcome_of(output) == GateOutcome.PASS.value)
         reasoning = (getattr(record, "reasoning", "") or "").strip() or "(no reasoning recorded)"
         verdict = "APPROVED" if approved else "BLOCKED"
 

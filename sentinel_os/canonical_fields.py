@@ -344,6 +344,28 @@ def gate_outcome_of(output: Dict[str, Any]) -> str:
     return GateOutcome.TERMINAL_BREACH.value
 
 
+def declaration_fault(output: Dict[str, Any]) -> Optional[str]:
+    """Why `output` does not declare one unambiguous decision, or None.
+
+    gate_outcome_of reads "approved" first and "safe" second, by `is True`.
+    That reading is kept for every row already written, but a new output
+    may not depend on it: each key that is present must be an exact bool,
+    and when both are present they must agree. Otherwise the gate (`is
+    True`) and a truthiness reader see different decisions in the same
+    output: "false" or 1 under "approved", or {"approved": True, "safe":
+    False}. An output declaring neither is not ambiguous: it passes nothing.
+    """
+    declared = {key: output[key] for key in ("approved", "safe") if key in output}
+    for key, value in declared.items():
+        if not isinstance(value, bool):
+            return (f"output[{key!r}] is {value!r}, not True or False, so "
+                    f"readers of the decision can disagree about what it was")
+    if len(set(declared.values())) > 1:
+        return (f"output declares approved={declared['approved']!r} and "
+                f"safe={declared['safe']!r}, which contradict each other")
+    return None
+
+
 def gate_record(output: Dict[str, Any], cassette_version: Any) -> Dict[str, str]:
     """The gate identity append_decision stamps into output["gate"]: which
     gate judged (the cassette version), at which end (a cassette judges

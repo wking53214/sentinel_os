@@ -223,3 +223,101 @@ def test_observed_event_bodies_are_held_to_the_same_rule(test_ledger, where, val
     assert tc.verify_rows(rows) is None
     for row in rows:
         assert tc.deep_verify_row(row) == (True, None)
+
+
+# ---------------------------------------------------------------------------
+# Step 2: one output, one decision, read the same way by every reader
+# ---------------------------------------------------------------------------
+#
+# Before Step 2 the writer accepted each refused case below and stamped a
+# gate record from the key order, while the conservation boundary judged the
+# same output by truthiness: {"approved": "false"} was terminal_breach to the
+# gate and APPROVED to the boundary; {"approved": True, "safe": False} was
+# pass to both, from contradictory fields; {"safe": True} was pass to the
+# gate and BLOCKED to the boundary.
+
+# Accepted outputs and the CNS outcome each amounts to, written by hand.
+DECLARED = [
+    ({"approved": True}, "pass"),
+    ({"approved": False}, "terminal_breach"),
+    ({"safe": True}, "pass"),
+    ({"safe": False}, "terminal_breach"),
+    ({"approved": True, "safe": True}, "pass"),
+    ({"approved": False, "safe": False}, "terminal_breach"),
+    ({"risk_level": "high"}, "terminal_breach"),     # declares neither: passes nothing
+]
+
+AMBIGUOUS = [
+    {"approved": True, "safe": False},
+    {"approved": False, "safe": True},
+    {"approved": True, "safe": "true"},
+] + [{key: value} for key in ("approved", "safe")
+     for value in ("true", "false", "yes", "", 1, 0, 1.0, None, [], [True], {"v": True})]
+
+
+@requires_pg
+@pytest.mark.parametrize("output", AMBIGUOUS, ids=repr)
+def test_an_ambiguous_declaration_is_refused_before_any_row(test_ledger, output):
+    from test_verdict_receipts import _params, _record
+    before = _count()
+    with pytest.raises(ValueError, match="Governance decision rejected: output"):
+        test_ledger.append_decision(_record(output=dict(output, risk_level="high")),
+                                    governance_params=_params())
+    assert _count() == before
+
+
+@requires_pg
+@pytest.mark.parametrize("output,outcome", DECLARED, ids=repr)
+def test_every_well_formed_declaration_reads_the_same_to_writer_and_both_verifiers(
+        test_ledger, output, outcome):
+    import twin_custody as tc
+    from test_verdict_receipts import _params, _record, _rows
+    assert test_ledger.append_decision(_record(output=dict(output)), governance_params=_params())
+    row = _rows("record_kind = 'governance_decision'")[-1]
+    assert row["decision_output"]["gate"] == {
+        "name": "ivr:standard-ivr:2.0.2", "position": "omega", "outcome": outcome}
+    assert test_ledger.verify_chain()["ok"]
+    assert tc.deep_verify_row(row) == (True, None)
+
+
+def _judgment_text(output):
+    """The verdict the real conservation transformer writes for `output`."""
+    from conservation_kernel import EvidenceRegistry
+    from conservation.episode_source import build_episode_source
+    from conservation.judgment import GovernanceJudgmentTransformer
+    from conservation.transport import ConservationGateway
+    from test_conservation_boundary import _episode, _Record
+    record = _Record()
+    record.output = output
+    registry = EvidenceRegistry()
+    source = build_episode_source(_episode(), registry)
+    gateway = ConservationGateway(registry=registry)
+    gateway.ingest_source(source)
+    tx = GovernanceJudgmentTransformer.for_record(record, _episode())
+    gateway.register_gem(tx.identity)
+    request = tx.make_request(source)
+    proposal = tx.build_proposal(request, record)
+    assert gateway.submit(request, proposal).accepted
+    return proposal.output_artifact.proposition_map()["p-governance-judgment"].text
+
+
+@pytest.mark.parametrize("output,outcome", DECLARED, ids=repr)
+def test_the_conservation_judgment_states_the_verdict_the_gate_records(output, outcome):
+    expected = {"pass": "APPROVED", "terminal_breach": "BLOCKED"}[outcome]
+    assert f"): {expected}. Reasoning:" in _judgment_text(output)
+
+
+@pytest.mark.parametrize("output", [{"approved": "false"}, {"approved": "yes"}, {"approved": 1}],
+                         ids=repr)
+def test_a_truthy_non_bool_is_never_judged_approved(output):
+    """Reached only by a caller bypassing the writer, which refuses these."""
+    assert "): BLOCKED. Reasoning:" in _judgment_text(output)
+
+
+def test_the_verifiers_keep_the_historical_reading_of_a_written_row():
+    """Rows already written are read as they were stamped, approved first:
+    the writer's new refusal is not applied backwards to them."""
+    from canonical_fields import gate_outcome_of
+    assert gate_outcome_of({"approved": True, "safe": False}) == "pass"
+    assert gate_outcome_of({"approved": "true"}) == "terminal_breach"
+    assert gate_outcome_of({}) == "terminal_breach"
