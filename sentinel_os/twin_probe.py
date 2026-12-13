@@ -24,6 +24,16 @@ pre-cook:
     (scripts/record_custodian_checkpoint.py): a shortened or rewritten log,
     or two signed histories, is a finding, and with --checkpoint-max-age so
     is a custodian whose newest kept checkpoint is too old.
+  * the customer's own key declaration (--declaration-key): every key the
+    custodian registered is held to the history of keys the customer signed,
+    with a declaration key it keeps offline, into its own twin; a key it
+    never declared, or a retired key the custodian keeps active, is a
+    finding.
+  * a production run (--production, or FORTRESS_ENV=production) is not
+    conformant unless the customer-side inputs were supplied; every report
+    names its profile and keeps "cannot secretly change the record" (proven
+    by these checks) apart from "cannot read" (trusted by design, detection
+    only).
 
 The probe is a thin, spec-pinned client: everything it reads travels over the
 documented DAP interfaces, so an independent implementation of this file from
