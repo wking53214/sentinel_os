@@ -6,6 +6,20 @@
 Dated, human-readable summary of notable changes. Git history has the
 full detail; this is the skim version.
 
+## 2026-12-12
+
+- **A row deleted from the middle of the ledger is now pinned by a test.** Switching off the
+  `prev_hash` link comparison in `verify_chain` left every test green, because each remaining
+  row still hashes correctly on its own. `Tests/test_verify_chain_detects_missing_row.py`
+  deletes a middle row and then the first row as the table owner and requires the report to
+  name the row after the gap; with the comparison disabled, 3 of its 4 cases fail. No ledger
+  code changed.
+- **CI now builds the container.** A new `container` job in `.github/workflows/tests.yml`
+  builds `sentinel_os/Dockerfile` and checks the baked production switch, the non-root user,
+  that a bare run refuses to start without API keys, and that the ingress imports with a key
+  set. `Tests/test_container_ci_job_present.py` fails if the job is removed. Delivery record:
+  `APPLY_chain_link_test_and_container_build.md`.
+
 ## 2026-12-11
 
 - **The container is connected to the production switch.** The Dockerfile set

@@ -100,6 +100,9 @@ Third-party dependency CVEs: the CI `deps` job runs `pip-audit` against
 - `pip-audit` against `requirements.txt` (hard gate; one CVE, PYSEC-2026-1845, is
   ignored with a written justification in the workflow)
 - `gitleaks` secret scan of the working tree
+- a `container` job that builds `sentinel_os/Dockerfile`, checks the image carries
+  `FORTRESS_ENV=production`, runs as a non-root user and imports the ingress, and checks that
+  a bare `docker run` with no API keys refuses to start and prints no generated key
 - `tools/doc_freshness.py` (hard gate; fails when `COMPLIANCE.md` no longer
   matches the code it names)
 - the test suites for `sentinel_os/` and `tools/`, run against real PostgreSQL
