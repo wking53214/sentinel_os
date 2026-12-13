@@ -1,0 +1,51 @@
+# Delivery records
+
+One note per piece of agent-run work, written under the standing rules in [`../../CLAUDE.md`](../../CLAUDE.md). Each note says
+what a run changed on its date, why, what was tested, which pre-existing tests were edited (if any) and what was not verified.
+
+How to read them:
+
+- They are dated history, not current documentation. A later note can supersede an earlier one, and the later note says so.
+  For what is true now, read the [`README`](../../README.md), [`COMPLIANCE.md`](../../sentinel_os/COMPLIANCE.md) and the
+  [`CHANGELOG`](../CHANGELOG.md).
+- Other documents name a note by its bare file name (for example `APPLY_verdict_receipts.md`). Every such note is in this folder.
+- New notes go here, named `APPLY_<topic>.md`. Do not edit an old note to change its meaning; add a new one.
+
+| Note | What it records |
+|---|---|
+| [`APPLY_authorized_by_attestation.md`](APPLY_authorized_by_attestation.md) | Keyed attestation for `authorized_by` |
+| [`APPLY_binding_precedent_counterparty.md`](APPLY_binding_precedent_counterparty.md) | Binding Precedent pools scoped to a counterparty |
+| [`APPLY_binding_precedent_first_light.md`](APPLY_binding_precedent_first_light.md) | Binding Precedent first light, with the lens floor |
+| [`APPLY_cassette_by_config.md`](APPLY_cassette_by_config.md) | Worker and API choose the cassette by configuration |
+| [`APPLY_chain_link_test_and_container_build.md`](APPLY_chain_link_test_and_container_build.md) | Chain-link test and container build check |
+| [`APPLY_checkpoint_freshness.md`](APPLY_checkpoint_freshness.md) | Checkpoint freshness takes the earlier of the keeper's and the custodian's times |
+| [`APPLY_cns_pin_docs.md`](APPLY_cns_pin_docs.md) | CNS pin in the documents matches requirements.txt |
+| [`APPLY_compliance_reverification_2026_12_11.md`](APPLY_compliance_reverification_2026_12_11.md) | COMPLIANCE.md re-verified and its stamp moved (2026-12-11) |
+| [`APPLY_connect_production_switch.md`](APPLY_connect_production_switch.md) | Connect the container to the production switch |
+| [`APPLY_conservation_evidence_guard.md`](APPLY_conservation_evidence_guard.md) | The conservation boundary on the current Conservation_Kernel |
+| [`APPLY_custodian_checkpoints.md`](APPLY_custodian_checkpoints.md) | Per-customer custodian log chains and checkpoints kept outside the custodian |
+| [`APPLY_custodian_enrollment.md`](APPLY_custodian_enrollment.md) | Authenticated enrollment, key change and revocation at the custodian |
+| [`APPLY_enrollment_list_read.md`](APPLY_enrollment_list_read.md) | The custodian refuses a pipe or a directory at the enrollment list path |
+| [`APPLY_episode_uniqueness.md`](APPLY_episode_uniqueness.md) | One decision per episode, enforced where the write happens |
+| [`APPLY_export_ledger_password.md`](APPLY_export_ledger_password.md) | Export_ledger.py requires POSTGRES_PASSWORD |
+| [`APPLY_fair_lending_test.md`](APPLY_fair_lending_test.md) | Standalone fair lending test |
+| [`APPLY_gsa_chain_key.md`](APPLY_gsa_chain_key.md) | Keyed GSA chain (history sweep DR-G6-017) |
+| [`APPLY_gsa_chain_key_env.md`](APPLY_gsa_chain_key_env.md) | GSA chain key from the environment (history sweep DR-G6-017 follow-up) |
+| [`APPLY_history_sweep_round_3.md`](APPLY_history_sweep_round_3.md) | History sweep round 3 (sentinel_os) |
+| [`APPLY_ledger_conservation_boundary.md`](APPLY_ledger_conservation_boundary.md) | The conservation boundary at the ledger |
+| [`APPLY_outcomes_and_blocking.md`](APPLY_outcomes_and_blocking.md) | Outcome results, proof of obligations, blocking prerequisites and linked corrections |
+| [`APPLY_outsider_ready_front_page.md`](APPLY_outsider_ready_front_page.md) | Outsider-ready front page |
+| [`APPLY_precedent_phase2_fixes.md`](APPLY_precedent_phase2_fixes.md) | Fixes from the independent check of Binding Precedent |
+| [`APPLY_precedent_transparency.md`](APPLY_precedent_transparency.md) | Precedent Transparency, Stage 1 (report mode) |
+| [`APPLY_precedent_watch_only.md`](APPLY_precedent_watch_only.md) | The mortgage precedent lens, wired watch-only with placeholder values |
+| [`APPLY_register_operator_secret.md`](APPLY_register_operator_secret.md) | Operator secret on the twin register route |
+| [`APPLY_registration_pinning.md`](APPLY_registration_pinning.md) | Operator-pinned customer key for replica registration |
+| [`APPLY_remove_rl_capability.md`](APPLY_remove_rl_capability.md) | Move reinforcement learning out of the kernel (DR-G4-020) |
+| [`APPLY_remove_telephony_pieces.md`](APPLY_remove_telephony_pieces.md) | Remove friction_core and recommendation_impact from the kernel |
+| [`APPLY_retired_from_log.md`](APPLY_retired_from_log.md) | Revoked and replaced keys are restored from the custodian's signed log at startup |
+| [`APPLY_security_refresh_2026_11_16.md`](APPLY_security_refresh_2026_11_16.md) | Default-password sweep and the forgeable audit log |
+| [`APPLY_ship_token_anchor_cassette_labels.md`](APPLY_ship_token_anchor_cassette_labels.md) | Twin ship token name, production head anchor, kernel cassette labels |
+| [`APPLY_twin_read_token.md`](APPLY_twin_read_token.md) | Twin receiver read token (AC-13 follow-up) |
+| [`APPLY_verdict_receipts.md`](APPLY_verdict_receipts.md) | Verdict receipts (TACK Layer 5, Blueprint B) |
+| [`APPLY_why_explainer_and_hardcode_ratchet.md`](APPLY_why_explainer_and_hardcode_ratchet.md) | Self-heal reasons and a governance-hardcode ratchet |
+| [`APPLY_witness_checks.md`](APPLY_witness_checks.md) | The customer's witness runs the replay and the floors |

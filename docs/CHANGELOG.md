@@ -6,6 +6,16 @@
 Dated, human-readable summary of notable changes. Git history has the
 full detail; this is the skim version.
 
+## 2026-12-13
+
+- **The repo front door is tidier.** The 36 `APPLY_*.md` delivery notes moved from the repo
+  root to `docs/delivery-records/`, with an index there. They are pure renames: no note was
+  edited, so history and blame follow each file. Earlier entries in this changelog and
+  `COMPLIANCE.md` name notes by bare file name; every one of those notes is in the new
+  folder. `README.md`, `docs/README.md` and `DEPLOYMENT.md` now point at the folder, and
+  `CLAUDE.md` says new notes go there. Delivery record:
+  `docs/delivery-records/APPLY_tidy_front_door.md`.
+
 ## 2026-12-12
 
 - **A row deleted from the middle of the ledger is now pinned by a test.** Switching off the
