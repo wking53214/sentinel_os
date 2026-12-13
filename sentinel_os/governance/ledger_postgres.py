@@ -3865,6 +3865,7 @@ class PostgreSQLLedger:
             # First governance_decision carrying a subject_digest: from there
             # on an unbound decision is TRANSPLANTED (twin_custody.binding_downgrade).
             bound_from_row = None
+            unbound: List[Any] = []
 
             for row in rows:
                 (row_id, record_kind, stored_prev, stored_current,
@@ -4182,6 +4183,8 @@ class PostgreSQLLedger:
                             violations.append(f"Entry {row_id}: {downgrade}")
                         if bound_from_row is None and subject_digest:
                             bound_from_row = row_id
+                        if not subject_digest:
+                            unbound.append(row_id)
                     if shuffle_seed:
                         seed_status, seed_detail = _verify_shuffle_seed(
                             shuffle_seed, stored_prev, record_kind, _att_keys)
@@ -4379,7 +4382,7 @@ class PostgreSQLLedger:
             if mode == "strict" and violations:
                 raise Exception(f"Ledger verification failed: {violations}")
             
-            return {
+            result = {
                 "ok": ok,
                 "entries": len(rows),
                 "violations": violations,
@@ -4388,6 +4391,13 @@ class PostgreSQLLedger:
                 "downgraded": downgraded,
                 "unobligated": unobligated,
             }
+            # Decisions written before binding began: verified as rows, not
+            # as bound verdicts (twin_custody.unbound_decisions). Present
+            # only when there are any, so a chain without them reports
+            # exactly what it always has.
+            if unbound:
+                result["unbound_decisions"] = unbound
+            return result
         finally:
             self.pool.putconn(conn)
 

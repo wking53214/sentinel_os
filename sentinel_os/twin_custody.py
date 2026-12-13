@@ -604,16 +604,22 @@ def verify_gate_record(row: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
     OMEGA, a gate named for another cassette, and a value outside the CNS
     vocabulary, even when current_hash was recomputed to match.
 
-    A gate record on a row with no subject_digest is refused too: the writer
-    has never stamped one without the other. A decision row with no gate
-    record (written before receipts) has nothing to check here;
-    `binding_downgrade` covers one written after binding began."""
+    The writer's own gate record on a row with no subject_digest is refused
+    too: the writer has never stamped one without the other. A row with no
+    subject_digest was written before binding began (`unbound_decisions`),
+    and the writer of that time stored a caller's "gate" key as part of the
+    output, hashed like the rest of it: that is the caller's data, not a gate
+    record, and is not judged here. A decision row with no gate record has
+    nothing to check here; `binding_downgrade` covers one written after
+    binding began."""
     if row.get("record_kind") != "governance_decision":
         return True, None
     output = row.get("decision_output")
     if not isinstance(output, dict) or "gate" not in output:
         return True, None
     if not row.get("subject_digest"):
+        if output["gate"] != _gate_record(output, row.get("cassette_version")):
+            return True, None
         return False, (f"{VIOLATION_TRANSPLANTED}: the decision carries a gate record "
                        f"but no subject_digest; the writer stamps both or neither")
     expected = _gate_record(output, row.get("cassette_version"))
@@ -621,6 +627,25 @@ def verify_gate_record(row: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
         return False, (f"{VIOLATION_TRANSPLANTED}: gate record {output['gate']!r} is not "
                        f"the verdict this decision amounts to ({expected!r})")
     return True, None
+
+
+UNBOUND_DECISIONS = "decision_rows_without_subject_digest"
+
+
+def unbound_decisions(rows: List[Dict[str, Any]]) -> List[Any]:
+    """The ids of governance_decision rows that carry no subject_digest.
+
+    On a chain that verifies, these are the decisions written before the
+    writer bound verdicts to their input (main 26d05f9, 2026-10-01):
+    `binding_downgrade` refuses one after the first bound decision. Their
+    hashes, links and signatures are checked like any row's; their verdict
+    is not bound to what it judged, because nothing was recorded to bind it
+    with. Named, not failed, so a verified chain never presents one as a
+    bound decision. The name is the one stack-sentinel reports for the same
+    rows."""
+    return [row.get("id") for row in rows
+            if row.get("record_kind") == "governance_decision"
+            and not row.get("subject_digest")]
 
 
 def binding_downgrade(row: Dict[str, Any], bound_from: Any) -> Optional[str]:
