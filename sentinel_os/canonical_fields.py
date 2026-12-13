@@ -38,6 +38,8 @@ the envelope layer and are deliberately not touched.
 """
 from typing import Any, Dict, Optional
 
+from cns.gate import GateOutcome, GatePosition
+
 # Node-role vocabulary (2026-07-31, relocated here so the kernel doesn't
 # reach into an IVR-side file for one shared constant): a governance path
 # outside telephony -- sentinel_core.py's outcome/journey classification --
@@ -316,3 +318,40 @@ def apply_optional_hashed_fields(canonical: Dict[str, Any],
         if value:
             canonical[field] = value
     return canonical
+
+
+# ---------------------------------------------------------------------------
+# The CNS gate record a governance_decision carries in its hashed output.
+# Built here so the writer that stamps it, the primary verifier and the twin
+# that re-derive it all call the SAME function: a verifier that derived the
+# gate its own way could not say the writer got it wrong, only that the two
+# disagree. Moved from governance/ledger_postgres.py, which re-exports
+# gate_outcome_of under its old name.
+# ---------------------------------------------------------------------------
+
+def gate_outcome_of(output: Dict[str, Any]) -> str:
+    """The CNS GateOutcome a decision output amounts to, as its value.
+
+    A decision output declares approval under "approved" (GovernanceHarness)
+    or "safe" (the governor's own answer); `is True`, never truthiness, the
+    same guard the harness applies. An output that declares neither passes
+    nothing: fail-closed, the posture of every gate in the library.
+    """
+    for key in ("approved", "safe"):
+        if key in output:
+            outcome = GateOutcome.PASS if output[key] is True else GateOutcome.TERMINAL_BREACH
+            return outcome.value
+    return GateOutcome.TERMINAL_BREACH.value
+
+
+def gate_record(output: Dict[str, Any], cassette_version: Any) -> Dict[str, str]:
+    """The gate identity append_decision stamps into output["gate"]: which
+    gate judged (the cassette version), at which end (a cassette judges
+    produced input, so OMEGA), and what it said in the CNS vocabulary,
+    derived from the decision's own declaration. Stamped keys (the gate
+    itself, the bar heads) do not enter the derivation."""
+    return {
+        "name": cassette_version,
+        "position": GatePosition.OMEGA.value,
+        "outcome": gate_outcome_of(output),
+    }

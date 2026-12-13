@@ -204,3 +204,129 @@ def test_the_largest_float_jsonb_keeps_is_bound_and_verified_by_all_three(test_l
                                                     "rate": 1e-7})
     assert test_ledger.verify_chain()["ok"]
     assert tc.deep_verify_row(row) == (True, None)
+
+
+# ---------------------------------------------------------------------------
+# Step 3: the primary verifier and the twin re-derive the CNS gate record
+# ---------------------------------------------------------------------------
+#
+# Each attack edits a real written decision and recomputes current_hash, the
+# attacker the subject binding is already built against: the chain is fooled,
+# so only a check that re-derives the verdict from the content can see it.
+
+def _breach_then_pass(ledger):
+    """Two real decisions: a refusal, then an approval. Returns their rows."""
+    from test_verdict_receipts import _params, _record, _rows
+    params = _params()
+    assert ledger.append_decision(_record(output={"safe": False, "risk_level": "high"}),
+                                  governance_params=params)
+    assert ledger.append_decision(_record(output={"approved": True}), governance_params=params)
+    return _rows("record_kind = 'governance_decision'")[-2:]
+
+
+def _rehash(row):
+    import twin_custody as tc
+    row["current_hash"] = tc.recompute_current_hash(row)
+    return row
+
+
+# The stored gate record of the refusal row is, by hand:
+#   {"name": "ivr:standard-ivr:2.0.2", "position": "omega", "outcome": "terminal_breach"}
+GATE_ATTACKS = {
+    "pass_over_a_refusal": {"outcome": "pass"},
+    "retry_over_a_refusal": {"outcome": "retry"},
+    "outcome_outside_the_cns_vocabulary": {"outcome": "PASS"},
+    "alpha_position": {"position": "alpha"},
+    "another_cassettes_gate": {"name": "ivr:lenient-ivr:9.9.9"},
+}
+
+
+@requires_pg
+@pytest.mark.parametrize("attack", sorted(GATE_ATTACKS))
+def test_a_substituted_gate_record_is_transplanted_for_the_witness(test_ledger, attack):
+    import copy
+    import twin_custody as tc
+    refusal, _ = _breach_then_pass(test_ledger)
+    assert refusal["decision_output"]["gate"] == {
+        "name": "ivr:standard-ivr:2.0.2", "position": "omega", "outcome": "terminal_breach"}
+    assert tc.deep_verify_row(refusal) == (True, None)
+    forged = copy.deepcopy(refusal)
+    forged["decision_output"]["gate"].update(GATE_ATTACKS[attack])
+    _rehash(forged)
+    ok, detail = tc.deep_verify_row(forged)
+    assert not ok and detail.startswith(tc.VIOLATION_TRANSPLANTED), detail
+
+
+@requires_pg
+def test_a_pass_over_a_refusal_is_transplanted_for_the_primary_verifier(test_ledger):
+    import json
+    from test_verdict_receipts import _tamper_last_row
+    _, approval = _breach_then_pass(test_ledger)
+    # Turn the newest row (an approval) into a refusal while leaving its PASS
+    # gate record standing, and rehash it so the chain stays self-consistent.
+    approval["decision_output"]["approved"] = False
+    _rehash(approval)
+    _tamper_last_row(decision_output=json.dumps(approval["decision_output"]),
+                     current_hash=approval["current_hash"])
+    result = test_ledger.verify_chain(mode="audit")
+    assert not result["ok"]
+    assert any("TRANSPLANTED" in v and "gate record" in v for v in result["violations"]), \
+        result["violations"]
+    assert not any("content hash mismatch" in v for v in result["violations"])
+
+
+@requires_pg
+def test_stripping_the_binding_after_binding_began_is_transplanted_for_both(test_ledger):
+    import json
+    import twin_custody as tc
+    from test_verdict_receipts import _rows, _tamper_last_row
+    refusal, approval = _breach_then_pass(test_ledger)
+    output = {k: v for k, v in approval["decision_output"].items() if k != "gate"}
+    approval["decision_output"] = output
+    approval["subject_digest"] = None
+    _rehash(approval)
+    _tamper_last_row(decision_output=json.dumps(output), subject_digest=None,
+                     current_hash=approval["current_hash"])
+    # Each row alone looks like one written before receipts.
+    assert tc.deep_verify_row(approval) == (True, None)
+    # The chain does not: a bound decision came first.
+    failing = tc.verify_rows(_rows())
+    assert failing is not None and failing[1] == tc.VIOLATION_TRANSPLANTED, failing
+    assert failing[0] == approval["id"] and "unbound decision" in failing[2]
+    result = test_ledger.verify_chain(mode="audit")
+    assert any("TRANSPLANTED" in v and "unbound decision" in v for v in result["violations"]), \
+        result["violations"]
+    assert not any("content hash mismatch" in v for v in result["violations"])
+
+
+@requires_pg
+def test_a_gate_record_without_its_subject_digest_is_transplanted(test_ledger):
+    import copy
+    import twin_custody as tc
+    refusal, _ = _breach_then_pass(test_ledger)
+    forged = copy.deepcopy(refusal)
+    forged["subject_digest"] = None
+    _rehash(forged)
+    ok, detail = tc.deep_verify_row(forged)
+    assert not ok and detail.startswith(tc.VIOLATION_TRANSPLANTED) and "no subject_digest" in detail
+
+
+@requires_pg
+def test_both_verifiers_accept_honest_bound_decisions_and_agree(test_ledger):
+    import twin_custody as tc
+    from test_verdict_receipts import _rows
+    _breach_then_pass(test_ledger)
+    _breach_then_pass(test_ledger)
+    assert test_ledger.verify_chain()["ok"]
+    assert tc.verify_rows(_rows()) is None
+
+
+def test_a_ledger_written_before_receipts_still_verifies():
+    """The historical fixture: decisions with no subject_digest and no gate
+    record, never bound, so nothing here applies to them."""
+    import twin_custody as tc
+    from test_verdict_receipts import _fixture_rows
+    rows = _fixture_rows()
+    assert any(r["record_kind"] == "governance_decision" for r in rows)
+    assert not any(r.get("subject_digest") for r in rows)
+    assert tc.verify_rows(rows) is None

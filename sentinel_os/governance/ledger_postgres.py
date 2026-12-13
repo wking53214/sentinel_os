@@ -21,11 +21,14 @@ from canonical_fields import (CONTRACT_CANONICAL_FIELDS,
                               BAR_RECORD_KINDS,
                               BAR_ROSTER_RECORD_KIND,
                               CUSTODIAN_CHECKPOINT_RECORD_KIND,
-                              attestation_policy_canonical)
-from cns.gate import GateOutcome, GatePosition, subject_digest as cns_subject_digest
+                              attestation_policy_canonical,
+                              gate_outcome_of,  # noqa: F401  (re-exported: its home before canonical_fields)
+                              gate_record)
+from cns.gate import subject_digest as cns_subject_digest
 import os as _os_for_anchor  # noqa: E402  (aliased below; see _head_anchor_path)
-from twin_custody import (CustodyError, HEAD_ANCHOR_ENV, check_head_anchor,
-                          read_head_anchor, write_head_anchor)
+from twin_custody import (CustodyError, HEAD_ANCHOR_ENV, binding_downgrade,
+                          check_head_anchor, read_head_anchor, verify_gate_record,
+                          write_head_anchor)
 from .human_selection_v1 import HUMAN_SELECTIONS
 from .floor_policy import (KNOWN_FLOORS, LEVEL_REPORT, LEVELS as FLOOR_LEVELS,
                            enforced_since as floor_enforced_since)
@@ -234,20 +237,6 @@ class DecisionBlockedError(Exception):
         super().__init__(
             f"decision for episode {blocked.episode_id} refused: {blocked.reason}")
 
-
-def gate_outcome_of(output: Dict[str, Any]) -> str:
-    """The CNS GateOutcome a decision output amounts to, as its value.
-
-    A decision output declares approval under "approved" (GovernanceHarness)
-    or "safe" (the governor's own answer); `is True`, never truthiness, the
-    same guard the harness applies. An output that declares neither passes
-    nothing: fail-closed, the posture of every gate in the library.
-    """
-    for key in ("approved", "safe"):
-        if key in output:
-            outcome = GateOutcome.PASS if output[key] is True else GateOutcome.TERMINAL_BREACH
-            return outcome.value
-    return GateOutcome.TERMINAL_BREACH.value
 
 def jsonb_unfaithful(value: Any, path: str = "") -> Optional[str]:
     """Where `value` holds something PostgreSQL's jsonb will not hand back
@@ -1776,11 +1765,7 @@ class PostgreSQLLedger:
                     f"Governance decision rejected: output already carries a "
                     f"'{stamped}' entry; the ledger records the bar heads itself")
         output = dict(record.output)
-        output["gate"] = {
-            "name": record.cassette_version,
-            "position": GatePosition.OMEGA.value,
-            "outcome": gate_outcome_of(record.output),
-        }
+        output["gate"] = gate_record(record.output, record.cassette_version)
 
         # observed_events: validate the whole batch BEFORE the transaction
         # opens, same fail-early posture as the record checks above. One bad
@@ -3816,6 +3801,9 @@ class PostgreSQLLedger:
             # attestation_policy marker seen so far: from that row forward
             # an accountable claim without a signature is UNATTESTED.
             policy_from_row = None
+            # First governance_decision carrying a subject_digest: from there
+            # on an unbound decision is TRANSPLANTED (twin_custody.binding_downgrade).
+            bound_from_row = None
 
             for row in rows:
                 (row_id, record_kind, stored_prev, stored_current,
@@ -4117,6 +4105,22 @@ class PostgreSQLLedger:
                                 f"row's input_data; recomputed "
                                 f"{str(expected_digest)[:8]}...)"
                             )
+                    # The CNS gate record and the binding cutover: the same
+                    # two functions the witness runs, so both verifiers reach
+                    # the same interpretation of the same decision.
+                    if record_kind == "governance_decision":
+                        gate_row = {"record_kind": record_kind,
+                                    "cassette_version": cassette_version,
+                                    "decision_output": self._as_json(decision_output),
+                                    "subject_digest": subject_digest}
+                        gate_ok, gate_detail = verify_gate_record(gate_row)
+                        if not gate_ok:
+                            violations.append(f"Entry {row_id}: {gate_detail}")
+                        downgrade = binding_downgrade(gate_row, bound_from_row)
+                        if downgrade:
+                            violations.append(f"Entry {row_id}: {downgrade}")
+                        if bound_from_row is None and subject_digest:
+                            bound_from_row = row_id
                     if shuffle_seed:
                         seed_status, seed_detail = _verify_shuffle_seed(
                             shuffle_seed, stored_prev, record_kind, _att_keys)
