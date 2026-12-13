@@ -105,7 +105,7 @@ signatures. See `governance/authorized_by_attestation.py`.
   (`abv3.<keyfp>.<digest>`) covers the row's content, the row carries the
   CNS digest of what it judged, and `ICEBERG_LEDGER_ANCHOR_PATH` seals the
   chain head after every append. `tools/verify_receipts.py` verifies an
-  export offline; see `APPLY_verdict_receipts.md`.
+  export offline; see `docs/delivery-records/APPLY_verdict_receipts.md`.
 
 ### Key rotation
 

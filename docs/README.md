@@ -38,7 +38,7 @@ Each of these describes the tree on its own date. Read them for how and why some
 | [history-scrub-record-v2.md](history-scrub-record-v2.md) | The 2026-10-21 history rewrite and what it changed |
 | `../sentinel_os/PHASE2_MIGRATION_NOTES.md` | Phase 2 database migration notes |
 | `../sentinel_os/*_report_v1.md`, `twin_failure_taxonomy_v1.md`, `twin_w_reconciliation_v1.md` | July 18, 2026 verification reports for the twin and the rate limiter. Each carries a banner. |
-| `../APPLY_*.md` | Delivery records, one per agent-run feature (for example attestation, conservation boundary, operator secret, registration pinning, twin read token, verdict receipts), written under the rules in `../CLAUDE.md`. They say what a run changed on its date. |
+| [`delivery-records/`](delivery-records/) (the `APPLY_*.md` files) | Delivery records, one per agent-run feature (for example attestation, conservation boundary, operator secret, registration pinning, twin read token, verdict receipts), written under the rules in [`../CLAUDE.md`](../CLAUDE.md). They say what a run changed on its date. |
 
 ## Not documentation
 
