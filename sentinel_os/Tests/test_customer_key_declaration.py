@@ -25,11 +25,12 @@ from fastapi.testclient import TestClient
 import twin_custody as tc
 import twin_probe
 from twin_custodian import OPERATOR_SECRET_ENV, CustodianState, build_app, rotation_payload
-from twin_probe import (DECLARATION_EVENT, assess_custodian_log,
+from twin_probe import (CHECKPOINT_EVENT, DECLARATION_EVENT, assess_custodian_log,
                         assess_key_declaration, declaration_event_body, key_declaration_detail)
 from Tests.test_custodian_enrollment import enroll_replica
 
 REPLICA = "replica-declaration"
+CUSTODIAN = "http://custodian.test"
 RECEIVER = "http://twin.test"
 SECRET = "custodian-operator-test-secret"
 
@@ -217,14 +218,97 @@ def test_a_malformed_declaration_is_refused_when_made(bad):
         key_declaration_detail(bad["version"], bad["authorized"], bad.get("retired", ()))
 
 
+# --- (b) production cannot skip the customer's inputs, (c) two claims --------
+
+def _wire(desk, monkeypatch, copies_in_twin=True):
+    """Route the probe's reads to the TestClient custodian and the fake twin."""
+    if copies_in_twin:
+        checkpoint = desk["client"].get("/checkpoint", params={"replica_id": REPLICA}).json()
+        _keep(desk, CHECKPOINT_EVENT, checkpoint["checkpoint"], desk["priv"])
+
+    class _Served:
+        def __init__(self, body):
+            self._body = body
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._body
+
+    def fake_get(url, params=None, headers=None, timeout=None):
+        if url.startswith(CUSTODIAN):
+            return desk["client"].get(url.removeprefix(CUSTODIAN), params=params)
+        assert url == f"{RECEIVER}/replica/{REPLICA}/custody-log"
+        return _Served({"events": desk["twin"]})
+
+    monkeypatch.setattr(twin_probe.httpx, "get", fake_get)
+    monkeypatch.setattr(twin_probe, "detect", lambda *a, **k: {"verdict": "CLEAN"})
+    monkeypatch.setattr(twin_probe, "verify_custody_log", lambda *a, **k: {"ok": True})
+    monkeypatch.setattr(twin_probe, "ledger_checkpoint_copies", lambda *a, **k: [])
+
+
+def _probe(desk, **kw):
+    args = dict(receiver_url=RECEIVER, replica_id=REPLICA, feed_dsn="unused",
+                submission_record=None, sla_seconds=None, key_file=None,
+                custodian_url=CUSTODIAN, sign_key_file=None, requester="probe",
+                custodian_log_key=desk["log_key"], declaration_key=desk["decl_pub"])
+    args.update(kw)
+    return twin_probe.run_probe(**args)
+
+
+def test_7_production_with_every_input_and_nothing_wrong_is_conformant(desk, monkeypatch):
+    _declare(desk, 1, [desk["pub"]])
+    _wire(desk, monkeypatch)
+    report = _probe(desk, production=True)
+    assert report["profile"] == "production" and report["missing_inputs"] == []
+    assert report["conformant"] is True
+
+
+@pytest.mark.parametrize("drop,named", [
+    ("declaration_key", "--declaration-key"),
+    ("custodian_log_key", "--custodian-log-key"),
+    ("copies", "checkpoint"),
+])
+def test_8_production_missing_a_customer_input_is_not_conformant(desk, monkeypatch, drop, named):
+    _declare(desk, 1, [desk["pub"]])
+    _wire(desk, monkeypatch, copies_in_twin=(drop != "copies"))
+    report = _probe(desk, production=True, **({drop: None} if drop != "copies" else {}))
+    assert report["conformant"] is False
+    assert any(named in m for m in report["missing_inputs"])
+
+
+def test_8b_production_with_no_custody_model_is_not_conformant(desk, monkeypatch):
+    _wire(desk, monkeypatch, copies_in_twin=False)
+    report = _probe(desk, production=True, custodian_url=None, custodian_log_key=None,
+                    declaration_key=None)
+    assert report["conformant"] is False
+    assert any("custody model" in m for m in report["missing_inputs"])
+
+
+def test_8c_the_production_switch_turns_on_the_profile(desk, monkeypatch):
+    _wire(desk, monkeypatch, copies_in_twin=False)
+    monkeypatch.setenv("FORTRESS_ENV", "production")
+    report = _probe(desk, declaration_key=None)
+    assert report["profile"] == "production" and report["conformant"] is False
+
+
+def test_9_outside_production_the_verdict_is_as_before(desk, monkeypatch):
+    _wire(desk, monkeypatch, copies_in_twin=False)
+    report = _probe(desk, declaration_key=None, custodian_log_key=None)
+    assert report["profile"] == "development"
+    assert report["conformant"] is True          # as today: missing inputs are listed only
+    assert report["missing_inputs"]
+
+
 def test_the_command_line_takes_the_new_inputs(monkeypatch):
     seen = {}
     monkeypatch.setattr(twin_probe, "run_probe",
                         lambda *a, **k: seen.update(k) or {"conformant": True})
     monkeypatch.setattr("sys.argv", ["twin_probe.py", "--receiver-url", RECEIVER,
                                      "--replica-id", REPLICA, "--feed-dsn", "x",
-                                     "--declaration-key", "PUB"])
+                                     "--declaration-key", "PUB", "--production"])
     with pytest.raises(SystemExit) as stop:
         twin_probe.main()
     assert stop.value.code == 0
-    assert seen["declaration_key"] == "PUB"
+    assert seen["declaration_key"] == "PUB" and seen["production"] is True

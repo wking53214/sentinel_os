@@ -35,6 +35,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import sys
 from collections import Counter
 from datetime import datetime
@@ -426,6 +427,37 @@ def read_sent_nonces(path: Optional[str]) -> Optional[set]:
         return set()
 
 
+#: The repo's production switch (api_key_auth.py, governance/ledger_postgres.py).
+PRODUCTION_ENV = "FORTRESS_ENV"
+
+
+def is_production(flag: bool = False) -> bool:
+    """A production run: asked for on the command line (--production, for
+    someone running the probe on their own machine) or under the repo's
+    production switch, FORTRESS_ENV=production, which the image sets."""
+    return bool(flag) or os.getenv(PRODUCTION_ENV) == "production"
+
+
+def missing_inputs(key_file: Optional[str], custodian_url: Optional[str],
+                   custodian_log_key: Optional[str], declaration_key: Optional[str],
+                   checkpoint_copies: Optional[list]) -> list:
+    """The customer-side inputs this run lacks. Listed in every report; in a
+    production run any of them makes the probe non-conformant, so the
+    customer's own checks cannot be skipped by leaving their inputs out."""
+    if not key_file and not custodian_url:
+        return ["a custody model: --key-file (model A) or --custodian-url (model D)"]
+    if not custodian_url:
+        return []
+    missing = []
+    if not declaration_key:
+        missing.append("the customer's key declaration: --declaration-key")
+    if not custodian_log_key:
+        missing.append("the custodian log key recorded at setup: --custodian-log-key")
+    if not checkpoint_copies:
+        missing.append("a kept custodian checkpoint copy, in the twin or on the ledger: none found")
+    return missing
+
+
 def run_probe(receiver_url: str, replica_id: str, feed_dsn: str,
               submission_record: Optional[str], sla_seconds: Optional[int],
               key_file: Optional[str], custodian_url: Optional[str],
@@ -434,7 +466,8 @@ def run_probe(receiver_url: str, replica_id: str, feed_dsn: str,
               custodian_log_key: Optional[str] = None,
               sent_nonces_file: Optional[str] = None,
               checkpoint_max_age: Optional[float] = None,
-              declaration_key: Optional[str] = None) -> Dict[str, Any]:
+              declaration_key: Optional[str] = None,
+              production: bool = False) -> Dict[str, Any]:
     decryptor = None
     customer_sign_pub = None
     if custodian_url and sign_key_file:
@@ -450,6 +483,7 @@ def run_probe(receiver_url: str, replica_id: str, feed_dsn: str,
     custody_log = verify_custody_log(receiver_url, replica_id, read_token)
     # read after detection, so this run's own decrypts are in the record
     custodian = None
+    copies = None
     if custodian_url:
         # copies kept on both sides, the customer's twin and Sentinel's ledger
         copies = (twin_checkpoint_copies(receiver_url, replica_id, read_token)
@@ -467,7 +501,11 @@ def run_probe(receiver_url: str, replica_id: str, feed_dsn: str,
     ok = (detection["verdict"] == "CLEAN" and custody_log.get("ok")
           and (custodian is None or (custodian["log_verified"].get("ok")
                                      and not custodian["findings"])))
-    return {"probe": "DAP-9", "dap_version": 1, "conformant": bool(ok),
+    profile = "production" if is_production(production) else "development"
+    missing = missing_inputs(key_file, custodian_url, custodian_log_key, declaration_key, copies)
+    conformant = bool(ok) and not (profile == "production" and missing)
+    return {"probe": "DAP-9", "dap_version": 1, "conformant": conformant,
+            "profile": profile, "missing_inputs": missing,
             "detection": detection, "custody_log": custody_log,
             "custodian": custodian}
 
@@ -494,6 +532,9 @@ def main() -> None:
     ap.add_argument("--declaration-key", default=None,
                     help="the customer's declaration key (public), recorded at setup: every key "
                          "the custodian registered is held to the declaration it signed")
+    ap.add_argument("--production", action="store_true",
+                    help="a production run (also under FORTRESS_ENV=production): the probe is not "
+                         "conformant unless every customer-side input was supplied")
     args = ap.parse_args()
     report = run_probe(args.receiver_url, args.replica_id, args.feed_dsn,
                        args.submission_record, args.sla_seconds, args.key_file,
@@ -502,7 +543,8 @@ def main() -> None:
                        custodian_log_key=args.custodian_log_key,
                        sent_nonces_file=args.sent_nonces_file,
                        checkpoint_max_age=args.checkpoint_max_age,
-                       declaration_key=args.declaration_key)
+                       declaration_key=args.declaration_key,
+                       production=args.production)
     print(json.dumps(report, indent=2, default=str))
     sys.exit(0 if report["conformant"] else 2)
 
