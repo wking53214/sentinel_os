@@ -6,6 +6,7 @@ Replaces LocalDiskAdapter with real database: transactions, durability, ACID
 
 import json
 import hashlib
+import math
 import os
 from canonical_fields import (CONTRACT_CANONICAL_FIELDS,
                               CONTRACT_KINDS_WITH_FINDING,
@@ -247,6 +248,48 @@ def gate_outcome_of(output: Dict[str, Any]) -> str:
             outcome = GateOutcome.PASS if output[key] is True else GateOutcome.TERMINAL_BREACH
             return outcome.value
     return GateOutcome.TERMINAL_BREACH.value
+
+def jsonb_unfaithful(value: Any, path: str = "") -> Optional[str]:
+    """Where `value` holds something PostgreSQL's jsonb will not hand back
+    as it was given, or None when every part of it round-trips.
+
+    The subject digest and the content hash are computed by the writer over
+    input_data as Python holds it, and recomputed by the primary verifier
+    and the twin over input_data as jsonb returns it. Two kinds of value do
+    not survive that trip, both measured against PostgreSQL 16 with the CNS
+    digest vectors (Tests/test_cns_decision_contract.py, Step 2):
+
+      * a float of magnitude 1e16 or more. Python writes it with an exponent
+        (`1e+16`), jsonb stores it as numeric and returns the integer
+        `10000000000000000`, so the CNS rendering changes from a float to an
+        integer and both checks report an honest row as tampered;
+      * text holding U+0000, in a key or a value. jsonb refuses it, so the
+        insert fails after the decision has already passed every gate.
+
+    Returned as a path (`["balance"]`, `[2]`) naming the first offender.
+    """
+    if isinstance(value, float):
+        if math.isfinite(value) and abs(value) >= 1e16:
+            return path or "[]"
+        return None
+    if isinstance(value, str):
+        return (path or "[]") if "\x00" in value else None
+    if isinstance(value, dict):
+        for key, item in value.items():
+            here = f"{path}[{key!r}]"
+            if isinstance(key, str) and "\x00" in key:
+                return here
+            found = jsonb_unfaithful(item, here)
+            if found:
+                return found
+        return None
+    if isinstance(value, (list, tuple)):
+        for index, item in enumerate(value):
+            found = jsonb_unfaithful(item, f"{path}[{index}]")
+            if found:
+                return found
+    return None
+
 
 BAR_PINNED_KEYS_ENV = "ICEBERG_BAR_PINNED_KEYS"
 
@@ -1689,13 +1732,23 @@ class PostgreSQLLedger:
             raise ValueError("Governance decision rejected: output must be a non-empty dict")
 
         # TACK Layer 5: bind the verdict to what it judged. The digest is the
-        # CNS canonical digest of input_data exactly as it will be stored (a
-        # JSON round trip, which is what the witness reads back), computed
-        # by the writer and never taken from the record. cns.gate refuses
-        # NaN, the infinities and any type it cannot encode unambiguously.
-        # That refusal is a defect in the gate that produced the input, so
-        # the write is refused here, before any row is written, rather than
-        # papered over with a digest of something else.
+        # CNS canonical digest of input_data exactly as it will be stored,
+        # computed by the writer and never taken from the record. cns.gate
+        # refuses NaN, the infinities and any type it cannot encode
+        # unambiguously. That refusal is a defect in the gate that produced
+        # the input, so the write is refused here, before any row is
+        # written, rather than papered over with a digest of something else.
+        # A JSON round trip is not what the witness reads back: jsonb
+        # rewrites some values and refuses others (see jsonb_unfaithful), so
+        # those are refused first, for the same reason.
+        unfaithful = jsonb_unfaithful(record.input_data)
+        if unfaithful:
+            raise ValueError(
+                "Governance decision rejected: input_data"
+                f"{unfaithful} would not be stored as given (jsonb rewrites a "
+                "float of magnitude 1e16 or more as an integer and refuses "
+                "text holding U+0000), so the verdict cannot be bound to it; "
+                "send it as text or as an integer")
         try:
             stored_input = json.loads(json.dumps(record.input_data))
             subject_digest = cns_subject_digest(stored_input)
