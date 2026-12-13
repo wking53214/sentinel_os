@@ -23,8 +23,8 @@ may add to them; it may not relax them.
 6. A pre-existing test that asserts the exact behaviour a numbered step
    changes may be updated to assert the new behaviour, and nothing else
    about it may change. Every such edit is listed in the run's status and
-   in its delivery record (the `APPLY_*.md` note), with the step that
-   caused it.
+   in its delivery record (the `APPLY_*.md` note, kept in
+   `docs/delivery-records/`), with the step that caused it.
 7. Do not use em dashes in code, comments, docs, or commit messages.
 8. At the end of each phase, print a short status: tests run, pass and fail
    counts, commits made, anything skipped and why.
