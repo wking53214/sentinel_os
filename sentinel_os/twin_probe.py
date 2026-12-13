@@ -43,7 +43,7 @@ from typing import Any, Dict, Optional
 import httpx
 
 from twin_custodian import check_checkpoints, verify_audit_log, verify_checkpoint
-from twin_custody import canonical_json, sign, signing_pub_of, verify_signature
+from twin_custody import canonical_json, fingerprint, sign, signing_pub_of, verify_signature
 from twin_detector import OptionADecryptor, OptionDDecryptor, detect, read_headers
 
 
@@ -107,7 +107,158 @@ def keep_checkpoint_in_twin(receiver_url: str, replica_id: str, ship_token: str,
     return r.json()
 
 
+#: The custody-log event under which the customer keeps its own declaration of
+#: the keys it has authorized for its replica (Gate 2, second pull request).
+DECLARATION_EVENT = "customer_key_declaration"
+
+
+def key_declaration_detail(version: int, authorized: list, retired: Any = ()) -> Dict[str, Any]:
+    """The customer's declaration of its keys for one replica: every signing
+    key it has ever authorized (full keys, not fingerprints) and which of them
+    it has retired. Each new declaration names the whole history and carries
+    a higher `version` than the one before, so an older declaration sent
+    again cannot undo a retirement. Refuses a declaration the probe could not
+    read the same way."""
+    if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+        raise ValueError("version must be a whole number from 1")
+    authorized = list(authorized)
+    retired = list(retired)
+    if not authorized or not all(isinstance(k, str) and k for k in authorized):
+        raise ValueError("authorized must name at least one key")
+    if len(set(authorized)) != len(authorized) or len(set(retired)) != len(retired):
+        raise ValueError("a key is named twice")
+    if not set(retired) <= set(authorized):
+        raise ValueError("a retired key must be one the customer authorized")
+    return {"purpose": DECLARATION_EVENT, "version": version,
+            "authorized": sorted(authorized), "retired": sorted(retired)}
+
+
+def _readable_declaration(detail: Any) -> bool:
+    try:
+        return detail == key_declaration_detail(detail["version"], detail["authorized"],
+                                                detail["retired"])
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def declaration_event_body(replica_id: str, detail: Dict[str, Any], declaration_priv: str,
+                           actor: str = "customer") -> Dict[str, Any]:
+    """The custody-event body that keeps `detail` in the customer's twin,
+    signed with the customer's declaration key (not its everyday key)."""
+    content = {"replica_id": replica_id, "event": DECLARATION_EVENT,
+               "detail": detail, "actor": actor}
+    return {"event": DECLARATION_EVENT, "detail": detail, "actor": actor,
+            "signer_pub": signing_pub_of(declaration_priv),
+            "signature": sign(content, declaration_priv)}
+
+
+def keep_key_declaration_in_twin(receiver_url: str, replica_id: str, ship_token: str,
+                                 declaration_priv: str, detail: Dict[str, Any],
+                                 actor: str = "customer") -> Dict[str, Any]:
+    """Append the customer's key declaration to its own custody log."""
+    r = httpx.post(f"{receiver_url.rstrip('/')}/replica/{replica_id}/custody-event",
+                   json=declaration_event_body(replica_id, detail, declaration_priv, actor),
+                   headers={"Authorization": f"Bearer {ship_token}"}, timeout=10.0)
+    r.raise_for_status()
+    return r.json()
+
+
+def _signed_by(ev: Dict[str, Any], replica_id: str, pub: str) -> bool:
+    content = {"replica_id": replica_id, "event": ev.get("event"),
+               "detail": ev.get("detail"), "actor": ev.get("actor")}
+    try:
+        return ev.get("signer_pub") == pub and verify_signature(content, ev.get("signature", ""),
+                                                                pub)
+    except Exception:  # a key or signature that does not decode signs nothing
+        return False
+
+
+def assess_key_declaration(custody_events: list, replica_id: str,
+                           declaration_pub: str) -> Dict[str, Any]:
+    """Read the customer's key declarations from its twin custody log.
+
+    Only a declaration signed by `declaration_pub` (the declaration key the
+    customer recorded at setup) for this replica counts: the twin accepts a
+    custody event from anyone holding the ship token, and Sentinel's side
+    holds it. Others are listed under `ignored`. The newest version counts;
+    one that repeats or goes below a version already seen is listed under
+    `stale` and changes nothing, and two different declarations signed for
+    one version are a finding. No counted declaration is a finding."""
+    findings = []
+    ignored, stale = [], []
+    by_version: Dict[int, Dict[str, Any]] = {}
+    newest: Optional[Dict[str, Any]] = None
+    for ev in custody_events:
+        if ev.get("event") != DECLARATION_EVENT:
+            continue
+        detail = ev.get("detail")
+        if not (_signed_by(ev, replica_id, declaration_pub) and _readable_declaration(detail)):
+            ignored.append(ev.get("seq"))
+            continue
+        version = detail["version"]
+        seen = by_version.get(version)
+        if seen is not None and seen != detail:
+            findings.append(f"two different declarations signed for version {version}")
+        if newest is not None and version <= newest["version"]:
+            stale.append(ev.get("seq"))
+            continue
+        by_version[version] = detail
+        newest = detail
+    if newest is None:
+        findings.append("no customer key declaration signed by the pinned declaration key")
+    return {"declaration": newest, "version": newest["version"] if newest else None,
+            "ignored": ignored, "stale": stale, "findings": findings}
+
+
 _KEY_AUTHORIZED = ("decrypt", "sign_statement")
+
+
+def _held_to_declaration(events: list, registrations: list,
+                         key_declaration: Dict[str, Any]) -> Dict[str, Any]:
+    """Hold the custodian's registrations for one replica to the customer's
+    declaration. The active key is the last one registered, unless a granted
+    revocation of it came after; the order is the log's own, which kept
+    checkpoints protect from the first kept copy on."""
+    findings = list(key_declaration.get("findings") or [])
+    declaration = key_declaration.get("declaration")
+    active = None
+    for ev in events:
+        if ev.get("event") == "register_replica" and ev.get("granted"):
+            active = ev.get("customer_sign_pub")
+        elif (ev.get("event") == "revoke_key" and ev.get("granted")
+              and ev.get("customer_sign_pub") == active):
+            active = None
+    undeclared, retired_active = [], False
+    if declaration is not None:
+        authorized = set(declaration["authorized"])
+        # a registration logged without its key (written before keys were
+        # logged) cannot be checked and is listed elsewhere, not counted here
+        undeclared = [{"seq": ev.get("seq"), "fingerprint": _fingerprint(ev["customer_sign_pub"])}
+                      for ev in registrations
+                      if ev.get("customer_sign_pub") is not None
+                      and ev["customer_sign_pub"] not in authorized]
+        if undeclared:
+            findings.append("key(s) the customer never declared registered: " + ", ".join(
+                f"{u['fingerprint']} at seq {u['seq']}" for u in undeclared))
+        retired_active = active is not None and active in set(declaration["retired"])
+        if retired_active:
+            findings.append(f"the custodian's active key {_fingerprint(active)} is one the "
+                            "customer retired")
+    return {"version": key_declaration.get("version"),
+            "ignored": key_declaration.get("ignored", []),
+            "stale": key_declaration.get("stale", []),
+            "active_key": _fingerprint(active) if active else None,
+            "active_key_retired": retired_active,
+            "undeclared_registrations": undeclared,
+            "findings": findings}
+
+
+def _fingerprint(pub: Any) -> Optional[str]:
+    """A display label for a key; matching always uses the full key."""
+    try:
+        return fingerprint(pub)
+    except Exception:
+        return None
 
 
 def assess_custodian_log(body: Dict[str, Any], pinned_log_sign_pub: Optional[str] = None,
@@ -116,10 +267,17 @@ def assess_custodian_log(body: Dict[str, Any], pinned_log_sign_pub: Optional[str
                          replica_id: Optional[str] = None,
                          checkpoint_copies: Optional[list] = None,
                          checkpoint_max_age: Optional[float] = None,
-                         now: Optional[float] = None) -> Dict[str, Any]:
+                         now: Optional[float] = None,
+                         key_declaration: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Judge one replica's custodian audit log (GET /audit-log) from the
     customer's side. `findings` lists what makes the probe non-conformant; a
     check whose input is not given is reported as not run and finds nothing.
+
+    With `key_declaration` (assess_key_declaration's result), every key the
+    custodian registered for the replica is held to the customer's own
+    declaration instead of to the one key in `customer_sign_pub`: a key the
+    customer never declared is a finding, and so is a custodian whose active
+    key is one the customer retired.
 
     With `checkpoint_copies` (and the `replica_id` whose chain they are), the
     log is also held to every custodian checkpoint kept outside the
@@ -143,7 +301,11 @@ def assess_custodian_log(body: Dict[str, Any], pinned_log_sign_pub: Optional[str
     registrations = [ev for ev in events
                      if ev.get("event") == "register_replica" and ev.get("granted")]
     foreign = None
-    if customer_sign_pub is not None:
+    declared = None
+    if key_declaration is not None:
+        declared = _held_to_declaration(events, registrations, key_declaration)
+        findings.extend(declared["findings"])
+    elif customer_sign_pub is not None:
         # a registration logged without its key (written before keys were
         # logged) cannot be checked and is listed, not counted as foreign
         foreign = [ev.get("seq") for ev in registrations
@@ -169,6 +331,7 @@ def assess_custodian_log(body: Dict[str, Any], pinned_log_sign_pub: Optional[str
             "decrypt_grants_by_requester": dict(grants),
             "decrypt_refusals_by_requester": dict(refusals),
             "foreign_registrations": foreign,
+            "key_declaration": declared,
             "registrations_without_key": [ev.get("seq") for ev in registrations
                                           if ev.get("customer_sign_pub") is None],
             "unrequested_grants": unrequested,
@@ -184,13 +347,15 @@ def custodian_attestation(custodian_url: str, replica_id: str,
                           customer_sign_pub: Optional[str] = None,
                           sent_nonces: Optional[set] = None,
                           checkpoint_copies: Optional[list] = None,
-                          checkpoint_max_age: Optional[float] = None) -> Dict[str, Any]:
+                          checkpoint_max_age: Optional[float] = None,
+                          key_declaration: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     r = httpx.get(f"{custodian_url.rstrip('/')}/audit-log",
                   params={"replica_id": replica_id}, timeout=10.0)
     r.raise_for_status()
     return assess_custodian_log(r.json(), pinned_log_sign_pub, customer_sign_pub, sent_nonces,
                                 replica_id=replica_id, checkpoint_copies=checkpoint_copies,
-                                checkpoint_max_age=checkpoint_max_age)
+                                checkpoint_max_age=checkpoint_max_age,
+                                key_declaration=key_declaration)
 
 
 def _epoch(value: Any) -> Optional[float]:
@@ -210,6 +375,15 @@ def twin_checkpoint_copies(receiver_url: str, replica_id: str,
     r.raise_for_status()
     return [{"source": "twin", "checkpoint": ev.get("detail"), "recorded_at": _epoch(ev.get("at"))}
             for ev in r.json()["events"] if ev.get("event") == CHECKPOINT_EVENT]
+
+
+def twin_custody_events(receiver_url: str, replica_id: str,
+                        read_token: Optional[str] = None) -> list:
+    """The customer's custody log on its twin, as served."""
+    r = httpx.get(f"{receiver_url.rstrip('/')}/replica/{replica_id}/custody-log",
+                  headers=read_headers(read_token), timeout=10.0)
+    r.raise_for_status()
+    return r.json()["events"]
 
 
 def ledger_checkpoint_copies(feed_dsn: str, replica_id: str) -> list:
@@ -259,7 +433,8 @@ def run_probe(receiver_url: str, replica_id: str, feed_dsn: str,
               read_token: Optional[str] = None,
               custodian_log_key: Optional[str] = None,
               sent_nonces_file: Optional[str] = None,
-              checkpoint_max_age: Optional[float] = None) -> Dict[str, Any]:
+              checkpoint_max_age: Optional[float] = None,
+              declaration_key: Optional[str] = None) -> Dict[str, Any]:
     decryptor = None
     customer_sign_pub = None
     if custodian_url and sign_key_file:
@@ -279,10 +454,16 @@ def run_probe(receiver_url: str, replica_id: str, feed_dsn: str,
         # copies kept on both sides, the customer's twin and Sentinel's ledger
         copies = (twin_checkpoint_copies(receiver_url, replica_id, read_token)
                   + ledger_checkpoint_copies(feed_dsn, replica_id))
+        declaration = None
+        if declaration_key:
+            declaration = assess_key_declaration(
+                twin_custody_events(receiver_url, replica_id, read_token),
+                replica_id, declaration_key)
         custodian = custodian_attestation(custodian_url, replica_id, custodian_log_key,
                                           customer_sign_pub, read_sent_nonces(sent_nonces_file),
                                           checkpoint_copies=copies,
-                                          checkpoint_max_age=checkpoint_max_age)
+                                          checkpoint_max_age=checkpoint_max_age,
+                                          key_declaration=declaration)
     ok = (detection["verdict"] == "CLEAN" and custody_log.get("ok")
           and (custodian is None or (custodian["log_verified"].get("ok")
                                      and not custodian["findings"])))
@@ -310,6 +491,9 @@ def main() -> None:
                     help="the customer's own record of the custodian requests it signed")
     ap.add_argument("--checkpoint-max-age", type=float, default=None,
                     help="seconds: a custodian whose newest kept checkpoint is older is a finding")
+    ap.add_argument("--declaration-key", default=None,
+                    help="the customer's declaration key (public), recorded at setup: every key "
+                         "the custodian registered is held to the declaration it signed")
     args = ap.parse_args()
     report = run_probe(args.receiver_url, args.replica_id, args.feed_dsn,
                        args.submission_record, args.sla_seconds, args.key_file,
@@ -317,7 +501,8 @@ def main() -> None:
                        read_token=args.read_token,
                        custodian_log_key=args.custodian_log_key,
                        sent_nonces_file=args.sent_nonces_file,
-                       checkpoint_max_age=args.checkpoint_max_age)
+                       checkpoint_max_age=args.checkpoint_max_age,
+                       declaration_key=args.declaration_key)
     print(json.dumps(report, indent=2, default=str))
     sys.exit(0 if report["conformant"] else 2)
 
