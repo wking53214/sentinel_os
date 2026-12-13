@@ -344,6 +344,15 @@ def gate_outcome_of(output: Dict[str, Any]) -> str:
     return GateOutcome.TERMINAL_BREACH.value
 
 
+#: Stamped by append_decision into every decision output it writes from
+#: here on, inside the hashed output mapping: this row's one reading is its
+#: CNS gate outcome (gate_outcome_of), and its declaration passed
+#: declaration_fault. Rows without it were written before, and every reader
+#: keeps reading them as it always has.
+DECISION_READING_KEY = "decision_reading"
+DECISION_READING_GATE = "cns_gate"
+
+
 def declaration_fault(output: Dict[str, Any]) -> Optional[str]:
     """Why `output` does not declare one unambiguous decision, or None.
 
