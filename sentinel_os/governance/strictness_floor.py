@@ -22,7 +22,9 @@ all, on a node whose decisions have named one, is the weakest case and is
 reported the same way. A refusal that names no mode (output.approved is
 False: the governor failed and the decision failed closed, so no prose was
 judged) says nothing about the mode: it is neither reported nor allowed to
-lower what the node is held to. Rows written before modes were sealed name
+lower what the node is held to. For a decision written after the writer
+began marking how it is read, a refusal is whatever its CNS gate record
+does not PASS (see `refused`); older rows are read as before. Rows written before modes were sealed name
 none and raise no floor, so an older chain reports nothing.
 
 The named "report" row is both the release and the explanation: it clears
@@ -48,7 +50,9 @@ from __future__ import annotations
 
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
+from canonical_fields import DECISION_READING_GATE, DECISION_READING_KEY, gate_outcome_of
 from cassette_capabilities import CAPABILITY_OUTCOME_OBLIGATION
+from cns.gate import GateOutcome
 from outcome_v1 import MaturationRule
 
 from .floor_policy import LEVEL_ENFORCED, STRICTNESS_FLOOR, policy_of_row
@@ -69,6 +73,23 @@ def mode_of_output(output: Any) -> Optional[str]:
     summary = output.get(SUMMARY_KEY) if isinstance(output, dict) else None
     mode = summary.get(MODE_KEY) if isinstance(summary, dict) else None
     return mode if isinstance(mode, str) and mode in MODE_ORDER else None
+
+
+def refused(output: Any) -> bool:
+    """True when a decision's output records a refusal.
+
+    A decision the writer marked (canonical_fields.DECISION_READING_KEY) is
+    read the way its CNS gate record reads it: anything but PASS is a
+    refusal, so {"safe": False} and an output declaring neither key are
+    refusals too. A row written before the mark is read as this floor has
+    always read it, `approved is False`, so no report already given about
+    an older row changes.
+    """
+    if not isinstance(output, dict):
+        return False
+    if output.get(DECISION_READING_KEY) == DECISION_READING_GATE:
+        return gate_outcome_of(output) != GateOutcome.PASS.value
+    return output.get("approved") is False
 
 
 GOVERNED_KEY = "governed"
@@ -166,7 +187,7 @@ def strictness_floor_findings(rows: Iterable[Mapping[str, Any]]
             continue
         output = row.get("output")
         node, mode = row.get("node"), mode_of_output(output)
-        if mode is None and isinstance(output, dict) and output.get("approved") is False:
+        if mode is None and refused(output):
             continue        # failed closed with nothing judged: no word on the mode
         if mode is None and recorded_without_governor(row):
             continue        # below the trigger, no governor: no word on the mode
