@@ -126,3 +126,119 @@ def _default_ledger_runtime_user(_ensure_default_ledger_runtime_role):
     if not os.environ.get("ICEBERG_LEDGER_RUNTIME_PASSWORD"):
         os.environ["ICEBERG_LEDGER_RUNTIME_PASSWORD"] = _LEDGER_READER_TEST_PASSWORD
     yield
+
+
+# ---------------------------------------------------------------------------
+# No unreviewed skipped tests. Enforced, not asked for. Modelled on CNS's
+# conftest.py.
+#
+# A skipped test reports success and verifies nothing, and it stops failing
+# when the thing it skipped for goes away. The 22 BISG tests skipped in every
+# CI run for that reason, with CI green. So any test that declines to run
+# fails the session: pytest.skip(), @pytest.mark.skip, @pytest.mark.skipif,
+# pytest.importorskip, and XPASS (a marker that outlived its premise). XFAIL is
+# listed but not fatal: it ran, and it failed as declared.
+#
+# The one exception is SKIP_ALLOWLIST below: each entry names one test and the
+# exact skip reason it may give, with why CI cannot run it. A listed test that
+# skips for any other reason still fails the run. There is no pattern or
+# file-wide entry. Add an entry only in a reviewed change that says why.
+#
+# The guard is registered as a plugin in pytest_configure, not as conftest
+# hooks, so it also sees ../tools, which is outside this conftest's
+# directory. Tests/test_skip_guard.py proves it fails a run on a skip.
+# ---------------------------------------------------------------------------
+
+_LIVE_CENSUS_REASON = "CENSUS_API_KEY not set, or Census geocoding/ACS services unreachable"
+_LIVE_CENSUS_WHY = (
+    "needs CENSUS_API_KEY and outbound access to the Census geocoder and ACS; "
+    "CI has neither. Runs in the BISG step if both are provided."
+)
+
+# "file.py::test" (matched after any directory prefix, which depends on the
+# rootdir) -> (text the skip reason must contain, why CI cannot run it)
+SKIP_ALLOWLIST = {
+    "test_bisg_estimator_live.py::test_geocoder_resolves_a_real_address_to_a_real_tract":
+        (_LIVE_CENSUS_REASON, _LIVE_CENSUS_WHY),
+    "test_bisg_estimator_live.py::test_geocoder_returns_none_for_a_nonsense_address":
+        (_LIVE_CENSUS_REASON, _LIVE_CENSUS_WHY),
+    "test_bisg_estimator_live.py::test_acs_national_totals_are_real_and_plausible":
+        (_LIVE_CENSUS_REASON, _LIVE_CENSUS_WHY),
+    "test_bisg_estimator_live.py::test_full_estimate_for_a_hispanic_associated_surname_skews_hispanic":
+        (_LIVE_CENSUS_REASON, _LIVE_CENSUS_WHY),
+    "test_bisg_estimator_live.py::test_full_estimate_missing_surname_or_address_is_indeterminate":
+        (_LIVE_CENSUS_REASON, _LIVE_CENSUS_WHY),
+    "test_bisg_estimator_live.py::test_full_estimate_unresolvable_address_is_indeterminate_not_fabricated":
+        (_LIVE_CENSUS_REASON, _LIVE_CENSUS_WHY),
+}
+
+
+def _allowlisted(nodeid, reason):
+    for suffix, (expected_reason, _why) in SKIP_ALLOWLIST.items():
+        if (nodeid == suffix or nodeid.endswith("/" + suffix)) and expected_reason in reason:
+            return True
+    return False
+
+
+class _SkipGuard:
+    def __init__(self):
+        self.declined = []
+        self.allowed = []
+        self.xfailed = []
+
+    def pytest_runtest_logreport(self, report):
+        if report.skipped:
+            if hasattr(report, "wasxfail"):
+                self.xfailed.append((report.nodeid, str(report.wasxfail or "")))
+                return
+            # report.longrepr is (path, lineno, "Skipped: reason") for a skip.
+            if isinstance(report.longrepr, tuple) and len(report.longrepr) == 3:
+                reason = str(report.longrepr[2])
+            else:
+                reason = str(report.longrepr or "")
+            if _allowlisted(report.nodeid, reason):
+                self.allowed.append((report.nodeid, reason))
+            else:
+                self.declined.append(("SKIP", report.nodeid, reason))
+        elif report.when == "call" and report.passed and hasattr(report, "wasxfail"):
+            self.declined.append((
+                "XPASS", report.nodeid,
+                "marked expected-to-fail but passed: the marker outlived its premise",
+            ))
+
+    def pytest_terminal_summary(self, terminalreporter):
+        w = terminalreporter
+        if self.allowed:
+            w.section("skips on the reviewed allowlist (not fatal)", sep="-",
+                      yellow=True)
+            for nodeid, reason in self.allowed:
+                w.line(f"  SKIP  {nodeid}")
+                w.line(f"        {reason.strip()[:220]}")
+        if self.xfailed:
+            w.section("known failures carried by this suite (not fatal)", sep="-",
+                      yellow=True)
+            for nodeid, reason in self.xfailed:
+                w.line(f"  XFAIL  {nodeid}")
+                if reason:
+                    w.line(f"         {reason.strip()[:200]}")
+        if not self.declined:
+            return
+        w.section("tests that declined to run", sep="=", red=True, bold=True)
+        for kind, nodeid, reason in self.declined:
+            w.line(f"  {kind}  {nodeid}")
+            if reason:
+                w.line(f"        {reason.strip()[:220]}")
+        w.line("")
+        w.line("A skipped test reports success and verifies nothing, and stops")
+        w.line("failing when the thing it skipped for goes away. Assert the gap")
+        w.line("instead, or add a reviewed SKIP_ALLOWLIST entry in conftest.py.")
+
+    def pytest_sessionfinish(self, session, exitstatus):
+        """Fail the run. Without this the suite reports green and CI believes it."""
+        if self.declined and exitstatus == 0:
+            session.exitstatus = 1
+
+
+def pytest_configure(config):
+    if not config.pluginmanager.has_plugin("sentinel_skip_guard"):
+        config.pluginmanager.register(_SkipGuard(), "sentinel_skip_guard")

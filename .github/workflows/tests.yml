@@ -173,7 +173,9 @@ jobs:
           # builds by default (a live Census geocoder), so it is set for these
           # two files only, not for the suite above. The six tests in
           # test_bisg_estimator_live.py also need CENSUS_API_KEY and the live
-          # Census services, which CI does not have, so they still skip.
+          # Census services, which CI does not have, so they still skip:
+          # each is named, with that reason, in SKIP_ALLOWLIST in conftest.py.
+          # Any other skip, here or above, fails the run.
           SENTINEL_BISG_RESEARCH_MODE=true python -m pytest \
             Tests/test_bisg_estimator.py Tests/test_bisg_estimator_live.py -v --tb=short
 

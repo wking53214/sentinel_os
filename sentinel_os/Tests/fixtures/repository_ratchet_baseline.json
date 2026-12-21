@@ -98,6 +98,26 @@
    "line": "pytest.skip(\"ledger_reader role not provisioned in this session yet\")"
   },
   {
+   "file": "sentinel_os/Tests/test_skip_guard.py",
+   "line": "@pytest.mark.skipif(True, reason=\"probe skipif\")"
+  },
+  {
+   "file": "sentinel_os/Tests/test_skip_guard.py",
+   "line": "@pytest.mark.xfail(reason=\"probe xfail\")"
+  },
+  {
+   "file": "sentinel_os/Tests/test_skip_guard.py",
+   "line": "pytest.skip(\"CENSUS_API_KEY not set, or Census geocoding/ACS services unreachable\")"
+  },
+  {
+   "file": "sentinel_os/Tests/test_skip_guard.py",
+   "line": "pytest.skip(\"probe skip\")"
+  },
+  {
+   "file": "sentinel_os/Tests/test_skip_guard.py",
+   "line": "pytest.skip(\"some other reason\")"
+  },
+  {
    "file": "sentinel_os/Tests/test_twin_cohort_reviews.py",
    "line": "pytestmark = pytest.mark.skipif("
   },
