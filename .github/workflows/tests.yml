@@ -158,12 +158,15 @@ jobs:
           # above.
           # ../tools as well: tools/wiring_verify/tests lived outside this
           # directory and never ran here. Every test directory runs.
-          sudo -E env "PATH=$PATH" python -m pytest . ../tools -v --tb=short
+          # No -E: the runner's sudo ignores it ("preserving the entire
+          # environment is not supported"). A variable pytest needs must be
+          # passed by name on this line, as PATH is.
+          sudo env "PATH=$PATH" python -m pytest . ../tools -v --tb=short
 
       - name: Summarize results
         if: always()
         run: |
-          sudo -E env "PATH=$PATH" python -m pytest . ../tools -q --tb=no || true
+          sudo env "PATH=$PATH" python -m pytest . ../tools -q --tb=no || true
 
       - name: Lint (ruff)
         if: always()
