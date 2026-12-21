@@ -161,12 +161,27 @@ jobs:
           # No -E: the runner's sudo ignores it ("preserving the entire
           # environment is not supported"). A variable pytest needs must be
           # passed by name on this line, as PATH is.
-          sudo env "PATH=$PATH" python -m pytest . ../tools -v --tb=short
+          # The two BISG files run in the next step, with research mode on.
+          sudo env "PATH=$PATH" python -m pytest . ../tools -v --tb=short \
+            --ignore=Tests/test_bisg_estimator.py --ignore=Tests/test_bisg_estimator_live.py
+
+      - name: Run BISG tests (research mode on)
+        if: always()
+        run: |
+          # These files skip unless SENTINEL_BISG_RESEARCH_MODE=true, so they
+          # never ran in CI. The switch also changes what obligation_sweep.py
+          # builds by default (a live Census geocoder), so it is set for these
+          # two files only, not for the suite above. The six tests in
+          # test_bisg_estimator_live.py also need CENSUS_API_KEY and the live
+          # Census services, which CI does not have, so they still skip.
+          SENTINEL_BISG_RESEARCH_MODE=true python -m pytest \
+            Tests/test_bisg_estimator.py Tests/test_bisg_estimator_live.py -v --tb=short
 
       - name: Summarize results
         if: always()
         run: |
-          sudo env "PATH=$PATH" python -m pytest . ../tools -q --tb=no || true
+          sudo env "PATH=$PATH" python -m pytest . ../tools -q --tb=no \
+            --ignore=Tests/test_bisg_estimator.py --ignore=Tests/test_bisg_estimator_live.py || true
 
       - name: Lint (ruff)
         if: always()
