@@ -21,6 +21,7 @@ How to read them:
 | [`APPLY_chain_link_test_and_container_build.md`](APPLY_chain_link_test_and_container_build.md) | Chain-link test and container build check |
 | [`APPLY_checkpoint_freshness.md`](APPLY_checkpoint_freshness.md) | Checkpoint freshness takes the earlier of the keeper's and the custodian's times |
 | [`APPLY_cns_pin_docs.md`](APPLY_cns_pin_docs.md) | CNS pin in the documents matches requirements.txt |
+| [`APPLY_cns_pin_v4_5_1.md`](APPLY_cns_pin_v4_5_1.md) | The CNS pin moves to v4.5.1 |
 | [`APPLY_compliance_reverification_2026_12_11.md`](APPLY_compliance_reverification_2026_12_11.md) | COMPLIANCE.md re-verified and its stamp moved (2026-12-11) |
 | [`APPLY_connect_production_switch.md`](APPLY_connect_production_switch.md) | Connect the container to the production switch |
 | [`APPLY_conservation_evidence_guard.md`](APPLY_conservation_evidence_guard.md) | The conservation boundary on the current Conservation_Kernel |

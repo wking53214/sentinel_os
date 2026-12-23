@@ -78,14 +78,14 @@ def test_the_installed_cns_is_the_declared_commit():
 
 
 def test_the_declared_commit_is_the_one_this_campaign_verified():
-    # Written out by hand from CNS: `git rev-parse v4.4.0^{commit}`. Changing the
+    # Written out by hand from CNS: `git rev-parse v4.5.1^{commit}`. Changing the
     # pin changes this line, deliberately, in the same commit.
-    assert _declared()[1:] == ("v4.4.0", "3c3321710eba7549bd13ee4c7e227399e4021722")
+    assert _declared()[1:] == ("v4.5.1", "37e336a9ce82f34c26e4e4d7d9ae9666596b5604")
 
 
 _GOOD = {"url": "https://github.com/wking53214/CNS.git",
-         "vcs_info": {"vcs": "git", "requested_revision": "v4.4.0",
-                      "commit_id": "3c3321710eba7549bd13ee4c7e227399e4021722"}}
+         "vcs_info": {"vcs": "git", "requested_revision": "v4.5.1",
+                      "commit_id": "37e336a9ce82f34c26e4e4d7d9ae9666596b5604"}}
 
 
 @pytest.mark.parametrize("change, expect", [
@@ -94,14 +94,14 @@ _GOOD = {"url": "https://github.com/wking53214/CNS.git",
     ({"url": "https://github.com/someone-else/CNS.git"}, "came from"),
 ])
 def test_a_stale_or_foreign_install_is_named(change, expect):
-    url, ref, commit = "https://github.com/wking53214/CNS.git", "v4.4.0", _GOOD["vcs_info"]["commit_id"]
-    assert pin_problems(_GOOD, "4.4.0", url, ref, commit) == []
-    problems = pin_problems(dict(_GOOD, **change), "4.4.0", url, ref, commit)
+    url, ref, commit = "https://github.com/wking53214/CNS.git", "v4.5.1", _GOOD["vcs_info"]["commit_id"]
+    assert pin_problems(_GOOD, "4.5.1", url, ref, commit) == []
+    problems = pin_problems(dict(_GOOD, **change), "4.5.1", url, ref, commit)
     assert any(expect in p for p in problems), problems
 
 
 def test_an_index_install_or_a_version_mismatch_is_named():
-    url, ref, commit = "https://github.com/wking53214/CNS.git", "v4.4.0", _GOOD["vcs_info"]["commit_id"]
+    url, ref, commit = "https://github.com/wking53214/CNS.git", "v4.5.1", _GOOD["vcs_info"]["commit_id"]
     assert "package index" in pin_problems(None, "0.1", url, ref, commit)[0]
     assert any("version 4.3.0" in p for p in pin_problems(_GOOD, "4.3.0", url, ref, commit))
 
