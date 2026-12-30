@@ -85,7 +85,7 @@ def test_a_genuine_approval_is_recorded_as_pass():
 # ---------------------------------------------------------------------------
 
 # contracts/digest-vectors.json from CNS at the pinned commit
-# 37e336a9ce82f34c26e4e4d7d9ae9666596b5604 (tag v4.5.1), copied byte for byte.
+# 728eda653956865dd3032104d355780191fae8de (tag v5.0.0), copied byte for byte.
 # CNS publishes these as the normative digest of each content; they are the
 # independent expectation here, not a value this repository computed.
 VECTORS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures",
