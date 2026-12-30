@@ -318,6 +318,21 @@ class GovernanceHarness:
             try:
                 governed = self.regulatory_deck.judge(self.cassette, episode)
             except RegulatoryBlock as exc:
+                # A refusal like any other: its decision row is written before
+                # the caller hears of it, or the caller hears of the failure.
+                reasoning = f"regulatory_block: lens '{exc.lens_identity}' ({exc.regulation})"
+                recorded = self.ledger is not None
+                if recorded:
+                    extra = {}
+                    if observed_events:
+                        extra["observed_events"] = observed_events
+                    if replaces_hash is not None:
+                        extra["replaces_hash"] = replaces_hash
+                    self._write_decision(
+                        episode, params, issue_count,
+                        {"safe": False, "reasoning": reasoning,
+                         "model_identity": None, "cost": None},
+                        live_lenses=exc.annotations, **extra)
                 return {
                     "episode_id": episode.episode_id,
                     "cassette_version": params.cassette_version,
@@ -329,8 +344,8 @@ class GovernanceHarness:
                     "governed": True,
                     "governance_approved": False,
                     "governance_blocked": True,
-                    "reasoning": (f"regulatory_block: lens '{exc.lens_identity}' "
-                                 f"({exc.regulation})"),
+                    "reasoning": reasoning,
+                    "decision_recorded": recorded,
                     "regulatory_findings": [f.as_dict() for f in exc.findings],
                     "ledger_bound": self.ledger is not None,
                 }

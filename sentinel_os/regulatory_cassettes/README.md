@@ -39,6 +39,10 @@ are judged. It can flag (judgment proceeds, finding attached) or block
 (the deck raises `RegulatoryBlock` and refuses to return judgment until
 a human reviews). Sentinel stays the judge, not the actor: a block
 declines to certify; it never reaches into the deciding system.
+The refusal is recorded as a decision row like any other (not approved,
+naming the lens), after the findings. Once a human has reviewed the case,
+send it again under the same episode id with `"correction": true` and its
+events under new event ids; without that it is refused as a conflict.
 
 ## The three guarantees
 

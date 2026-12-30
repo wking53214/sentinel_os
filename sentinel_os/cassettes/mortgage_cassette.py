@@ -287,7 +287,13 @@ class MortgageCassette(Cassette, OutcomeObligations, InterpretationTestable):
             # material keeps the request apart) and regulatory_deck.py (step 57:
             # records_every_decision), so the code hash moved under 1.0.2. This
             # cassette's own behaviour is UNCHANGED.
-            version="1.0.3",
+            # 1.0.3 -> 1.0.4: the code hash now covers more (fingerprint scope 2:
+            # the governor, its input fence, the harness, the issue count and
+            # the conservation boundary; COMPLIANCE.md, "Fingerprint scope"),
+            # and two files already covered changed, regulatory_deck.py and
+            # regulatory_cassette_interface.py (a lens block is recorded as a
+            # decision). This cassette's own behaviour is UNCHANGED.
+            version="1.0.4",
             description="Residential mortgage lending",
             domain="mortgage",
         )

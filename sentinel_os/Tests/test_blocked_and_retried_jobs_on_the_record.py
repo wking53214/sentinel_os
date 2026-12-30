@@ -1,7 +1,9 @@
 """
 test_blocked_and_retried_jobs_on_the_record -- what a lens block and a retry leave on the chain.
 
-Every retry of a job wrote its findings again.
+A live lens that blocked an episode left its findings and no decision row, so the job was
+acknowledged with no decision on the chain and the same case id sent again with other content
+looked new. And every retry of a job wrote its findings again.
 
 Requires a live Postgres (PG_CONFIG in Tests/conftest.py) whose user may create databases.
 """
@@ -13,10 +15,11 @@ from Tests.test_signed_decisions import _CONFIG, SERVICE, _rows, _Yes
 from cassettes.mortgage_cassette import MortgageCassette
 from governance.ledger_postgres import PostgreSQLLedger
 from governance_harness import GovernanceHarness
-from regulatory_cassette_interface import ACTION_FLAG, MODE_LIVE, RegulatoryFinding
+from regulatory_cassette_interface import (ACTION_BLOCK, ACTION_FLAG, MODE_LIVE,
+                                           RegulatoryFinding)
 from regulatory_cassettes.cfpb_reg_b import CFPBRegBLens
 from regulatory_deck import RegulatoryDeck
-from sentinel_worker import GovernanceHarnessJobAdapter
+from sentinel_worker import EPISODE_CONFLICT, GovernanceHarnessJobAdapter
 
 SUBJECT = "B-1"
 
@@ -53,6 +56,49 @@ def _payload(amount=250000.0):
 
 def _of(run, kind):
     return [r for r in _rows(run) if r["record_kind"] == kind]
+
+
+def test_a_blocked_decision_is_a_refusal_on_the_chain(world, adapter):  # noqa: F811
+    _, run, _ = world
+    worker = adapter(ACTION_BLOCK)
+    result = worker.process_call(_payload())
+    assert result["governance_blocked"] and not result["ledger_write_failed"]
+    decisions = _of(run, "governance_decision")
+    assert len(decisions) == 1
+    row = decisions[0]
+    assert row["decision_output"]["approved"] is False
+    assert row["decision_output"]["gate"]["outcome"] != "pass"
+    assert row["reason"].startswith("regulatory_block: lens ")
+    assert len(row["decision_output"]["live_lenses"]) == 1
+    assert row["outcome_obligation"] and row["authorized_by"] == SERVICE
+    assert _of(run, "regulatory_disclosure")[0]["id"] < row["id"]
+    assert worker.harness.ledger.verify_chain()["ok"]
+
+    assert worker.process_call(_payload())["error"] == "duplicate_sid"
+    assert worker.process_call(_payload(amount=1.0))["error"] == EPISODE_CONFLICT
+
+
+def test_a_blocked_case_is_decided_after_review_as_a_correction(world, adapter):  # noqa: F811
+    """The way back from a block: the reviewed case, sent as a correction of the refusal."""
+    _, run, _ = world
+    worker = adapter(ACTION_BLOCK)
+    worker.process_call(_payload())
+    refused = _of(run, "governance_decision")[0]
+    worker.harness.regulatory_deck = None      # the reviewed case no longer blocks
+    again = {**_payload(), "attributes": {"review": "signed"}}
+    assert worker.process_call(again)["error"] == EPISODE_CONFLICT
+    assert worker.process_call({**again, "correction": True})["error"] is None
+    decided = _of(run, "governance_decision")[1]
+    assert decided["decision_output"]["approved"] is True
+    assert refused["current_hash"] in str(dict(decided))
+
+
+def test_a_block_whose_row_cannot_be_written_is_not_acknowledged(world, adapter, monkeypatch):  # noqa: F811
+    _, run, _ = world
+    worker = adapter(ACTION_BLOCK)
+    monkeypatch.setattr(PostgreSQLLedger, "append_decision", _down)
+    assert worker.process_call(_payload())["ledger_write_failed"] is True
+    assert len(_of(run, "regulatory_disclosure")) == 1 and not _of(run, "governance_decision")
 
 
 def _down(*args, **kwargs):

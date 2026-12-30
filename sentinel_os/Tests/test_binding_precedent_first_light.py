@@ -12,8 +12,8 @@ The eight steps, and what each must show:
      decision is checked against it.
   2. Record 200 decisions that follow one consistent rule. Zero findings.
   3. Deny a case at least as strong as an approved precedent P. A disclosure
-     citing P's hash is on the chain, the decision is blocked, and no
-     decision row is written.
+     citing P's hash is on the chain, the decision is blocked, and the
+     refusal is recorded as a decision row that is not approved.
   4. Resubmit it with a listed reason and a named reviewer, whose signature
      over this case the sealed profile can check. The decision row is written
      carrying the break, the reason, the reviewer and the signature. The same
@@ -325,7 +325,7 @@ def test_step_2_two_hundred_consistent_decisions_raise_no_finding(light):
 
 # --- step 3 ------------------------------------------------------------------
 
-def test_step_3_break_is_disclosed_citing_p_and_no_decision_is_recorded(light):
+def test_step_3_break_is_disclosed_citing_p_and_the_refusal_is_recorded(light):
     result = light["step_3_result"]
     assert result["governance_blocked"] is True
     assert result["governance_approved"] is False
@@ -336,14 +336,18 @@ def test_step_3_break_is_disclosed_citing_p_and_no_decision_is_recorded(light):
 
     p_hash = _precedent_p(light)["current_hash"]
     before, after = light["after_step_2"], light["after_step_3"]
-    [disclosure] = after[len(before):]              # exactly one new row: the finding
+    [disclosure, refusal] = after[len(before):]     # the finding, then the refusal
     assert disclosure["record_kind"] == "regulatory_disclosure"
     assert disclosure["cassette_version"] == light["identity"]
     assert disclosure["decision_output"]["evidence"]["against"][0] == p_hash
     assert disclosure["decision_output"]["evidence"]["cited_precedents"][0][
         "precedent_hash"] == p_hash
     assert disclosure["data"]["subject"] == "FL-break"
-    assert len(_decisions(after)) == CONSISTENT_DECISIONS      # no decision row
+    assert refusal["record_kind"] == "governance_decision"
+    assert refusal["input_data"]["episode_id"] == "FL-break"
+    assert refusal["decision_output"]["approved"] is False
+    assert _entry(refusal, light)["status"] == bp.STATUS_BREAK_UNEXPLAINED
+    assert _entry(refusal, light)["binding"] is False          # never precedent
 
 
 # --- step 4 ------------------------------------------------------------------
@@ -386,8 +390,9 @@ def test_step_4_acknowledgment_is_the_reviewers_signature_not_a_name(light):
         assert finding["action"] == "block"
         assert finding["evidence"]["review_refused"] == refused
     added = light["after_forgery"][len(light["before_forgery"]):]
-    assert [row["record_kind"] for row in added] == ["regulatory_disclosure"] * 2
-    assert len(_decisions(light["after_forgery"])) == len(_decisions(light["before_forgery"]))
+    assert [row["record_kind"] for row in added] == [
+        "regulatory_disclosure", "governance_decision"] * 2
+    assert all(row["decision_output"]["approved"] is False for row in _decisions(added))
 
 
 def test_step_4_operator_cannot_write_an_acknowledgment_the_reviewer_did_not_sign(light):
@@ -444,7 +449,7 @@ def test_step_5_honest_copy_passes_every_check(light):
     honest = light["after_step_4"]
     assert tc.verify_rows(honest) is None            # the witness recomputes every row
     assert _recheck(honest, light) == {
-        "ok": True, "checked": CONSISTENT_DECISIONS + 1, "mismatches": []}
+        "ok": True, "checked": CONSISTENT_DECISIONS + 2, "mismatches": []}
     assert _detect(_witness(honest), honest)["verdict"] == "CLEAN"
 
 
@@ -541,12 +546,12 @@ def test_step_7_statement_verifies_with_the_public_key_only(light, statement_cas
         "Adverse outcome for a case at credit_score band 4, dti band 0, ltv band 0, "
         "reserves_months band 3, which is at least as strong on every declared factor")
     earlier = statement["earlier_decisions"]
-    assert earlier["compared"] == CONSISTENT_DECISIONS
+    assert earlier["compared"] == CONSISTENT_DECISIONS + 1     # and the refusal of step 3
     approved = sum(1 for row in _decisions(statement_case["rows"])[:-1]
                    if _entry(row, light)["outcome"] == bp.OUTCOME_FAVOURABLE)
     # every earlier approval was for a case no stronger than this one
     assert earlier["favourable_for_a_case_no_stronger"] == {bp.STATUS_CONSISTENT: approved}
-    assert earlier["adverse_for_a_case_at_least_as_strong"] == {}
+    assert earlier["adverse_for_a_case_at_least_as_strong"] == {bp.STATUS_BREAK_UNEXPLAINED: 1}
     assert _check(statement_case, light) == {"ok": True, "problems": []}
     # decisions recorded later (step 8) do not change it
     assert _check(statement_case, light, rows=light["final"])["ok"] is True

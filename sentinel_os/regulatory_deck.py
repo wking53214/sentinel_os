@@ -577,6 +577,7 @@ class RegulatoryDeck:
                 lens_identity=blocking_entry.identity,
                 regulation=blocking_entry.regulation,
                 findings=tuple(all_findings),
+                annotations=annotations,
             )
         return GovernedJudgment(quality=quality, findings=tuple(all_findings),
                                 annotations=annotations)

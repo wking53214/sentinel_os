@@ -283,7 +283,11 @@ class RegulatoryBlock(Exception):
     """
 
     def __init__(self, lens_identity: str, regulation: str,
-                 findings: Tuple[RegulatoryFinding, ...]):
+                 findings: Tuple[RegulatoryFinding, ...],
+                 annotations: Optional[Dict[str, Any]] = None):
+        # Every live lens that screened the episode, as GovernedJudgment
+        # carries them, so the refusal is recorded with the same entry.
+        self.annotations = dict(annotations or {})
         self.lens_identity = lens_identity
         self.regulation = regulation
         self.findings = tuple(findings)

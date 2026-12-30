@@ -23,12 +23,20 @@ import pytest
 from cassette_forensics import compute_cassette_code_hash
 from cassette_loader import CassetteLoader
 from cassette_schema import cassette_version_of
+from regulatory_cassette_interface import regulatory_cassette_version_of
+from regulatory_cassettes.cfpb_reg_b import CFPBRegBLens
 
 # cassette_version (domain:name:version) -> cassette_code_hash
 RECORDED_CODE_HASHES = {
-    "mortgage:mortgage-v1:1.0.3": "0c3af3116d6155694810b1217138328d16a476399cc06e313341a0f8d93cfd8d",
-    "ivr:standard-ivr:2.0.10": "2e1db13606ee2a8ddc22d3a874e1f92eb32b32eb8631fc12dcdc183a3ad743ca",
-    "banking:banking-v1:2.0.7": "12f1d74f611d52ca3ade947924a5d5b0582ad7e8306a71b64239abd855ce1a73",
+    "mortgage:mortgage-v1:1.0.4": "3fe414ef543e45cb2faee6111d09050cd543ea62735c38492f9154a500db16ed",
+    "ivr:standard-ivr:2.0.11": "9f00e006a98cf2b859e3c5ef4e4419edc453ec607875a589bf861f414c60bfc2",
+    "banking:banking-v1:2.0.8": "e800761b2c0fdc7c1932c1160ce69f3cd0d620b4c839734894176ebaf1a1c257",
+}
+
+# The same promise for the lens this repo ships with a label of its own. The
+# Binding Precedent lens has none: whoever configures it names its version.
+RECORDED_LENS_CODE_HASHES = {
+    "regulatory:cfpb-ecoa-reg-b:1.0.1": "5e05b899563e5c2b0f0d8b610db447b8da0e32aec5180d1e11187936befd3e9c",
 }
 
 _CASSETTE_DIR = Path(__file__).resolve().parent.parent / "cassettes"
@@ -57,3 +65,11 @@ def test_the_code_hash_has_not_moved_under_its_label(name):
         f"A ledger that bound {label} would refuse this cassette. Bump its version "
         f"label to one not used before, say why in its version comments, and record "
         f"the new label with code hash {code_hash} in RECORDED_CODE_HASHES.")
+
+
+def test_the_shipped_lens_label_names_one_code_hash():
+    lens = CFPBRegBLens()
+    assert {regulatory_cassette_version_of(lens): compute_cassette_code_hash(lens)} \
+        == RECORDED_LENS_CODE_HASHES, (
+            "the shipped lens's code hash moved. Give it a new default version, say why "
+            "beside it, and record the new label and hash here.")

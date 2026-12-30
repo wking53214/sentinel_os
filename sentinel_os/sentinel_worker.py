@@ -130,11 +130,11 @@ from episode import (
     Episode,
     EpisodeIntegrityError,
     make_episode,
-    outcome_mismatches,
     validate_episode,
 )
 from event_v1 import EventIntegrityError, EventV1, assemble_episode, make_event
 from governance_harness import GovernanceHarness, episode_digest
+from issue_count import count_issues
 from governance.ledger_postgres import DecisionBlockedError, LedgerAnchorError
 from operational_resilience import setup_logging
 
@@ -398,7 +398,7 @@ def _payload_to_episode(cassette: Cassette, payload: Dict) -> Tuple[Episode, int
                          Without 'events' the episode is built from 'actual'
                          as before and nothing independent attests it.
 
-    issue_count follows mortgage_cassette.py's OWN governance_trigger
+    issue_count (issue_count.count_issues) follows mortgage_cassette.py's OWN governance_trigger
     parameter description verbatim, not a rule invented here: "Episodes
     with >= this many decision-process integrity issues (requested-vs-
     actual mismatches, or an adverse action recorded with a reason too
@@ -444,14 +444,7 @@ def _payload_to_episode(cassette: Cassette, payload: Dict) -> Tuple[Episode, int
         ).episode
     validate_episode(episode)  # raises EpisodeIntegrityError on a real kernel violation
 
-    mismatch_count = len(outcome_mismatches(episode))
-    # A cassette that declares no thin-reason bar contributes no thin-reason issues.
-    thin_words = getattr(cassette, "_THIN_REASON_WORD_COUNT", None)
-    thin_reason_count = 0 if thin_words is None else sum(
-        1 for r in episode.outcome_reasons if len(r.split()) < thin_words
-    )
-    issue_count = mismatch_count + thin_reason_count
-    return episode, issue_count
+    return episode, count_issues(cassette, episode)
 
 
 # A resubmission under a recorded episode id whose content differs from what
