@@ -566,7 +566,7 @@ def build_app(state: CustodianState) -> FastAPI:
         else:
             auth_payload = {"replica_id": replica_id, "primary_id": primary_id,
                             "nonce": body["nonce"], "requester": requester}
-            if not verify_signature(auth_payload, body["auth_sig"], customer_pub):
+            if not _signed(auth_payload, body["auth_sig"], customer_pub):
                 refuse = "customer authorization signature invalid"
             elif not state.consume_nonce(str(body["nonce"])):
                 refuse = "nonce replay"
@@ -581,13 +581,22 @@ def build_app(state: CustodianState) -> FastAPI:
             raise HTTPException(status_code=403, detail=refuse)
 
         try:
+            if not isinstance(body["envelope"], dict) or not isinstance(body["aad"], dict):
+                raise CustodyError("envelope and aad must be objects")
+            # The slot is built here from the ids the customer signed, never
+            # taken from the request: every replica's rows are sealed to this
+            # one key, so an envelope opened in a slot the caller names could
+            # be another customer's.
             plaintext = open_envelope(body["envelope"], state.keys["recipient_priv"],
-                                      body["aad"])
-        except CustodyError as exc:
+                                      {"replica_id": replica_id, "primary_id": primary_id,
+                                       "current_hash": body["aad"].get("current_hash")})
+        except Exception as exc:   # the nonce is spent, so every failure is logged
+            why = (str(exc) if isinstance(exc, CustodyError)
+                   else f"envelope failed to open: {type(exc).__name__}")
             state.log({"event": "decrypt", "replica_id": replica_id,
                        "primary_id": primary_id, "requester": requester, "nonce": nonce,
-                       "granted": False, "reason": f"envelope failed: {exc}"})
-            raise HTTPException(status_code=422, detail=str(exc))
+                       "granted": False, "reason": f"envelope failed: {why}"})
+            raise HTTPException(status_code=422, detail=why)
 
         state.log({"event": "decrypt", "replica_id": replica_id,
                    "primary_id": primary_id, "requester": requester, "nonce": nonce,
