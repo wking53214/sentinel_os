@@ -70,7 +70,7 @@ from typing import Any, Dict, List, Optional
 import httpx
 import psycopg2
 
-from twin_custody import CustodyError, deep_verify_row, open_envelope, sign
+from twin_custody import CustodyError, deep_verify_row, hashed_call_sid, open_envelope, sign
 
 
 def _canon(obj: Any) -> str:
@@ -224,7 +224,6 @@ def run_detection(replica_entries: List[Dict[str, Any]],
                   lens_specs: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
     now = now if now is not None else time.time()
     by_pid = {e["primary_id"]: e for e in replica_entries}
-    replica_sids = {e["call_sid"] for e in replica_entries if e.get("call_sid")}
 
     # Scope: a replica witnesses a defined window of the primary stream. It can
     # only be held accountable for rows within that window -- rows outside its
@@ -260,6 +259,7 @@ def run_detection(replica_entries: List[Dict[str, Any]],
     extra: List[Dict[str, Any]] = []
     deep_verified = 0
     opened: Dict[int, Dict[str, Any]] = {}     # primary_id -> row, deep-verified
+    vouched_sids: Dict[int, Optional[str]] = {}  # primary_id -> the call_sid its hash covers
 
     settled = _settled_up_to(replica_entries, now, sla_seconds)
 
@@ -304,6 +304,18 @@ def run_detection(replica_entries: List[Dict[str, Any]],
                 diverge.append({"primary_id": p["id"], "sub": "payload_hash_mismatch",
                                 "detail": detail})
                 continue
+            # The slot's call_sid is sent in the clear beside the envelope. The
+            # submission record is held to it (3), so a row carrying the id of
+            # a job it is not about would hide that the job was dropped.
+            # An id only the row's unhashed column holds contradicts nothing,
+            # and answers for nothing either.
+            vouched_sids[p["id"]] = hashed_call_sid(row)
+            sealed_sid = vouched_sids[p["id"]] or row.get("call_sid")
+            if rep.get("call_sid") and rep["call_sid"] != sealed_sid:
+                diverge.append({"primary_id": p["id"], "sub": "call_sid_not_the_rows",
+                                "detail": f"the slot says {str(rep['call_sid'])[:100]!r}, the sealed "
+                                          f"row {None if sealed_sid is None else str(sealed_sid)[:100]!r}"})
+                continue
             # H4 -- cassette-snapshot forgery. The raw snapshot body is NOT part
             # of current_hash (only its cassette_hash digest is), so a snapshot
             # edited on the primary while cassette_hash/current_hash are left
@@ -329,6 +341,8 @@ def run_detection(replica_entries: List[Dict[str, Any]],
                           "sub": "extra_on_replica_absent_on_primary"})
 
     # 3) ICC: the customer's own submission record ------------------------
+    replica_sids = {vouched_sids.get(e["primary_id"], e.get("call_sid"))
+                    for e in replica_entries}
     # A row the feed calls young does not answer for a submission this side
     # made longer ago than the SLA: the record's time is the customer's own.
     missing_sids = {m.get("sid") for m in missing}

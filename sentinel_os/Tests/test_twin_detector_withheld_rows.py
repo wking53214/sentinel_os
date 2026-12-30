@@ -35,7 +35,7 @@ def _chain(*sids):
     rows, previous = [], "genesis"
     for i, sid in enumerate(sids, 1):
         row = {c: None for c in tc.SHIPPED_COLUMNS}
-        row.update(id=i, action_type="expected_wait", node="n", reason="r",
+        row.update(id=i, record_kind="legacy", action_type="expected_wait", node="n", reason="r",
                    data={"call_sid": sid} if sid else {}, previous_hash=previous)
         previous = row["current_hash"] = tc.recompute_current_hash(row)
         rows.append(row)
@@ -111,3 +111,46 @@ def test_a_young_row_does_not_answer_for_an_old_submission():
     assert [(m["sid"], m["sub"]) for m in late["missing"]] == [("J2", "present_on_primary_not_replica")]
     young = _detect(_replica(rows[:1]), feed, [("J2", NOW - 2)])
     assert young["verdict"] == "CLEAN" and len(young["pending"]) == 1
+
+
+@pytest.mark.parametrize("other", ["HEARTBEAT", None])
+def test_a_row_relabelled_with_a_dropped_jobs_id_does_not_answer_for_it(other):
+    rows = _chain("J1", other, "J3")                      # J2 never reached the ledger
+    record = [("J1", OLD), ("J2", OLD), ("J3", OLD)]
+    report = _detect(_replica(rows, labels={2: "J2"}), _feed(rows), record, deep=rows)
+    assert report["verdict"] == "FINDINGS"
+    assert [(d["primary_id"], d["sub"]) for d in report["diverge"]] == [(2, "call_sid_not_the_rows")]
+    assert [(m["sid"], m["sub"]) for m in report["missing"]] == [("J2", "absent_everywhere")]
+
+
+def test_an_id_only_the_unhashed_column_holds_answers_for_nothing():
+    rows = _chain("J1", None, "J3")
+    rows[1]["call_sid"] = "J2"                            # set on the primary, before sealing
+    replica, feed = _replica(rows, labels={2: "J2"}), _feed(rows)
+    feed[1]["call_sid"] = "J2"
+    assert _detect(replica, feed, deep=rows)["verdict"] == "CLEAN"
+    report = _detect(replica, feed, [("J1", OLD), ("J2", OLD)], deep=rows)
+    assert report["verdict"] == "FINDINGS" and [m["sid"] for m in report["missing"]] == ["J2"]
+
+
+def test_swapped_ids_are_two_findings_and_no_job_is_called_dropped():
+    rows = _chain("J1", "J2")
+    report = _detect(_replica(rows, labels={1: "J2", 2: "J1"}), _feed(rows),
+                     [("J1", OLD), ("J2", OLD)], deep=rows)
+    assert len(report["diverge"]) == 2 and report["missing"] == []
+
+
+def test_honest_ids_and_rows_without_one_match():
+    rows = _chain("J1", None, "J3")
+    report = _detect(_replica(rows), _feed(rows), [("J1", OLD), ("J3", OLD)], deep=rows)
+    assert report["verdict"] == "CLEAN" and report["counts"]["deep_verified"] == 3
+
+
+def test_the_hashed_id_is_read_from_the_body_each_kind_hashes():
+    blank = {c: None for c in tc.SHIPPED_COLUMNS}
+    held = {"call_sid": "J1"}
+    for kind in ("governance_decision", "recommendation_shadow_run", "recommendation_shadow_score"):
+        assert tc.hashed_call_sid({**blank, "record_kind": kind, "input_data": held}) == "J1"
+        assert tc.hashed_call_sid({**blank, "record_kind": kind, "call_sid": "J1"}) is None
+    assert tc.hashed_call_sid({**blank, "data": held}) == "J1"
+    assert tc.hashed_call_sid({**blank, "data": {}, "input_data": held}) is None
