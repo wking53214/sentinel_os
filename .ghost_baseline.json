@@ -9086,7 +9086,7 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/sentinel_os/run_mortgage_population.py",
+      "file": "sentinel_os/run_mortgage_population.py",
       "line_end": 197,
       "line_start": 114,
       "related_files": [],
@@ -9107,11 +9107,11 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py",
+      "file": "sentinel_os/governance/ledger_postgres.py",
       "line_end": 3249,
       "line_start": 3232,
       "related_files": [
-        "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py"
+        "sentinel_os/governance/ledger_postgres.py"
       ],
       "snippet": null
     },
@@ -9130,11 +9130,11 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py",
+      "file": "sentinel_os/governance/ledger_postgres.py",
       "line_end": 370,
       "line_start": 370,
       "related_files": [
-        "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py:402-402"
+        "sentinel_os/governance/ledger_postgres.py:402-402"
       ],
       "snippet": null
     },
@@ -9153,11 +9153,11 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py",
+      "file": "sentinel_os/governance/ledger_postgres.py",
       "line_end": 603,
       "line_start": 603,
       "related_files": [
-        "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py:615-615"
+        "sentinel_os/governance/ledger_postgres.py:615-615"
       ],
       "snippet": null
     },
@@ -9176,11 +9176,11 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py",
+      "file": "sentinel_os/governance/ledger_postgres.py",
       "line_end": 804,
       "line_start": 804,
       "related_files": [
-        "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py:811-811"
+        "sentinel_os/governance/ledger_postgres.py:811-811"
       ],
       "snippet": null
     },
@@ -9199,11 +9199,11 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py",
+      "file": "sentinel_os/governance/ledger_postgres.py",
       "line_end": 937,
       "line_start": 937,
       "related_files": [
-        "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py:978-978"
+        "sentinel_os/governance/ledger_postgres.py:978-978"
       ],
       "snippet": null
     },
@@ -9222,11 +9222,11 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py",
+      "file": "sentinel_os/governance/ledger_postgres.py",
       "line_end": 1033,
       "line_start": 1033,
       "related_files": [
-        "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py:1035-1035"
+        "sentinel_os/governance/ledger_postgres.py:1035-1035"
       ],
       "snippet": null
     },
@@ -9245,11 +9245,11 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py",
+      "file": "sentinel_os/governance/ledger_postgres.py",
       "line_end": 1117,
       "line_start": 1117,
       "related_files": [
-        "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py:1068-1068"
+        "sentinel_os/governance/ledger_postgres.py:1068-1068"
       ],
       "snippet": null
     },
@@ -9268,11 +9268,11 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py",
+      "file": "sentinel_os/governance/ledger_postgres.py",
       "line_end": 1170,
       "line_start": 1170,
       "related_files": [
-        "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py:1173-1173"
+        "sentinel_os/governance/ledger_postgres.py:1173-1173"
       ],
       "snippet": null
     },
@@ -9291,11 +9291,11 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py",
+      "file": "sentinel_os/governance/ledger_postgres.py",
       "line_end": 1179,
       "line_start": 1179,
       "related_files": [
-        "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py:1182-1182"
+        "sentinel_os/governance/ledger_postgres.py:1182-1182"
       ],
       "snippet": null
     },
@@ -9314,12 +9314,12 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py",
+      "file": "sentinel_os/governance/ledger_postgres.py",
       "line_end": 1278,
       "line_start": 1278,
       "related_files": [
-        "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py:1280-1280",
-        "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py:1287-1287"
+        "sentinel_os/governance/ledger_postgres.py:1280-1280",
+        "sentinel_os/governance/ledger_postgres.py:1287-1287"
       ],
       "snippet": null
     },
@@ -9338,11 +9338,11 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py",
+      "file": "sentinel_os/governance/ledger_postgres.py",
       "line_end": 1388,
       "line_start": 1388,
       "related_files": [
-        "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py:1391-1391"
+        "sentinel_os/governance/ledger_postgres.py:1391-1391"
       ],
       "snippet": null
     },
@@ -9361,11 +9361,11 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py",
+      "file": "sentinel_os/governance/ledger_postgres.py",
       "line_end": 1400,
       "line_start": 1400,
       "related_files": [
-        "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py:1401-1401"
+        "sentinel_os/governance/ledger_postgres.py:1401-1401"
       ],
       "snippet": null
     },
@@ -9384,11 +9384,11 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py",
+      "file": "sentinel_os/governance/ledger_postgres.py",
       "line_end": 1486,
       "line_start": 1486,
       "related_files": [
-        "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py:1487-1487"
+        "sentinel_os/governance/ledger_postgres.py:1487-1487"
       ],
       "snippet": null
     },
@@ -9407,11 +9407,11 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py",
+      "file": "sentinel_os/governance/ledger_postgres.py",
       "line_end": 1577,
       "line_start": 1577,
       "related_files": [
-        "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py:1583-1583"
+        "sentinel_os/governance/ledger_postgres.py:1583-1583"
       ],
       "snippet": null
     },
@@ -9430,12 +9430,12 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py",
+      "file": "sentinel_os/governance/ledger_postgres.py",
       "line_end": 1784,
       "line_start": 1784,
       "related_files": [
-        "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py:1788-1788",
-        "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py:1792-1792"
+        "sentinel_os/governance/ledger_postgres.py:1788-1788",
+        "sentinel_os/governance/ledger_postgres.py:1792-1792"
       ],
       "snippet": null
     },
@@ -9454,13 +9454,13 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py",
+      "file": "sentinel_os/governance/ledger_postgres.py",
       "line_end": 1902,
       "line_start": 1902,
       "related_files": [
-        "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py:1905-1905",
-        "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py:1909-1909",
-        "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py:1911-1911"
+        "sentinel_os/governance/ledger_postgres.py:1905-1905",
+        "sentinel_os/governance/ledger_postgres.py:1909-1909",
+        "sentinel_os/governance/ledger_postgres.py:1911-1911"
       ],
       "snippet": null
     },
@@ -9479,11 +9479,11 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py",
+      "file": "sentinel_os/governance/ledger_postgres.py",
       "line_end": 2796,
       "line_start": 2796,
       "related_files": [
-        "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py:2813-2813"
+        "sentinel_os/governance/ledger_postgres.py:2813-2813"
       ],
       "snippet": null
     },
@@ -9502,11 +9502,11 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py",
+      "file": "sentinel_os/governance/ledger_postgres.py",
       "line_end": 2833,
       "line_start": 2822,
       "related_files": [
-        "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py:2845-2856"
+        "sentinel_os/governance/ledger_postgres.py:2845-2856"
       ],
       "snippet": null
     },
@@ -9525,11 +9525,11 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py",
+      "file": "sentinel_os/governance/ledger_postgres.py",
       "line_end": 2823,
       "line_start": 2823,
       "related_files": [
-        "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py:2846-2846"
+        "sentinel_os/governance/ledger_postgres.py:2846-2846"
       ],
       "snippet": null
     },
@@ -9548,13 +9548,13 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py",
+      "file": "sentinel_os/governance/ledger_postgres.py",
       "line_end": 3031,
       "line_start": 3031,
       "related_files": [
-        "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py:3036-3036",
-        "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py:3042-3042",
-        "/home/wking53214/sentinel_os/sentinel_os/governance/ledger_postgres.py:3049-3049"
+        "sentinel_os/governance/ledger_postgres.py:3036-3036",
+        "sentinel_os/governance/ledger_postgres.py:3042-3042",
+        "sentinel_os/governance/ledger_postgres.py:3049-3049"
       ],
       "snippet": null
     },
@@ -9573,7 +9573,7 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/README.md",
+      "file": "README.md",
       "line_end": 1001,
       "line_start": 1001,
       "related_files": [],
@@ -9594,7 +9594,7 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/docs/CHANGELOG.md",
+      "file": "docs/CHANGELOG.md",
       "line_end": 173,
       "line_start": 173,
       "related_files": [],
@@ -9615,7 +9615,7 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/docs/pass3/SENTINEL_OS_05_INVESTOR_SYSTEM_BRIEF_v3.md",
+      "file": "docs/pass3/SENTINEL_OS_05_INVESTOR_SYSTEM_BRIEF_v3.md",
       "line_end": 62,
       "line_start": 62,
       "related_files": [],
@@ -9636,7 +9636,7 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/docs/pass3/SENTINEL_OS_07_INVESTOR_PITCH_DECK_STRUCTURE_v3.md",
+      "file": "docs/pass3/SENTINEL_OS_07_INVESTOR_PITCH_DECK_STRUCTURE_v3.md",
       "line_end": 54,
       "line_start": 54,
       "related_files": [],
@@ -9657,7 +9657,7 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/docs/pass3/SENTINEL_OS_07_INVESTOR_PITCH_DECK_STRUCTURE_v3.md",
+      "file": "docs/pass3/SENTINEL_OS_07_INVESTOR_PITCH_DECK_STRUCTURE_v3.md",
       "line_end": 209,
       "line_start": 209,
       "related_files": [],
@@ -9678,7 +9678,7 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/docs/pass3/SENTINEL_OS_09_DOCUMENTATION_INTEGRITY_REVIEW_v3.md",
+      "file": "docs/pass3/SENTINEL_OS_09_DOCUMENTATION_INTEGRITY_REVIEW_v3.md",
       "line_end": 70,
       "line_start": 70,
       "related_files": [],
@@ -9699,7 +9699,7 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/docs/sentinel-os-status-v1.md",
+      "file": "docs/sentinel-os-status-v1.md",
       "line_end": 24,
       "line_start": 24,
       "related_files": [],
@@ -9720,7 +9720,7 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/sentinel_os/COMPLIANCE.md",
+      "file": "sentinel_os/COMPLIANCE.md",
       "line_end": 28,
       "line_start": 28,
       "related_files": [],
@@ -9741,7 +9741,7 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/sentinel_os/roadster_breakers_verification_report_v1.md",
+      "file": "sentinel_os/roadster_breakers_verification_report_v1.md",
       "line_end": 22,
       "line_start": 22,
       "related_files": [],
@@ -9762,7 +9762,7 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/sentinel_os/roadster_breakers_verification_report_v1.md",
+      "file": "sentinel_os/roadster_breakers_verification_report_v1.md",
       "line_end": 58,
       "line_start": 58,
       "related_files": [],
@@ -9783,7 +9783,7 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/sentinel_os/roadster_breakers_verification_report_v1.md",
+      "file": "sentinel_os/roadster_breakers_verification_report_v1.md",
       "line_end": 59,
       "line_start": 59,
       "related_files": [],
@@ -9804,7 +9804,7 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/sentinel_os/roadster_breakers_verification_report_v1.md",
+      "file": "sentinel_os/roadster_breakers_verification_report_v1.md",
       "line_end": 92,
       "line_start": 92,
       "related_files": [],
@@ -9825,7 +9825,7 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/sentinel_os/governance_harness.py",
+      "file": "sentinel_os/governance_harness.py",
       "line_end": 321,
       "line_start": 184,
       "related_files": [],
@@ -9846,11 +9846,11 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/sentinel_os/governance_harness.py",
+      "file": "sentinel_os/governance_harness.py",
       "line_end": 232,
       "line_start": 232,
       "related_files": [
-        "/home/wking53214/sentinel_os/sentinel_os/governance_harness.py:213-213"
+        "sentinel_os/governance_harness.py:213-213"
       ],
       "snippet": null
     },
@@ -9869,7 +9869,7 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/README.md",
+      "file": "README.md",
       "line_end": 1001,
       "line_start": 1001,
       "related_files": [],
@@ -9890,7 +9890,7 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/docs/CHANGELOG.md",
+      "file": "docs/CHANGELOG.md",
       "line_end": 173,
       "line_start": 173,
       "related_files": [],
@@ -9911,7 +9911,7 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/docs/pass3/SENTINEL_OS_05_INVESTOR_SYSTEM_BRIEF_v3.md",
+      "file": "docs/pass3/SENTINEL_OS_05_INVESTOR_SYSTEM_BRIEF_v3.md",
       "line_end": 62,
       "line_start": 62,
       "related_files": [],
@@ -9932,7 +9932,7 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/docs/pass3/SENTINEL_OS_07_INVESTOR_PITCH_DECK_STRUCTURE_v3.md",
+      "file": "docs/pass3/SENTINEL_OS_07_INVESTOR_PITCH_DECK_STRUCTURE_v3.md",
       "line_end": 54,
       "line_start": 54,
       "related_files": [],
@@ -9953,7 +9953,7 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/docs/pass3/SENTINEL_OS_07_INVESTOR_PITCH_DECK_STRUCTURE_v3.md",
+      "file": "docs/pass3/SENTINEL_OS_07_INVESTOR_PITCH_DECK_STRUCTURE_v3.md",
       "line_end": 209,
       "line_start": 209,
       "related_files": [],
@@ -9974,7 +9974,7 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/docs/pass3/SENTINEL_OS_09_DOCUMENTATION_INTEGRITY_REVIEW_v3.md",
+      "file": "docs/pass3/SENTINEL_OS_09_DOCUMENTATION_INTEGRITY_REVIEW_v3.md",
       "line_end": 70,
       "line_start": 70,
       "related_files": [],
@@ -9995,7 +9995,7 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/docs/sentinel-os-status-v1.md",
+      "file": "docs/sentinel-os-status-v1.md",
       "line_end": 24,
       "line_start": 24,
       "related_files": [],
@@ -10016,7 +10016,7 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/sentinel_os/COMPLIANCE.md",
+      "file": "sentinel_os/COMPLIANCE.md",
       "line_end": 28,
       "line_start": 28,
       "related_files": [],
@@ -10037,7 +10037,7 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/sentinel_os/roadster_breakers_verification_report_v1.md",
+      "file": "sentinel_os/roadster_breakers_verification_report_v1.md",
       "line_end": 22,
       "line_start": 22,
       "related_files": [],
@@ -10058,7 +10058,7 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/sentinel_os/roadster_breakers_verification_report_v1.md",
+      "file": "sentinel_os/roadster_breakers_verification_report_v1.md",
       "line_end": 58,
       "line_start": 58,
       "related_files": [],
@@ -10079,7 +10079,7 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/sentinel_os/roadster_breakers_verification_report_v1.md",
+      "file": "sentinel_os/roadster_breakers_verification_report_v1.md",
       "line_end": 59,
       "line_start": 59,
       "related_files": [],
@@ -10100,7 +10100,7 @@
     "disposition": null,
     "disposition_note": "",
     "evidence": {
-      "file": "/home/wking53214/sentinel_os/sentinel_os/roadster_breakers_verification_report_v1.md",
+      "file": "sentinel_os/roadster_breakers_verification_report_v1.md",
       "line_end": 92,
       "line_start": 92,
       "related_files": [],
