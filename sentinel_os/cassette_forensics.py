@@ -19,7 +19,8 @@ it matches the cassette hash stored in the chain.
 
 import json
 import hashlib
-import inspect
+import sys
+from pathlib import Path
 from typing import Any, Dict
 
 
@@ -76,24 +77,76 @@ _GOVERNANCE_CODE_MODULES = (
     "contract_egress",
     "contract_retention",
     "contract_attestation",
+    # Scope 2: the files that make the approve or refuse call. The governor
+    # (its instruction, which model it asks, any failure means refuse) and the
+    # fence around what it is sent; the harness (the trigger comparison, and
+    # only a true "safe" approves); the count the trigger is compared with; and
+    # the conservation boundary every governed decision must pass.
+    #
+    # Left out on purpose: governance/ledger_postgres.py, which is storage code
+    # that changes often. Also outside, as anything not named here is: the rest
+    # of the worker, the rest of the conservation package, epistemic/dit_gate.py,
+    # installed libraries, settings, and the AI model itself. COMPLIANCE.md says so.
+    "governance_decider",
+    "governor_injection_defense",
+    "governance_harness",
+    "issue_count",
+    "conservation.boundary",
 )
 
 
-def _module_source_or_marker(module_name: str) -> str:
-    """Return a module's source, or an explicit unavailable-marker string.
+# Which list the hash covers, for the reader of an old row: the binding rows do
+# not carry it, the version labels do (COMPLIANCE.md, "Fingerprint scope").
+#   1  every module above down to contract_attestation
+#   2  scope 1 plus the files that make the approve or refuse call
+CODE_HASH_SCOPE = 2
 
-    Never raises: if a module can't be located or read, the marker (which
-    includes the module name) is hashed instead. That makes an unreadable
-    dependency a VISIBLE, deterministic change in the code hash rather than a
-    crash in the decision path -- fail-closed for the hash, since a decision
-    whose code can't be hashed must not silently hash as if the code were fine.
+_KERNEL_DIR = Path(__file__).resolve().parent
+
+
+class CodeHashError(RuntimeError):
+    """A file the code hash covers cannot be read, or is not the file that runs."""
+
+
+def _source_text(module_name: str, path: Path, loaded: Any) -> str:
+    """The source text of one covered module, read from disk.
+
+    Read as text and never through an import: a module that fails to import
+    here would leave its later edits invisible. Raises CodeHashError when the
+    file cannot be read, or when the module already loaded under that name came
+    from somewhere else (a compiled-only copy, another directory), because the
+    hash would then describe code that is not the code that runs.
     """
     try:
-        import importlib
-        module = importlib.import_module(module_name)
-        return inspect.getsource(module)
-    except Exception as exc:  # noqa: BLE001 -- any failure becomes a marker
-        return f"<<UNAVAILABLE_MODULE:{module_name}:{type(exc).__name__}>>"
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise CodeHashError(
+            f"the source of {module_name} cannot be read at {path} "
+            f"({type(exc).__name__}). Its code hash would not describe the code that "
+            f"runs, so nothing is bound. Restore the file.") from exc
+    running = getattr(loaded, "__file__", None)
+    if running is not None and not Path(running).resolve().samefile(path):
+        raise CodeHashError(
+            f"{module_name} runs from {running}, and the code hash covers {path}. "
+            f"Nothing is bound until they are the same file.")
+    return text
+
+
+def _covered_source(module_name: str) -> str:
+    path = _KERNEL_DIR.joinpath(*module_name.split(".")).with_suffix(".py")
+    return _source_text(module_name, path, sys.modules.get(module_name))
+
+
+def _cassette_source(cassette_obj: Any) -> str:
+    module_name = type(cassette_obj).__module__
+    module = sys.modules.get(module_name)
+    running = getattr(module, "__file__", None)
+    if running is None or not str(running).endswith(".py"):
+        raise CodeHashError(
+            f"the cassette {type(cassette_obj).__name__} comes from {module_name}, which "
+            f"has no readable source file ({running}). Its decision code cannot be "
+            f"hashed, so nothing is bound.")
+    return _source_text(module_name, Path(running), module)
 
 
 def compute_cassette_code_hash(cassette_obj: Any) -> str:
@@ -110,24 +163,16 @@ def compute_cassette_code_hash(cassette_obj: Any) -> str:
     Order is fixed and the concrete module is labeled, so the digest is
     reproducible and diff-attributable.
 
-    Fail-closed: unreadable source becomes an explicit marker in the hashed
-    text (see _module_source_or_marker), never an exception in the caller.
+    Fail-closed: a covered file that cannot be read raises CodeHashError, so a
+    cassette or lens whose code cannot be hashed is not bound.
     """
-    parts = []
-
-    # The concrete cassette module (e.g. ivr_cassette). Prefer the module that
-    # actually defines the object's class, so a subclass hashes its own file.
-    try:
-        concrete_module = type(cassette_obj).__module__
-        concrete_src = inspect.getsource(inspect.getmodule(cassette_obj))
-    except Exception as exc:  # noqa: BLE001
-        concrete_module = getattr(type(cassette_obj), "__module__", "<unknown>")
-        concrete_src = f"<<UNAVAILABLE_CASSETTE_SOURCE:{concrete_module}:{type(exc).__name__}>>"
-    parts.append(f"# module: {concrete_module}\n{concrete_src}")
+    # The concrete cassette module (e.g. ivr_cassette): the module that defines
+    # the object's class, so a subclass hashes its own file.
+    parts = [f"# module: {type(cassette_obj).__module__}\n{_cassette_source(cassette_obj)}"]
 
     # The declared shared governance code, in fixed order.
     for mod in _GOVERNANCE_CODE_MODULES:
-        parts.append(f"# module: {mod}\n{_module_source_or_marker(mod)}")
+        parts.append(f"# module: {mod}\n{_covered_source(mod)}")
 
     combined = "\n\n".join(parts)
     return hashlib.sha256(combined.encode("utf-8")).hexdigest()

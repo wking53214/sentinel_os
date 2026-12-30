@@ -63,7 +63,6 @@ from cassette_capabilities import (
     CAPABILITY_TELEPHONY_INGEST,
     CapabilityError,
 )
-from canonical_fields import DECISION_WRITER_IDENTITY
 from cassette_forensics import (
     compute_cassette_code_hash,
     compute_cassette_hash,
@@ -158,7 +157,8 @@ class GovernanceHarness:
     def __init__(self, config: Dict[str, Any], cassette: Cassette,
                 require_cassette_binding: bool = True,
                 decider: Optional[GovernanceDecider] = None,
-                regulatory_deck: Optional[RegulatoryDeck] = None):
+                regulatory_deck: Optional[RegulatoryDeck] = None,
+                service_identity: Optional[str] = None):
         self._refuse_if_telephony(cassette)
         validate_cassette(cassette)
 
@@ -178,6 +178,11 @@ class GovernanceHarness:
         # regulatory screening, byte-identical to every caller that
         # doesn't opt in.
         self.regulatory_deck = regulatory_deck
+        # The name of the program running this harness ("sentinel_worker:
+        # mortgage"), put on every decision row as authorized_by so the
+        # ledger signs the row. It names a program, not a person: nobody
+        # signed off. None leaves decision rows unnamed and unsigned.
+        self.service_identity = service_identity
         # One breaker PER dependency, never shared (F-A): Claude trouble must
         # not trip Postgres protection or the reverse. Held by this harness,
         # so each harness (worker process) has its own pair.
@@ -196,6 +201,8 @@ class GovernanceHarness:
             )
         if self.ledger is not None:
             self._bind_current_cassette()
+            if service_identity:
+                self.ledger.require_signed_decisions(service_identity)
 
     # ---- construction/swap: the telephony door ----
 
@@ -311,6 +318,21 @@ class GovernanceHarness:
             try:
                 governed = self.regulatory_deck.judge(self.cassette, episode)
             except RegulatoryBlock as exc:
+                # A refusal like any other: its decision row is written before
+                # the caller hears of it, or the caller hears of the failure.
+                reasoning = f"regulatory_block: lens '{exc.lens_identity}' ({exc.regulation})"
+                recorded = self.ledger is not None
+                if recorded:
+                    extra = {}
+                    if observed_events:
+                        extra["observed_events"] = observed_events
+                    if replaces_hash is not None:
+                        extra["replaces_hash"] = replaces_hash
+                    self._write_decision(
+                        episode, params, issue_count,
+                        {"safe": False, "reasoning": reasoning,
+                         "model_identity": None, "cost": None},
+                        live_lenses=exc.annotations, **extra)
                 return {
                     "episode_id": episode.episode_id,
                     "cassette_version": params.cassette_version,
@@ -322,8 +344,8 @@ class GovernanceHarness:
                     "governed": True,
                     "governance_approved": False,
                     "governance_blocked": True,
-                    "reasoning": (f"regulatory_block: lens '{exc.lens_identity}' "
-                                 f"({exc.regulation})"),
+                    "reasoning": reasoning,
+                    "decision_recorded": recorded,
                     "regulatory_findings": [f.as_dict() for f in exc.findings],
                     "ledger_bound": self.ledger is not None,
                 }
@@ -531,9 +553,7 @@ class GovernanceHarness:
             ai_cost=decision.get("cost"),
             outcome_obligation=self._outcome_obligation_declaration(),
             replaces_hash=replaces_hash,
-            # The ledger signs a claim, so a decision that claims no one is
-            # never signed, and a forged one looks the same as a real one.
-            authorized_by=DECISION_WRITER_IDENTITY,
+            authorized_by=self.service_identity,
         )
 
         # MANDATORY CONSERVATION BOUNDARY: verify episode -> judgment as a

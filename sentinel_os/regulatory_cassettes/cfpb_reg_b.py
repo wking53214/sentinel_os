@@ -281,7 +281,10 @@ class CFPBRegBLens(RegulatoryCassette):
     def __init__(self, block_on_placeholder: bool = False,
                  enable_input_authorization_tier_screen: bool = False,
                  enable_narrative_legitimacy_screen: bool = False,
-                 version: str = "1.0.0"):
+                 version: str = "1.0.1"):
+        # 1.0.0 -> 1.0.1: the shared code-hash surface moved (fingerprint scope
+        # 2, see any cassette's version comments), and a ledger that bound this
+        # lens as 1.0.0 would refuse it. What the lens screens is UNCHANGED.
         self._block_on_placeholder = bool(block_on_placeholder)
         self._enable_tier_screen = bool(enable_input_authorization_tier_screen)
         self._enable_narrative_screen = bool(enable_narrative_legitimacy_screen)

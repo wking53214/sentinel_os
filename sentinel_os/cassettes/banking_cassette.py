@@ -122,7 +122,13 @@ class BankingCassette(Cassette, RoutingTopology, SelfHealing):
             # material keeps the request apart) and regulatory_deck.py (step 57:
             # records_every_decision), so the code hash moved under 2.0.6. This
             # cassette's own behaviour is UNCHANGED.
-            version="2.0.7",
+            # 2.0.7 -> 2.0.8: the code hash now covers more (fingerprint scope 2:
+            # the governor, its input fence, the harness, the issue count and
+            # the conservation boundary; COMPLIANCE.md, "Fingerprint scope"),
+            # and two files already covered changed, regulatory_deck.py and
+            # regulatory_cassette_interface.py (a lens block is recorded as a
+            # decision). This cassette's own behaviour is UNCHANGED.
+            version="2.0.8",
             description="Financial services & banking",
             domain="banking"
         )

@@ -166,6 +166,7 @@ def test_an_empty_ledger_reports_every_floor_key():
 
     ledger = PostgreSQLLedger.__new__(PostgreSQLLedger)
     ledger.pool = _Pool()
+    ledger._append_only_problems = lambda cursor: []  # no database to read the locks from
     report = ledger.verify_chain(mode="audit")
     assert report["ok"] is True and report["entries"] == 0
     assert {key: report[key] for key in ("unscreened", "unevidenced", "downgraded")} == {

@@ -412,7 +412,8 @@ def _ingress_pause(q: TransmissionQueue) -> None:
 def submit_call(call: CallSubmission, q: TransmissionQueue = Depends(get_queue)) -> Dict[str, Any]:
     """Accept a Twilio-style call record and enqueue it.
 
-    Returns 202 the moment the job is durably in the queue — enqueue() is a
+    Returns 202 the moment the job is in the queue (as durable as the Redis
+    behind it: DEPLOYMENT.md, "The queue"): enqueue() is a
     single atomic Lua script, and this handler does not return until it has.
     job_id == sid, and enqueue is idempotent on it: a client retry of the
     same submission gets the SAME job (deduped=true, current status echoed),

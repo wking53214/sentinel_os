@@ -170,9 +170,11 @@ Detection runs entirely on customer-side inputs: the replica (via receiver API),
 A replica witnesses a **defined window** of the primary stream. It can only be held accountable for rows *within* that window. The window is a `(lo, hi)` range of `primary_id`:
 
 - If the caller supplies a range, that is the window.
-- Otherwise the window defaults to the replica's own `min..max` synced `primary_id` span.
+- Otherwise it runs from the replica's oldest synced row to the newest row on either side: the replica's newest or the primary feed's newest, whichever is later.
 
-Rows **outside** the window are not "missing" — they are not-yet-covered (before the replica's first synced row) or future (after its last). This is deliberate and it is why the completeness layer of §6.4 exists: an omission at the very **edge** of the stream falls outside the window by construction, and is caught not by the feed comparison but by the operator-independent submission-record cross-check. Within-window gaps are caught by the feed comparison; edge and pre-ledger omissions are caught by the ICC. The two layers together close the gap either layer alone would leave.
+A row the primary holds that is newer than the replica's newest is inside the window: PENDING while it is younger than the SLA, MISSING after it, so a feed that stopped, or rows held back at the end of it, show without a submission record. The report also names such rows in `beyond_replica: {rows, first, last}` (null when there are none), and the command line prints a warning. (Until 2026-12-30 the window ended at the replica's own newest row and these rows were left out of the comparison.)
+
+Rows before the replica's first synced row are outside the window: not-yet-covered, not "missing". Those, and rows dropped before they were ever chained, are why the completeness layer of §6.4 exists.
 
 The covered window is reported in every detection result as `covered_window: {lo, hi}`.
 
@@ -205,7 +207,7 @@ Over the replica's own entries ordered by `primary_id`: for consecutive rows who
 For each submission-record entry whose `sid` is not on the replica:
 
 - if the `sid` **is** on the primary feed → `present_on_primary_not_replica` (a ship/replication gap),
-- if the `sid` is **not** on the primary feed → `absent_everywhere` (dropped before the ledger).
+- if the `sid` is **not** on the primary feed → `absent_everywhere` (dropped before the ledger). The whole feed is read for this, not only the window.
 
 Age vs SLA decides PENDING vs MISSING as elsewhere. The ICC is what lets a customer state "every call I accepted is accounted for" rather than only "the ledger I was shown is internally consistent." Verified by `test_forced_omission_caught_by_icc`, including the `absent_everywhere` (ghost submission) case.
 
@@ -358,7 +360,7 @@ Because shipper and worker are out-of-band, a dead replica, a full sync queue, o
 
 | Layer | Anchored in | Catches | Blind to |
 |---|---|---|---|
-| Feed comparison (§6.2) | primary hash feed | within-window alteration and drop | rows dropped before the ledger; edge omissions outside the window |
+| Feed comparison (§6.2) | primary hash feed | within-window alteration and drop | rows dropped before the ledger; rows before the replica's first |
 | ICC (§6.4) | customer submission record | any submitted `sid` absent from the replica, incl. pre-ledger drops | anything the customer never recorded at submission |
 
 Neither alone is sufficient; together they close the gap.
