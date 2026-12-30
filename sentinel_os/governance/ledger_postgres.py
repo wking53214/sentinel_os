@@ -904,6 +904,18 @@ class PostgreSQLLedger:
                         ON ledger_entries ((input_data->>'event_id'))
                         WHERE record_kind = 'observed_event';
                 """)
+            # Finds an earlier copy of a finding (record_regulatory_disclosure).
+            cursor.execute(
+                "SELECT 1 FROM pg_indexes WHERE schemaname = 'public' "
+                "AND tablename = 'ledger_entries' "
+                "AND indexname = 'idx_regulatory_disclosure_subject';"
+            )
+            if cursor.fetchone() is None:
+                cursor.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_regulatory_disclosure_subject
+                        ON ledger_entries ((data->>'subject'))
+                        WHERE record_kind = 'regulatory_disclosure';
+                """)
             # Episode uniqueness backstop, same posture as the two above:
             # append_decision refuses a duplicate under its lock (see
             # _decision_block); these indexes catch any writer that skips
@@ -2603,6 +2615,30 @@ class PostgreSQLLedger:
         try:
             cursor = conn.cursor()
             cursor.execute("SELECT pg_advisory_xact_lock(hashtext('ledger_entries'))")
+            # A job can be delivered more than once and its findings are
+            # written before its decision, so the same finding on the same
+            # subject by the same lens is recorded once.
+            cursor.execute("""
+                SELECT current_hash FROM ledger_entries
+                WHERE record_kind = 'regulatory_disclosure'
+                  AND data->>'subject' = %s AND data->>'check' = %s
+                  AND data->>'action' = %s AND data->>'regulation' = %s
+                  AND cassette_version = %s AND decision_output = %s::jsonb
+                ORDER BY id LIMIT 1
+            """, (str(subject_id), str(check), action, str(regulation),
+                  cassette_version, json.dumps(finding)))
+            recorded = cursor.fetchone()
+            if recorded:
+                conn.rollback()
+                return {
+                    "status": "already_recorded",
+                    "cassette_version": cassette_version,
+                    "regulation": str(regulation),
+                    "check": str(check),
+                    "action": action,
+                    "subject": str(subject_id),
+                    "current_hash": recorded[0],
+                }
             cursor.execute("""
                 SELECT current_hash FROM ledger_entries ORDER BY id DESC LIMIT 1
             """)
