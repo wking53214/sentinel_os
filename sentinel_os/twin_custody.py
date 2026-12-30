@@ -47,7 +47,8 @@ import base64
 import hashlib
 import json
 import os
-from typing import Any, Dict, List, Optional, Tuple
+import uuid
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 # Same contract the primary ledger uses to add optional fields to the hash.
 # Importing it (rather than re-listing the fields here) is what guarantees the
@@ -796,7 +797,7 @@ def write_head_anchor(path: str, head: str, entries: int, key: bytes,
     """Write the anchor atomically (temp file, then rename) so a reader never
     sees a torn anchor. Returns the anchor as written."""
     anchor = build_head_anchor(head, entries, key, sealed_at, name)
-    tmp = f"{path}.tmp.{os.getpid()}"
+    tmp = f"{path}.tmp.{uuid.uuid4().hex}"  # not the pid: threads, and containers, share it
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(anchor, fh, indent=2, sort_keys=True)
         fh.write("\n")
@@ -848,8 +849,18 @@ def verify_head_anchor(anchor: Dict[str, Any], keys: Any) -> Tuple[str, Optional
 
 def check_head_anchor(rows: List[Dict[str, Any]], anchor: Dict[str, Any],
                       keys: Any) -> Optional[Tuple[Any, str, str]]:
-    """Compare a chain (rows in id order, each with id and current_hash) to
-    its anchor. None when the anchored head is a prefix of the chain; else
+    """check_anchored_position over a chain held in memory (rows in id order,
+    each with id and current_hash)."""
+    return check_anchored_position(anchor, keys, len(rows),
+                                   rows[-1] if rows else None, lambda n: rows[n - 1])
+
+
+def check_anchored_position(anchor: Dict[str, Any], keys: Any, count: int,
+                            last: Optional[Dict[str, Any]],
+                            row_at: Callable[[int], Dict[str, Any]],
+                            ) -> Optional[Tuple[Any, str, str]]:
+    """Compare a chain of `count` rows, whose newest is `last` and whose n-th
+    in id order is row_at(n), to its anchor. None when the anchored head is a prefix of the chain; else
     (row id, TRUNCATED, detail). Rows appended after the anchor was sealed
     are expected; fewer rows than anchored, or a different hash at the
     anchored position, means the chain was cut or rebuilt. An anchor that
@@ -861,11 +872,11 @@ def check_head_anchor(rows: List[Dict[str, Any]], anchor: Dict[str, Any],
     entries = int(anchor.get("entries") or 0)
     if entries <= 0:
         return None
-    if len(rows) < entries:
-        return (rows[-1].get("id") if rows else None, VIOLATION_TRUNCATED,
-                f"the chain holds {len(rows)} row(s) but the anchor sealed "
-                f"{entries}; {entries - len(rows)} row(s) are missing from the tail")
-    at = rows[entries - 1]
+    if count < entries:
+        return (last.get("id") if last else None, VIOLATION_TRUNCATED,
+                f"the chain holds {count} row(s) but the anchor sealed "
+                f"{entries}; {entries - count} row(s) are missing from the tail")
+    at = row_at(entries)
     if at.get("current_hash") != anchor.get("head"):
         return (at.get("id"), VIOLATION_TRUNCATED,
                 f"the anchored head {str(anchor.get('head'))[:16]}.. is not the hash at "

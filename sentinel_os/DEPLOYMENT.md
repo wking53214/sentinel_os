@@ -23,7 +23,7 @@
 | `ICEBERG_LEDGER_ATTESTATION_KEYS_RETIRED` / `..._RETIRED_FILE` | unset | Keys the operator has deliberately stopped trusting (suspected compromise / policy sunset). Rows they signed verify as `retired_key`, which is a `verify_chain` violation only under enforcement. |
 | `ICEBERG_LEDGER_ATTESTATION_DEV_OVERRIDE` | unset | Dev-only. When truthy, attestation is not enforced: the ledger starts without a key, accountable claims are written unsigned, no `attestation_policy` marker is appended, and a loud warning is printed at startup. With `FORTRESS_ENV=production` the ledger refuses to start with it set, and the attestation check ignores it. |
 | `ICEBERG_LEDGER_REQUIRE_ATTESTATION` | (on) | Kept for compatibility. Enforcement is on by default: an unsigned `authorized_by` claim is refused, the ledger refuses to start without a signing key, a `retired_key` row is a `verify_chain` violation. A falsy value is ignored (with a warning); only the override above switches enforcement off. |
-| `ICEBERG_LEDGER_ANCHOR_PATH` | unset | Where the ledger seals its head hash and row count after every append (TACK Layer 5). Outside the database, on a path the ledger service cannot reach; the compose profile mounts it on the worker only. Verified writable at boot when set. **Required** when `FORTRESS_ENV=production`: the ledger refuses to start without it, because with no anchor an emptied ledger verifies OK. Deleting the rows and the anchor file together is still not caught; that needs an anchor kept off the host. |
+| `ICEBERG_LEDGER_ANCHOR_PATH` | unset | Where the ledger seals its head hash and row count after every append (TACK Layer 5). Outside the database, on a path the ledger service cannot reach; the compose profile mounts it on the worker only. Verified writable at boot when set. The writer compares the file with the ledger at every start and before every new seal; when they disagree it leaves the file alone and stops (see "When the ledger and its anchor disagree"). One path per ledger: never point two environments at the same file. **Required** when `FORTRESS_ENV=production`: the ledger refuses to start without it, because with no anchor an emptied ledger verifies OK. Deleting the rows and the anchor file together is still not caught; that needs an anchor kept off the host. |
 | `TWIN_CUSTOMER_KEYS_FILE` | unset | Path to a JSON object that maps each twin replica id to its customer's Ed25519 public key (base64). Only ids listed here can register with the twin receiver. Unset, missing, unreadable or malformed means every registration is refused. Reread on every registration, so adding a customer needs no restart. |
 | `TWIN_RECEIVER_REGISTRATION_SECRET` | unset | Operator secret sent as a Bearer token on `POST /replica/{id}/register`. Unset refuses every registration with 503; a wrong token gets 401. Generate a long random value (for example `openssl rand -hex 32`) and keep it out of source control. |
 | `INGRESS_HOST` / `INGRESS_PORT` / `INGRESS_WORKERS` | `0.0.0.0` / `8000` / `1` | Where the ingress listens, and how many worker processes serve it. |
@@ -296,16 +296,59 @@ and `verify_chain OK` without it.
    that lives only on the primary host's disk is lost with it, and then a lagging
    failover verifies clean. Copy it off the host, or keep it on storage the
    standby's side can read (see `ICEBERG_LEDGER_ANCHOR_PATH` above).
-2. **Copy the anchor before the new writer appends anything.** Do this before
-   the promoted database takes a write (see "Copy the head anchor before
-   anything else" in the operations runbook).
+2. **Put the copied anchor in place before starting the new writer.** The writer
+   does not start on a ledger that holds rows when there is no anchor, or when
+   the anchor sealed more than the ledger holds (see "Copy the head anchor
+   before anything else" in the operations runbook). With every row present and
+   the anchor in place it starts and goes on as usual.
 3. **Verify the promoted database against the old anchor before it takes
    traffic.** A `TRUNCATED` result names how many tail rows never reached the
    standby. Those decisions are not in this ledger; look for them on the old
-   primary's disk and in the twin replica before deciding they are gone.
+   primary's disk and in the twin replica before deciding they are gone. To go
+   on without them, a person accepts the shorter chain, as below.
 4. **Consider synchronous replication if losing a decision is not acceptable.**
    The anchor detects the loss; it does not prevent it. Synchronous
    replication is a Postgres setting and was not tested here.
+
+### When the ledger and its anchor disagree
+
+The writer checks that the hash the anchor sealed is still at the position it
+sealed, at every start and before every new seal. When it is not, or the anchor
+is missing, unreadable, or signed by a key it does not hold, the writer raises
+`LedgerAnchorError`, leaves the anchor file exactly as it was, and the worker
+ends. A row being written at that moment is already saved; the error names it.
+The usual causes that are not tampering: a standby that was behind, a restored
+backup, an old copy of the anchor, two environments sharing one anchor path, or
+a key rotation where the old key is not yet in
+`ICEBERG_LEDGER_ATTESTATION_KEYS_PREVIOUS`.
+
+1. Keep the writers stopped, copy the anchor file, and run
+   `scripts/verify_ledger.py`.
+2. Fix the cause where there is one: the right anchor, the missing rows, the key.
+3. If a person has looked and decides to go on as it is:
+
+   ```
+   python3 scripts/accept_and_reseal_anchor.py --show
+   python3 scripts/accept_and_reseal_anchor.py --by "ops:<name>" --reason "<why>"
+   ```
+
+   This writes an `anchor_reseal` row naming who accepted it and why, with what
+   the old anchor sealed and how many rows the ledger held, keeps the old anchor
+   as a dated copy next to the new one, and seals the chain from there.
+   `scripts/verify_ledger.py` prints a `RESEALED` line for it from then on.
+   Deleting the anchor file instead does not work: the writer refuses that too.
+
+An existing ledger given an anchor location for the first time needs step 3 once.
+A brand-new, empty ledger does not.
+
+Before upgrading to a version that has this check, run `scripts/verify_ledger.py`
+on the real ledger with its anchor and keep a copy of the anchor file: if the two
+already disagree, the first start after the upgrade stops the worker.
+
+**What it does not cover.** Rows added by a program that does not hold the anchor
+path are checked by nothing until the writer's next seal takes them in. And the
+writer holds the key that signs the anchor, so it does not guard against a
+compromised writer.
 
 ### Growth
 

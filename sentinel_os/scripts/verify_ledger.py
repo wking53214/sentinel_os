@@ -73,6 +73,11 @@ def main() -> int:
     for u in result.get("unobligated", []):
         print(f"  ? {u}")
 
+    # Times a person accepted a chain that did not match its head anchor
+    # (scripts/accept_and_reseal_anchor.py). Reported the same way.
+    for u in result.get("resealed", []):
+        print(f"  ? {u}")
+
     if not result["ok"]:
         print("\nA violation means the stored chain does not match a fresh "
               "recomputation of its contents. See AUDIT_PLAYBOOK.md and "

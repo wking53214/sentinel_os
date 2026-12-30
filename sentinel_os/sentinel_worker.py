@@ -135,7 +135,7 @@ from episode import (
 )
 from event_v1 import EventIntegrityError, EventV1, assemble_episode, make_event
 from governance_harness import GovernanceHarness, episode_digest
-from governance.ledger_postgres import DecisionBlockedError
+from governance.ledger_postgres import DecisionBlockedError, LedgerAnchorError
 from operational_resilience import setup_logging
 
 from queue_schema import ClaimedJob, Outcome, Reason, TransmissionQueue
@@ -611,6 +611,10 @@ class GovernanceHarnessJobAdapter:
                 "claude_safe": None,
                 "intent": episode.domain,
             }
+        except LedgerAnchorError:
+            # Not a write to retry: the ledger no longer matches its head
+            # anchor. handle_one stops this worker on it.
+            raise
         except Exception:
             # GovernanceHarness.process() does not catch a ledger-write
             # failure the way IcebergProductionHarness's process_call
@@ -773,6 +777,17 @@ class SentinelWorker:
         self._current_job = job
         try:
             result = self.harness.process_call(job.payload)
+        except LedgerAnchorError as exc:
+            # The chain and its head anchor disagree: every further row would
+            # land on a ledger nobody has looked at. Give the job back (its
+            # row may be saved; a redelivery is recognised as a duplicate),
+            # take no more work and end the process with the error.
+            self.stop()
+            self.failed += 1
+            logger.critical("Ledger does not match its head anchor; worker stopping",
+                            extra={"extra_data": {**log_ctx, "error": str(exc)}})
+            self.queue.fail(job, Reason.DB_CONNECTION_LOSS, f"ledger anchor: {exc}")
+            raise
         except Exception as exc:
             reason = TransmissionQueue.classify_exception(exc)
             outcome, backoff = self.queue.fail(

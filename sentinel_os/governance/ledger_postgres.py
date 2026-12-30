@@ -22,6 +22,7 @@ from canonical_fields import (CONTRACT_CANONICAL_FIELDS,
                               BAR_RECORD_KINDS,
                               BAR_ROSTER_RECORD_KIND,
                               CUSTODIAN_CHECKPOINT_RECORD_KIND,
+                              ANCHOR_RESEAL_RECORD_KIND,
                               attestation_policy_canonical,
                               DECISION_READING_GATE,
                               DECISION_READING_KEY,
@@ -31,7 +32,8 @@ from canonical_fields import (CONTRACT_CANONICAL_FIELDS,
 from cns.gate import subject_digest as cns_subject_digest
 import os as _os_for_anchor  # noqa: E402  (aliased below; see _head_anchor_path)
 from twin_custody import (CustodyError, HEAD_ANCHOR_ENV, binding_downgrade,
-                          check_head_anchor, read_head_anchor, verify_gate_record,
+                          check_anchored_position, check_head_anchor,
+                          read_head_anchor, verify_gate_record,
                           write_head_anchor)
 from .human_selection_v1 import HUMAN_SELECTIONS
 from .floor_policy import (KNOWN_FLOORS, LEVEL_REPORT, LEVELS as FLOOR_LEVELS,
@@ -243,6 +245,17 @@ class DecisionBlockedError(Exception):
             f"decision for episode {blocked.episode_id} refused: {blocked.reason}")
 
 
+class LedgerAnchorError(RuntimeError):
+    """The chain does not match its external head anchor, so the anchor was
+    left as it is. Not a passing fault: a writer that sees it stops."""
+
+
+ANCHOR_HOW_TO_GO_ON = (
+    "Stop the writers, run scripts/verify_ledger.py, and put back the right anchor or the "
+    "missing rows; if a person decides to go on as it is, "
+    "scripts/accept_and_reseal_anchor.py records who and why (DEPLOYMENT.md)")
+
+
 def jsonb_unfaithful(value: Any, path: str = "") -> Optional[str]:
     """Where `value` holds something PostgreSQL's jsonb will not hand back
     as it was given, or None when every part of it round-trips.
@@ -384,7 +397,8 @@ class PostgreSQLLedger:
                  connect_timeout_s: Optional[float] = None,
                  statement_timeout_s: Optional[float] = None,
                  runtime_user: str = None, runtime_password: str = None,
-                 append_policy_marker: bool = True, read_only: bool = False):
+                 append_policy_marker: bool = True, read_only: bool = False,
+                 defer_anchor_check: bool = False):
         """Initialize connection pool.
 
         `user`/`password` must be privileged enough to create/alter the
@@ -416,9 +430,14 @@ class PostgreSQLLedger:
         also does not refuse a ledger whose locks are off or altered: it is the
         tool that reports it (verify_chain, UNLOCKED), and it repairs nothing.
         Its own session is read-only, so it can add nothing to such a ledger.
+
+        `defer_anchor_check` (default False) skips only the start-up comparison
+        with the head anchor, for scripts/accept_and_reseal_anchor.py. Every
+        ordinary append still makes it.
         """
         self._append_policy_marker = append_policy_marker
         self._read_only = read_only
+        self._defer_anchor_check = defer_anchor_check
         if not password:
             raise RuntimeError(
                 "PostgreSQLLedger needs the owner password (password=...). "
@@ -1048,13 +1067,32 @@ class PostgreSQLLedger:
         # The head anchor's location is proven writable now, not on the
         # first append: a ledger that cannot anchor its head does not start.
         self._check_head_anchor_path()
-        # The attestation_policy marker belongs after these checks and
-        # nowhere earlier: a marker on a ledger that cannot prove its own
-        # immutability would promise something the ledger cannot keep, and
-        # the marker is itself an append that anchors the head.
-        self._ensure_attestation_policy_marker()
+        # One boot at a time from the comparison to the marker's seal: a
+        # second boot must not see the first one's row before its anchor.
+        # A session lock on the boot connection (this pool holds one).
+        self._boot_anchor_lock("pg_advisory_lock")
+        try:
+            # An audit opener reports a mismatch (verify_chain, TRUNCATED), and
+            # accept_and_reseal_anchor could never be reached if it stopped here.
+            if not (self._read_only or self._defer_anchor_check):
+                self._check_anchor_agrees()
+            # The attestation_policy marker belongs after these checks and
+            # nowhere earlier: a marker on a ledger that cannot prove its own
+            # immutability would promise something the ledger cannot keep, and
+            # the marker is itself an append that anchors the head.
+            self._ensure_attestation_policy_marker()
+        finally:
+            self._boot_anchor_lock("pg_advisory_unlock")
 
     # ---- the external head anchor (TACK Layer 5, step 2.6) ----
+
+    def _boot_anchor_lock(self, function: str) -> None:
+        conn = self.pool.getconn()
+        try:
+            conn.cursor().execute(f"SELECT {function}(hashtext('ledger_anchor_boot'))")  # nosec B608 -- two fixed names
+            conn.commit()
+        finally:
+            self.pool.putconn(conn)
 
     @staticmethod
     def _head_anchor_path() -> Optional[str]:
@@ -1079,26 +1117,164 @@ class PostgreSQLLedger:
                 f"or not writable by this process. Refusing to start a ledger "
                 f"whose head cannot be anchored.")
 
-    def _anchor_head(self, conn) -> None:
+    def _anchor_head(self, conn, resealing: bool = False) -> None:
         """After a successful append: seal the chain's head and row count
         into the external anchor, signed with the attestation key. Called
         by every writer right after its commit, on the same connection, so
         the anchor never runs ahead of a row that did not commit. The
         anchor code is the witness's (twin_custody); this only hands it the
         head. A no-op when no anchor location is configured.
+
+        The anchor on disk is compared with the chain first. When they do
+        not agree the file is left untouched and LedgerAnchorError is raised:
+        sealing over it would turn a rewrite or a lost tail into the new
+        truth. `resealing` is accept_and_reseal_anchor's, and only its.
         """
         path = self._head_anchor_path()
         if not path:
             return
+        problem, count, last = self._anchor_state(conn, path)
+        if problem and not resealing:
+            raise LedgerAnchorError(
+                f"The ledger does not match its head anchor {path!r}: {problem}. "
+                f"The row just saved is entry {last['id']} (hash {last['current_hash']}); "
+                f"it stays, and nothing was sealed over the anchor. {ANCHOR_HOW_TO_GO_ON}")
+        if last:
+            write_head_anchor(path, last["current_hash"], count, attestation_key())
+
+    def _anchor_state(self, conn, path: str, before_write: bool = False,
+                      ) -> Tuple[Optional[str], int, Optional[Dict[str, Any]]]:
+        """(problem, row count, newest row): why the anchor on disk cannot be
+        sealed over, or None. The rule is the verifier's own
+        (twin_custody.check_anchored_position).
+
+        No anchor file is fine only for the ledger's true first write: an
+        empty table `before_write`, or after one, a table whose every row
+        came from one transaction. Otherwise the record of where the head
+        was has gone missing, and a fresh seal would hide it.
+
+        The file is read before the table, and the table in one statement:
+        a concurrent writer can only have sealed rows this snapshot holds.
+        """
+        anchor, problem = None, None
+        try:
+            anchor = read_head_anchor(path)
+            entries = int(anchor["entries"])
+        except CustodyError as exc:
+            entries = 0
+            if isinstance(exc.__cause__, FileNotFoundError):
+                problem = "there is no anchor file, but the ledger already holds rows"
+            else:
+                problem = str(exc)
+        except (TypeError, ValueError):
+            entries, problem = 0, f"anchor {path} holds no usable row count"
         cursor = conn.cursor()
-        cursor.execute("SELECT current_hash, id FROM ledger_entries ORDER BY id DESC LIMIT 1")
-        head_row = cursor.fetchone()
-        cursor.execute("SELECT COUNT(*) FROM ledger_entries")
-        count = cursor.fetchone()[0]
+        cursor.execute("""
+            SELECT (SELECT COUNT(*) FROM ledger_entries),
+                   newest.id, newest.current_hash, sealed.id, sealed.current_hash
+            FROM (SELECT 1) AS one
+            LEFT JOIN (SELECT id, current_hash FROM ledger_entries
+                       ORDER BY id DESC LIMIT 1) AS newest ON TRUE
+            LEFT JOIN (SELECT id, current_hash FROM ledger_entries
+                       ORDER BY id ASC OFFSET %s LIMIT 1) AS sealed ON TRUE
+        """, (max(entries - 1, 0),))
+        count, last_id, last_hash, sealed_id, sealed_hash = cursor.fetchone()
+        last = {"id": last_id, "current_hash": last_hash} if count else None
+        if anchor is not None and problem is None:
+            failing = check_anchored_position(
+                anchor, attestation_keyset(), int(count), last,
+                lambda _n: {"id": sealed_id, "current_hash": sealed_hash})
+            problem = failing[2] if failing else None
+        elif anchor is None and problem.startswith("there is no anchor file"):
+            if not before_write:
+                cursor.execute("SELECT COUNT(DISTINCT xmin::text) FROM ledger_entries")
+                if cursor.fetchone()[0] <= 1:
+                    problem = None
+            elif not count:
+                problem = None
         conn.rollback()  # read-only; release the snapshot
-        if not head_row:
+        return problem, int(count), last
+
+    def _check_anchor_agrees(self) -> None:
+        """At start-up, before anything is appended: a ledger that does not
+        match its head anchor does not start."""
+        path = self._head_anchor_path()
+        if not path:
             return
-        write_head_anchor(path, head_row[0], int(count), attestation_key())
+        conn = self.pool.getconn()
+        try:
+            problem, _, _ = self._anchor_state(conn, path, before_write=True)
+        finally:
+            self.pool.putconn(conn)
+        if problem:
+            raise LedgerAnchorError(
+                f"The ledger does not match its head anchor {path!r}: {problem}. "
+                f"Refusing to start. {ANCHOR_HOW_TO_GO_ON}")
+
+    def anchor_problem(self) -> Optional[str]:
+        """Why the chain cannot be sealed over its head anchor, or None."""
+        path = self._head_anchor_path()
+        if not path:
+            raise ValueError(f"{HEAD_ANCHOR_ENV} is not set: there is no anchor to compare")
+        conn = self.pool.getconn()
+        try:
+            return self._anchor_state(conn, path, before_write=True)[0]
+        finally:
+            self.pool.putconn(conn)
+
+    def accept_and_reseal_anchor(self, accepted_by: str, reason: str) -> Dict[str, Any]:
+        """A named person's act: accept the chain as it stands although it
+        does not match its head anchor, and seal it again from here.
+
+        For a promoted standby that was behind, a restored backup, or a
+        ledger given an anchor location for the first time, once somebody
+        has looked and decided to go on. The old anchor file is kept as a
+        dated copy next to it, and an `anchor_reseal` row records what it
+        said (its head, its row count, the file's SHA-256), how many rows
+        the ledger held, who accepted it and why. Refused when the two
+        already agree. Nothing in this library calls it.
+        """
+        for name, value in (("accepted_by", accepted_by), ("reason", reason)):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"accept_and_reseal_anchor requires {name}")
+        found = self.anchor_problem()
+        if found is None:
+            return {"status": "unchanged"}
+        path = self._head_anchor_path()
+        from datetime import datetime, timezone  # lazy: keeps the cold path clean
+        now = datetime.now(timezone.utc)
+        old: Dict[str, Any] = {}
+        raw, kept = None, None
+        try:
+            raw = Path(path).read_bytes()
+        except FileNotFoundError:
+            pass
+        if raw is not None:
+            kept = f"{path}.superseded-{now.strftime('%Y%m%dT%H%M%S.%fZ')}"
+            with open(kept, "xb") as copy:
+                copy.write(raw)
+            try:
+                old = read_head_anchor(path)
+            except CustodyError:
+                pass  # `found` and the file's hash say what it was
+        conn = self.pool.getconn()
+        try:
+            _, count, _ = self._anchor_state(conn, path)
+        finally:
+            self.pool.putconn(conn)
+        result = self._append_contract_row(
+            record_kind=ANCHOR_RESEAL_RECORD_KIND, cassette_version=None,
+            canonical_extra={
+                "found": found,
+                "old_anchor_sha256": hashlib.sha256(raw).hexdigest() if raw is not None else None,
+                "old_head": old.get("head"), "old_entries": old.get("entries"),
+                "entries_found": count, "why": reason.strip(),
+                "resealed_at": now.isoformat()},
+            finding=None, node="ledger",
+            reason="head anchor accepted and sealed again from this row",
+            cassette_hash=None, authorized_by=accepted_by.strip(), resealing=True)
+        result["kept_anchor"] = kept
+        return result
 
     def _ensure_attestation_policy_marker(self) -> None:
         """Append the chain-native marker that attestation is enforced from
@@ -1632,6 +1808,8 @@ class PostgreSQLLedger:
             conn.commit()
             self._anchor_head(conn)
             return True
+        except LedgerAnchorError:
+            raise  # the row is saved; what failed is not this write
         except Exception as e:
             conn.rollback()
             print(f"Ledger append failed: {e}")
@@ -3220,7 +3398,8 @@ class PostgreSQLLedger:
                              node: str, reason: str,
                              cassette_hash: Optional[str],
                              authorized_by: Optional[str],
-                             precheck: Optional[Callable[[Any], None]] = None) -> Dict[str, Any]:
+                             precheck: Optional[Callable[[Any], None]] = None,
+                             resealing: bool = False) -> Dict[str, Any]:
         """Shared append path for the four contract record kinds.
 
         One function rather than four near-identical bodies, because
@@ -3286,7 +3465,7 @@ class PostgreSQLLedger:
                   json.dumps(finding) if finding is not None else None,
                   cassette_hash, authorized_by, authorized_by_sig))
             conn.commit()
-            self._anchor_head(conn)
+            self._anchor_head(conn, resealing=resealing)
             result = {"status": "created", "record_kind": record_kind,
                       "cassette_version": cassette_version,
                       "current_hash": current_hash}
@@ -4404,6 +4583,18 @@ class PostgreSQLLedger:
                 "downgraded": downgraded,
                 "unobligated": unobligated,
             }
+            # Every time a person accepted a chain that did not match its
+            # anchor. Not a violation; an auditor should still see it. Present
+            # only when there are any.
+            resealed = []
+            for r in rows:
+                if r[1] == ANCHOR_RESEAL_RECORD_KIND:
+                    body = self._as_json(r[9]) or {}
+                    resealed.append(
+                        f"Entry {r[0]}: RESEALED (accepted by {r[17]}: {body.get('why')}; "
+                        f"at the time: {body.get('found')})")
+            if resealed:
+                result["resealed"] = resealed
             # Decisions written before binding began: verified as rows, not
             # as bound verdicts (twin_custody.unbound_decisions). Present
             # only when there are any, so a chain without them reports

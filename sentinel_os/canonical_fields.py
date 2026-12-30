@@ -172,6 +172,12 @@ BAR_RECORD_KINDS = (BAR_COMMITMENT_RECORD_KIND, BAR_NOTICE_RECORD_KIND, BAR_ROST
 #: hold. The checkpoint is stored whole, signature included.
 CUSTODIAN_CHECKPOINT_RECORD_KIND = "custodian_checkpoint"
 
+#: A named person's recorded act of accepting a chain that does not match its
+#: head anchor (or has none) and sealing it again from here
+#: (scripts/accept_and_reseal_anchor.py). Holds what the old anchor said, so
+#: how many rows were lost, or that history was replaced, stays on the chain.
+ANCHOR_RESEAL_RECORD_KIND = "anchor_reseal"
+
 CONTRACT_CANONICAL_FIELDS: Dict[str, tuple] = {
     # Data arrived under a contract. Starts the retention clock.
     "contract_ingest": ("counterparty", "ingest_id", "data_scope",
@@ -199,6 +205,8 @@ CONTRACT_CANONICAL_FIELDS: Dict[str, tuple] = {
     BAR_NOTICE_RECORD_KIND: ("bar_counterparty", "seq", "entry"),
     BAR_ROSTER_RECORD_KIND: ("bar_counterparty", "seq", "entry"),
     CUSTODIAN_CHECKPOINT_RECORD_KIND: ("custodian_chain", "checkpoint"),
+    ANCHOR_RESEAL_RECORD_KIND: ("found", "old_anchor_sha256", "old_head", "old_entries",
+                                "entries_found", "why", "resealed_at"),
 }
 
 # Which contract kinds carry a finding body (stored in decision_output and
