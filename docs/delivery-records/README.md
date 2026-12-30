@@ -28,6 +28,7 @@ How to read them:
 | [`APPLY_custodian_checkpoints.md`](APPLY_custodian_checkpoints.md) | Per-customer custodian log chains and checkpoints kept outside the custodian |
 | [`APPLY_custodian_enrollment.md`](APPLY_custodian_enrollment.md) | Authenticated enrollment, key change and revocation at the custodian |
 | [`APPLY_customer_key_declaration.md`](APPLY_customer_key_declaration.md) | The customer's own key declaration, probe checks production cannot skip, the two Gate 2 claims |
+| [`APPLY_dit_gate_ledger_note.md`](APPLY_dit_gate_ledger_note.md) | The DIT gate's docstring matches what the ledger seals |
 | [`APPLY_enrollment_list_read.md`](APPLY_enrollment_list_read.md) | The custodian refuses a pipe or a directory at the enrollment list path |
 | [`APPLY_episode_uniqueness.md`](APPLY_episode_uniqueness.md) | One decision per episode, enforced where the write happens |
 | [`APPLY_export_ledger_password.md`](APPLY_export_ledger_password.md) | Export_ledger.py requires POSTGRES_PASSWORD |
@@ -36,6 +37,7 @@ How to read them:
 | [`APPLY_gsa_chain_key_env.md`](APPLY_gsa_chain_key_env.md) | GSA chain key from the environment (history sweep DR-G6-017 follow-up) |
 | [`APPLY_head_anchor_not_replaced.md`](APPLY_head_anchor_not_replaced.md) | A write after tampering no longer replaces the head anchor |
 | [`APPLY_history_sweep_round_3.md`](APPLY_history_sweep_round_3.md) | History sweep round 3 (sentinel_os) |
+| [`APPLY_ledger_and_worker_hardening.md`](APPLY_ledger_and_worker_hardening.md) | Start-up checks on the locks and the anchor, signed decisions, fingerprint scope 2, and the twin's newer rows (engine 1.2.0) |
 | [`APPLY_ledger_conservation_boundary.md`](APPLY_ledger_conservation_boundary.md) | The conservation boundary at the ledger |
 | [`APPLY_outcomes_and_blocking.md`](APPLY_outcomes_and_blocking.md) | Outcome results, proof of obligations, blocking prerequisites and linked corrections |
 | [`APPLY_outsider_ready_front_page.md`](APPLY_outsider_ready_front_page.md) | Outsider-ready front page |

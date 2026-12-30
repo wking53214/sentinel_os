@@ -27,7 +27,9 @@ DOMAIN FRAMING (locked decision, Wm 2026-08-05): the system
 instruction below is fixed and says nothing about any domain. Domain
 content reaches the governor through the escaped, delimited
 untrusted-data block that governor_injection_defense builds, not
-through the instruction. A governor whose framing cannot vary by
+through the instruction. What the caller puts in that block decides
+what the governor knows: governance_harness sends the cassette version,
+the domain, the issue count and the quality tier, and not the case. A governor whose framing cannot vary by
 domain is easier to audit than one whose framing is a moving part.
 Letting the cassette declare its own framing is the more principled
 endpoint and was deliberately deferred, not rejected.

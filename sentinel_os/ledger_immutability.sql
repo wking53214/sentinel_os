@@ -1,6 +1,10 @@
 -- ============================================================================
 -- Ledger Immutability Protection: Append-Only, Tamper-Evident Ledger
 -- ============================================================================
+-- Start-up compares the three function bodies below, character for character,
+-- with what the database holds, and refuses to start on a difference. To change
+-- one, apply this file to each database as the table owner before the new code
+-- starts.
 
 -- Block UPDATE operations on ledger_entries
 -- Rationale: A tamper-evident ledger must be append-only. Allowing updates
