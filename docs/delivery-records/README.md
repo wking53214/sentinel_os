@@ -34,6 +34,7 @@ How to read them:
 | [`APPLY_fair_lending_test.md`](APPLY_fair_lending_test.md) | Standalone fair lending test |
 | [`APPLY_gsa_chain_key.md`](APPLY_gsa_chain_key.md) | Keyed GSA chain (history sweep DR-G6-017) |
 | [`APPLY_gsa_chain_key_env.md`](APPLY_gsa_chain_key_env.md) | GSA chain key from the environment (history sweep DR-G6-017 follow-up) |
+| [`APPLY_head_anchor_not_replaced.md`](APPLY_head_anchor_not_replaced.md) | A write after tampering no longer replaces the head anchor |
 | [`APPLY_history_sweep_round_3.md`](APPLY_history_sweep_round_3.md) | History sweep round 3 (sentinel_os) |
 | [`APPLY_ledger_and_worker_hardening.md`](APPLY_ledger_and_worker_hardening.md) | Start-up checks on the locks and the anchor, signed decisions, fingerprint scope 2, and the twin's newer rows (engine 1.2.0) |
 | [`APPLY_ledger_conservation_boundary.md`](APPLY_ledger_conservation_boundary.md) | The conservation boundary at the ledger |

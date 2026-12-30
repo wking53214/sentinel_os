@@ -63,6 +63,24 @@ New test files: `test_ledger_locks.py`, `test_anchor_guard.py`, `test_signed_dec
 `test_blocked_and_retried_jobs_on_the_record.py`, `test_twin_detector_newer_rows.py`, `test_code_hash_scope.py`.
 One test was added to `test_production_switch_wired.py`.
 
+## Merge with the anchor fix (sentinel_os #211)
+
+`main` took a second fix for the weakness of step 2 on the same day (`APPLY_head_anchor_not_replaced.md`). It warned on
+a mismatch and let the writer go on; step 2 stops. Owner decision, December 30, 2026: stop.
+
+- Kept from step 2: the stop at start and at every seal, the refusal of a missing anchor, and the recorded way on.
+- Kept from #211: the old anchor is read, checked and replaced under the lock the appends use, so an older head cannot
+  land over a newer one. Its test of simultaneous writers also passed without the lock in 5 runs, so that test does not
+  prove the need for it.
+- Removed: the `SECURITY WARNING` line and `_anchor_conflict`. The error takes their place.
+
+Pre-existing test edited (rule 6), caused by step 2: `Tests/test_head_anchor_not_replaced.py`. Three tests that wrote
+on after tampering now expect `LedgerAnchorError`, and still check that the row is saved, the anchor is untouched and
+`TRUNCATED` stays. The restart test expects the start to be refused. The two tests that checked for no warning now
+check for no error. The rotation test is unchanged.
+
+Whole suite on the merged tree: 2483 passed, 0 failed, 6 skipped (Census key). ruff and bandit clean.
+
 ## Tested
 
 Whole suite (`sentinel_os/` and `tools/`) on the code of step 8, on PostgreSQL 16 and Redis 7.0.15, split into parts

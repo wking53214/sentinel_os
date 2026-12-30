@@ -29,6 +29,14 @@ full detail; this is the skim version.
   - `COMPLIANCE.md` says what the governor is sent, and that it does not read the case.
   Delivery record: `APPLY_ledger_and_worker_hardening.md`.
 
+- **Writing on after tampering no longer clears the alarm.** The head anchor was rewritten after
+  every append without a look at the old one. After rows were removed or rewritten in the
+  database, the next ordinary write sealed the damaged chain and `verify_chain` went from
+  `TRUNCATED` back to ok. The writer now leaves an anchor alone when the chain no longer contains
+  the head it sealed. This first came with a warning on stderr and let the writer go on; engine
+  1.2.0, above, makes it stop instead. Delivery record:
+  `docs/delivery-records/APPLY_head_anchor_not_replaced.md`.
+
 ## 2026-12-13
 
 - **The repo front door is tidier.** The 36 `APPLY_*.md` delivery notes moved from the repo

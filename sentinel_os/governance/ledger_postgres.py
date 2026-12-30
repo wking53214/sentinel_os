@@ -1142,18 +1142,26 @@ class PostgreSQLLedger:
         not agree the file is left untouched and LedgerAnchorError is raised:
         sealing over it would turn a rewrite or a lost tail into the new
         truth. `resealing` is accept_and_reseal_anchor's, and only its.
+
+        Reading the chain, checking the old anchor and writing the new one
+        are one step among writers, under the lock the appends use. Without
+        it an older head could land over a newer one.
         """
         path = self._head_anchor_path()
         if not path:
             return
-        problem, count, last = self._anchor_state(conn, path)
-        if problem and not resealing:
-            raise LedgerAnchorError(
-                f"The ledger does not match its head anchor {path!r}: {problem}. "
-                f"The row just saved is entry {last['id']} (hash {last['current_hash']}); "
-                f"it stays, and nothing was sealed over the anchor. {ANCHOR_HOW_TO_GO_ON}")
-        if last:
-            write_head_anchor(path, last["current_hash"], count, attestation_key())
+        conn.cursor().execute("SELECT pg_advisory_xact_lock(hashtext('ledger_entries'))")
+        try:
+            problem, count, last = self._anchor_state(conn, path)
+            if problem and not resealing:
+                raise LedgerAnchorError(
+                    f"The ledger does not match its head anchor {path!r}: {problem}. "
+                    f"The row just saved is entry {last['id']} (hash {last['current_hash']}); "
+                    f"it stays, and nothing was sealed over the anchor. {ANCHOR_HOW_TO_GO_ON}")
+            if last:
+                write_head_anchor(path, last["current_hash"], count, attestation_key())
+        finally:
+            conn.rollback()  # read-only; release the snapshot and the lock
 
     def _anchor_state(self, conn, path: str, before_write: bool = False,
                       ) -> Tuple[Optional[str], int, Optional[Dict[str, Any]]]:
@@ -1168,6 +1176,7 @@ class PostgreSQLLedger:
 
         The file is read before the table, and the table in one statement:
         a concurrent writer can only have sealed rows this snapshot holds.
+        The caller ends the transaction.
         """
         anchor, problem = None, None
         try:
@@ -1205,7 +1214,6 @@ class PostgreSQLLedger:
                     problem = None
             elif not count:
                 problem = None
-        conn.rollback()  # read-only; release the snapshot
         return problem, int(count), last
 
     def _check_anchor_agrees(self) -> None:
@@ -1218,6 +1226,7 @@ class PostgreSQLLedger:
         try:
             problem, _, _ = self._anchor_state(conn, path, before_write=True)
         finally:
+            conn.rollback()  # read-only; release the snapshot
             self.pool.putconn(conn)
         if problem:
             raise LedgerAnchorError(
@@ -1233,6 +1242,7 @@ class PostgreSQLLedger:
         try:
             return self._anchor_state(conn, path, before_write=True)[0]
         finally:
+            conn.rollback()  # read-only; release the snapshot
             self.pool.putconn(conn)
 
     def accept_and_reseal_anchor(self, accepted_by: str, reason: str) -> Dict[str, Any]:
@@ -1274,6 +1284,7 @@ class PostgreSQLLedger:
         try:
             _, count, _ = self._anchor_state(conn, path)
         finally:
+            conn.rollback()  # read-only; release the snapshot
             self.pool.putconn(conn)
         result = self._append_contract_row(
             record_kind=ANCHOR_RESEAL_RECORD_KIND, cassette_version=None,
