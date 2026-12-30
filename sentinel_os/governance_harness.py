@@ -157,7 +157,8 @@ class GovernanceHarness:
     def __init__(self, config: Dict[str, Any], cassette: Cassette,
                 require_cassette_binding: bool = True,
                 decider: Optional[GovernanceDecider] = None,
-                regulatory_deck: Optional[RegulatoryDeck] = None):
+                regulatory_deck: Optional[RegulatoryDeck] = None,
+                service_identity: Optional[str] = None):
         self._refuse_if_telephony(cassette)
         validate_cassette(cassette)
 
@@ -177,6 +178,11 @@ class GovernanceHarness:
         # regulatory screening, byte-identical to every caller that
         # doesn't opt in.
         self.regulatory_deck = regulatory_deck
+        # The name of the program running this harness ("sentinel_worker:
+        # mortgage"), put on every decision row as authorized_by so the
+        # ledger signs the row. It names a program, not a person: nobody
+        # signed off. None leaves decision rows unnamed and unsigned.
+        self.service_identity = service_identity
         # One breaker PER dependency, never shared (F-A): Claude trouble must
         # not trip Postgres protection or the reverse. Held by this harness,
         # so each harness (worker process) has its own pair.
@@ -195,6 +201,8 @@ class GovernanceHarness:
             )
         if self.ledger is not None:
             self._bind_current_cassette()
+            if service_identity:
+                self.ledger.require_signed_decisions(service_identity)
 
     # ---- construction/swap: the telephony door ----
 
@@ -530,6 +538,7 @@ class GovernanceHarness:
             ai_cost=decision.get("cost"),
             outcome_obligation=self._outcome_obligation_declaration(),
             replaces_hash=replaces_hash,
+            authorized_by=self.service_identity,
         )
 
         # MANDATORY CONSERVATION BOUNDARY: verify episode -> judgment as a

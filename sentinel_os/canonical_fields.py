@@ -178,6 +178,12 @@ CUSTODIAN_CHECKPOINT_RECORD_KIND = "custodian_checkpoint"
 #: how many rows were lost, or that history was replaced, stays on the chain.
 ANCHOR_RESEAL_RECORD_KIND = "anchor_reseal"
 
+#: From this row forward every governance_decision names the service that wrote
+#: it and is signed. Written once per chain, at the first start of a harness
+#: that signs its decisions. A kind of its own: the attestation_policy marker's
+#: field list is hashed whole, so a field added there would break old markers.
+DECISION_ATTESTATION_RECORD_KIND = "decision_attestation"
+
 CONTRACT_CANONICAL_FIELDS: Dict[str, tuple] = {
     # Data arrived under a contract. Starts the retention clock.
     "contract_ingest": ("counterparty", "ingest_id", "data_scope",
@@ -207,6 +213,7 @@ CONTRACT_CANONICAL_FIELDS: Dict[str, tuple] = {
     CUSTODIAN_CHECKPOINT_RECORD_KIND: ("custodian_chain", "checkpoint"),
     ANCHOR_RESEAL_RECORD_KIND: ("found", "old_anchor_sha256", "old_head", "old_entries",
                                 "entries_found", "why", "resealed_at"),
+    DECISION_ATTESTATION_RECORD_KIND: ("required_from",),
 }
 
 # Which contract kinds carry a finding body (stored in decision_output and

@@ -104,7 +104,14 @@ signatures. See `governance/authorized_by_attestation.py`.
   which warns loudly at startup and is for a developer's machine only; a `FORTRESS_ENV=production` ledger refuses to start with it set.
 - **Receipts and the anchor:** since TACK Layer 5 a decision's signature
   (`abv3.<keyfp>.<digest>`) covers the row's content, the row carries the
-  CNS digest of what it judged, and `ICEBERG_LEDGER_ANCHOR_PATH` seals the
+  CNS digest of what it judged. The worker puts its service name
+  (`sentinel_worker:<domain>`, a program and not a person) on every decision so
+  that each one is signed, and at its first start writes one
+  `decision_attestation` row: from there on a decision with no name or no
+  signature is `UNATTESTED`. Decisions written earlier are left as they are.
+  Almost every row now depends on the signing key: keep old keys in
+  `ICEBERG_LEDGER_ATTESTATION_KEYS_PREVIOUS`, or every decision they signed
+  reports `unknown_key`. `ICEBERG_LEDGER_ANCHOR_PATH` seals the
   chain head after every append. `tools/verify_receipts.py` verifies an
   export offline; see `docs/delivery-records/APPLY_verdict_receipts.md`.
 

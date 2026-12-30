@@ -57,6 +57,7 @@ from canonical_fields import (
     ATTESTATION_POLICY_RECORD_KIND as _ATTESTATION_POLICY_RECORD_KIND,
     CONTRACT_CANONICAL_FIELDS as _CONTRACT_CANONICAL_FIELDS,
     CONTRACT_KINDS_WITH_FINDING as _CONTRACT_KINDS_WITH_FINDING,
+    DECISION_ATTESTATION_RECORD_KIND as _DECISION_ATTESTATION_RECORD_KIND,
     apply_optional_hashed_fields,
     attestation_policy_canonical as _attestation_policy_canonical,
     gate_record as _gate_record,
@@ -667,6 +668,21 @@ def binding_downgrade(row: Dict[str, Any], bound_from: Any) -> Optional[str]:
             f"record) after decisions have been bound since row {bound_from}")
 
 
+def unsigned_decision(row: Dict[str, Any], signed_from: Any) -> Optional[str]:
+    """Once a decision_attestation row is on the chain, a governance_decision
+    with no service identity or no signature is not one the service wrote.
+    Presence, so it needs no key; validity is the signature check. None when
+    the row holds or signing had not begun."""
+    if signed_from is None or row.get("record_kind") != "governance_decision":
+        return None
+    missing = [what for what, field in (("service identity", "authorized_by"),
+                                        ("signature", _SIGNATURE_FIELD)) if not row.get(field)]
+    if not missing:
+        return None
+    return (f"a decision with no {' and no '.join(missing)}; every decision has been "
+            f"signed since row {signed_from}")
+
+
 def verify_shuffle_seed_row(row: Dict[str, Any], keys: Any = None) -> Tuple[bool, Optional[str]]:
     """SEED_FORGED check: a row carrying a shuffle_seed must re-derive it by
     the server's rule (authorized_by_attestation.derive_shuffle_seed) under a
@@ -692,10 +708,13 @@ def verify_rows(rows: List[Dict[str, Any]], keys: Any = None
     signature under the held keys (TAMPERED when invalid, UNATTESTED when
     its key is unknown), a present seed (SEED_FORGED), and, once an
     attestation_policy marker has been passed, an accountable claim with no
-    signature (UNATTESTED). Rows before the marker are untouched.
+    signature (UNATTESTED), and, once a decision_attestation row has been
+    passed, a decision with no identity or signature (UNATTESTED). Rows
+    before the markers are untouched.
     """
     prev = "genesis"
     policy_from = None
+    signed_from = None
     bound_from = None
     for row in rows:
         row_id = row.get("id")
@@ -721,6 +740,11 @@ def verify_rows(rows: List[Dict[str, Any]], keys: Any = None
             return (row_id, VIOLATION_UNATTESTED,
                     f"authorized_by {row.get('authorized_by')!r} carries no signature; "
                     f"attestation has been enforced since row {policy_from}")
+        unsigned = unsigned_decision(row, signed_from)
+        if unsigned:
+            return (row_id, VIOLATION_UNATTESTED, unsigned)
+        if row.get("record_kind") == _DECISION_ATTESTATION_RECORD_KIND and signed_from is None:
+            signed_from = row_id
         if (row.get("record_kind") == _ATTESTATION_POLICY_RECORD_KIND
                 and policy_from is None):
             policy_from = row_id

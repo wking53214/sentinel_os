@@ -201,6 +201,11 @@ def _precedent_spec_from_env():
     return load_spec(rulebook, roster)
 
 
+def _service_label(domain: str) -> str:
+    """This program's name on the rows it signs: a service, not a person."""
+    return f"sentinel_worker:{domain}"
+
+
 def _regulatory_deck_from_env(ledger, lens_name="cfpb_reg_b", domain="mortgage",
                               precedent_spec=None):
     """Build the bias/fair-lending RegulatoryDeck for main() -- see the
@@ -264,7 +269,7 @@ def _regulatory_deck_from_env(ledger, lens_name="cfpb_reg_b", domain="mortgage",
             base_url=receiver_url, timeout=30.0,
             headers={"Authorization": f"Bearer {ship_token}"})
 
-    label = f"sentinel_worker:{domain}"
+    label = _service_label(domain)
     deck = RegulatoryDeck(ledger, default_authorized_by=label,
                           twin_client=twin_client, replica_id=replica_id)
     if lens_class is not None:
@@ -931,6 +936,7 @@ def main() -> None:
     cassette = _cassette_from_env()
     governance_harness = GovernanceHarness(
         _harness_config_from_env(), cassette, require_cassette_binding=True,
+        service_identity=_service_label(cassette.get_config().domain),
     )
     # Bias/fair-lending screening (2026-08-07): see
     # _regulatory_deck_from_env's own docstring for the full design.

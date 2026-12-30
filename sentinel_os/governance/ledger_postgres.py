@@ -23,6 +23,7 @@ from canonical_fields import (CONTRACT_CANONICAL_FIELDS,
                               BAR_ROSTER_RECORD_KIND,
                               CUSTODIAN_CHECKPOINT_RECORD_KIND,
                               ANCHOR_RESEAL_RECORD_KIND,
+                              DECISION_ATTESTATION_RECORD_KIND,
                               attestation_policy_canonical,
                               DECISION_READING_GATE,
                               DECISION_READING_KEY,
@@ -33,7 +34,7 @@ from cns.gate import subject_digest as cns_subject_digest
 import os as _os_for_anchor  # noqa: E402  (aliased below; see _head_anchor_path)
 from twin_custody import (CustodyError, HEAD_ANCHOR_ENV, binding_downgrade,
                           check_anchored_position, check_head_anchor,
-                          read_head_anchor, verify_gate_record,
+                          read_head_anchor, unsigned_decision, verify_gate_record,
                           write_head_anchor)
 from .human_selection_v1 import HUMAN_SELECTIONS
 from .floor_policy import (KNOWN_FLOORS, LEVEL_REPORT, LEVELS as FLOOR_LEVELS,
@@ -1353,6 +1354,38 @@ class PostgreSQLLedger:
             raise
         finally:
             self.pool.putconn(conn)
+
+    def require_signed_decisions(self, service: str) -> bool:
+        """Append the decision_attestation row, once per chain: from it on, a
+        governance_decision with no service identity or no signature is
+        UNATTESTED in verify_chain, in the witness and in the offline
+        verifier. Rows before it are untouched. `service` is the program
+        that signs its decisions; a program's name, never a person's.
+        Returns True when the row was written. Nothing is written when rows
+        are not signed (no key, or the dev-only override)."""
+        if not enforcement_required() or attestation_key() is None:
+            return False
+
+        class _AlreadyThere(Exception):
+            pass
+
+        def absent(cursor):
+            cursor.execute("SELECT 1 FROM ledger_entries WHERE record_kind = %s LIMIT 1",
+                           (DECISION_ATTESTATION_RECORD_KIND,))
+            if cursor.fetchone():
+                raise _AlreadyThere()
+
+        from datetime import datetime, timezone  # lazy: keeps the cold path clean
+        try:
+            self._append_contract_row(
+                record_kind=DECISION_ATTESTATION_RECORD_KIND, cassette_version=None,
+                canonical_extra={"required_from": datetime.now(timezone.utc).isoformat()},
+                finding=None, node="ledger",
+                reason="every decision from this row on names its service and is signed",
+                cassette_hash=None, authorized_by=service, precheck=absent)
+        except _AlreadyThere:
+            return False
+        return True
 
     def record_floor_policy(self, floor: str, level: str,
                             set_by: str,
@@ -4054,6 +4087,8 @@ class PostgreSQLLedger:
             # attestation_policy marker seen so far: from that row forward
             # an accountable claim without a signature is UNATTESTED.
             policy_from_row = None
+            # decision_attestation row seen: from there on every decision is signed.
+            signed_from_row = None
             # First governance_decision carrying a subject_digest: from there
             # on an unbound decision is TRANSPLANTED (twin_custody.binding_downgrade).
             bound_from_row = None
@@ -4437,6 +4472,14 @@ class PostgreSQLLedger:
                             f"{authorized_by!r} carries no signature; attestation "
                             f"has been enforced since entry {policy_from_row})"
                         )
+                    else:
+                        unsigned = unsigned_decision(
+                            {"record_kind": record_kind, "authorized_by": authorized_by,
+                             _AUTHORIZED_BY_SIG_FIELD: authorized_by_sig}, signed_from_row)
+                        if unsigned:
+                            violations.append(f"Entry {row_id}: UNATTESTED ({unsigned})")
+                    if record_kind == DECISION_ATTESTATION_RECORD_KIND and signed_from_row is None:
+                        signed_from_row = row_id
                     if record_kind == ATTESTATION_POLICY_RECORD_KIND and policy_from_row is None:
                         policy_from_row = row_id
 
