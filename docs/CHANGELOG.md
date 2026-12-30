@@ -8,6 +8,11 @@ full detail; this is the skim version.
 
 ## 2026-12-30
 
+- **An approval that names no one is reported.** Contract approvals, supersessions, human
+  selections, lens changes and the other rows whose writer always names someone are signed
+  through that name. One added to the database with no name had no signature to miss, and
+  verified. It is now `UNATTESTED` in `verify_chain`, the witness and `tools/verify_receipts.py`,
+  from the first `attestation_policy` row on. Delivery record: `APPLY_always_named_kinds.md`.
 - **Ledger, worker and twin hardening. System version 1.1.0 to 1.2.0.** Read "Before you upgrade"
   in the delivery record first: some start-ups that used to succeed now stop with an error.
   - Upgrade every copy of the checking tools (the customer's twin detector too) before the worker:

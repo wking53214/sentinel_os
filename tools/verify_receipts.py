@@ -12,7 +12,8 @@ connection, and prints exactly one of
     TRUNCATED     the chain is shorter than, or diverges from, its anchor
     UNATTESTED    an accountable claim without a signature after enforcement
                   began, a decision with no service name or signature after
-                  a decision_attestation row, or a key that is not trusted
+                  a decision_attestation row, a row naming no one of a
+                  kind that always does, or a key that is not trusted
 
 followed, for a failure, by the first failing row id and the reason. Exit code
 zero only on VERIFIED. A VERIFIED chain holding decisions written before
