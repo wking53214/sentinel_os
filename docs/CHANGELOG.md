@@ -8,6 +8,15 @@ full detail; this is the skim version.
 
 ## 2026-12-30
 
+- **Customer-side checks closed against the operator and other customers.** Delivery record:
+  `APPLY_customer_side_checks.md`. Customers upgrade `twin_detector.py` and `twin_custody.py`
+  together; the request format is unchanged.
+  - The custodian opens an envelope only as the replica and row the customer signed for. It used to
+    open any envelope sent beside a valid signature, another customer's included.
+  - No request can leave a replica's custodian log unreadable, and a log already in that state is
+    served again.
+  - `twin_detector.py` reports a withheld row whatever time the primary gives it, a row shipped
+    under another job's id, and a break left by a row deleted before it shipped.
 - **An approval that names no one is reported.** Contract approvals, supersessions, human
   selections, lens changes and the other rows whose writer always names someone are signed
   through that name. One added to the database with no name had no signature to miss, and

@@ -13,7 +13,9 @@ probe can show not only who read what, but who TRIED.
 Authorization: a decrypt request must carry the CUSTOMER's Ed25519 signature
 over {replica_id, primary_id, nonce, requester}. The custodian verifies it
 against the customer signing key registered for that replica. Nonces are
-single-use (replay of a captured authorization is refused and logged).
+single-use (replay of a captured authorization is refused and logged). The
+envelope is opened only in the slot of that replica and row, since every
+replica on model D is sealed to this one key.
 
 Equal Footing Statements (POST /sign-statement): the custodian also signs a
 borrower's statement (equal_footing.py), with a statement key of its own that

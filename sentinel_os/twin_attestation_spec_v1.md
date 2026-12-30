@@ -187,18 +187,19 @@ Evaluated over the scoped feed:
   - `clear_hash_mismatch` — the replica's clear `previous_hash`/`current_hash` disagree with the primary.
   - `envelope_unopenable` — clear hashes agree but the sealed payload fails to open (tampered ciphertext, wrong/*rotated-away* key).
   - `payload_hash_mismatch` — the envelope opens but the decrypted row does not recompute to the stored hash.
+  - `call_sid_not_the_rows`: the slot's clear `call_sid` is not the one in the row it holds (deep verification only).
 - **MISSING** — expected within the window but absent from the replica after the SLA. Sub-cause:
   - `present_on_primary_not_replica` — the row exists on the primary (withheld or lagging ship).
   - `absent_everywhere` — from the ICC: the customer submitted it, the primary never shows it (dropped before the ledger — the gravest case).
 
 Plus two non-verdict / anomaly classes:
 
-- **PENDING** — absent but younger than the replica's `max_lag_seconds` SLA. Not a finding.
+- **PENDING** — absent but younger than the replica's `max_lag_seconds` SLA. Not a finding. The age comes from the primary's `timestamp`, which no hash covers, so two rules bound it: a row dated further ahead than the SLA is MISSING, and so is a row older than one the replica has held for longer than the SLA by its own `received_at`.
 - **EXTRA** — present on the replica but absent from the primary within the window. This is the **wipe / rewrite evidence class**: the customer's copy holds history the primary no longer admits to. Sub-cause `extra_on_replica_absent_on_primary`. Verified by `test_wipe_detection_via_extras`.
 
 ### 6.3 Chain-order check
 
-Over the replica's own entries ordered by `primary_id`: for consecutive rows whose ids differ by exactly 1, `current.previous_hash` must equal `prior.current_hash`. A break is reported as `replica_linkage_break`. (A *gap* in ids is not a linkage break — a dropped middle row leaves ids 90 and 92 adjacent with no linkage assertion between them; the gap is caught as MISSING, not as a chain break.) Clocks are never consulted, so clock skew is not a divergence source — verified by rewriting `received_at` five years into the future and observing the verdict unchanged.
+Over the replica's own entries ordered by `primary_id`: each row's `previous_hash` must equal the `current_hash` of the row before it. A break is reported as `replica_linkage_break`, unless the primary feed shows a row in between: that row is then MISSING or PENDING, and the gap is reported once. Ids may skip without a break (a rolled-back insert burns one), so a gap in ids alone is not a finding. (Until 2026-12-30 only rows with adjacent ids were compared, so a row deleted from the primary before it shipped left no trace without deep verification.) Clocks are never consulted here or for a row that is present, so clock skew is not a divergence source — verified by rewriting `received_at` five years into the future and observing the verdict unchanged.
 
 ### 6.4 Independent Completeness Cross-check (ICC) — the named clause
 
@@ -209,7 +210,7 @@ For each submission-record entry whose `sid` is not on the replica:
 - if the `sid` **is** on the primary feed → `present_on_primary_not_replica` (a ship/replication gap),
 - if the `sid` is **not** on the primary feed → `absent_everywhere` (dropped before the ledger). The whole feed is read for this, not only the window.
 
-Age vs SLA decides PENDING vs MISSING as elsewhere. The ICC is what lets a customer state "every call I accepted is accounted for" rather than only "the ledger I was shown is internally consistent." Verified by `test_forced_omission_caught_by_icc`, including the `absent_everywhere` (ghost submission) case.
+Age vs SLA decides PENDING vs MISSING as elsewhere, and the age is the submission record's own: a row the feed calls young does not excuse a submission older than the SLA. The replica's `sid` travels in the clear and no hash covers it, so with deep verification a row answers for a submission only through the `call_sid` its hash covers; without a key the clear value is all there is, and a relabelled row is not caught. The ICC is what lets a customer state "every call I accepted is accounted for" rather than only "the ledger I was shown is internally consistent." Verified by `test_forced_omission_caught_by_icc`, including the `absent_everywhere` (ghost submission) case.
 
 ---
 
@@ -224,7 +225,7 @@ Under model D the recipient key belongs to a neutral custodian process running u
 | `GET  /public-keys` | Recipient public key + fingerprint, and the custodian's log-signing public key. |
 | `POST /register-replica` | Register a replica's customer signing pub (authorizes future decrypt and statement requests). Granted only when the custodian's own operator listed that exact key for the replica (an owner-only enrollment file) and the body's `reg_sig` is the key's signature over `{purpose: "custodian_register", replica_id, customer_sign_pub}`. Replacing a registered key also needs `prev_sig`, the current key's signature over `{purpose: "custodian_rotate", replica_id, old_customer_sign_pub, new_customer_sign_pub}`, unless the current key was revoked. A replaced key is retired and never accepted again. Grants and refusals are logged with the full key. |
 | `POST /revoke-key` | Revoke a replica's registered key at once, by its own signature (`revoke_sig` over `{purpose: "custodian_revoke", replica_id, customer_sign_pub}`) or with the custodian operator's secret. The key is retired: decryption and statements under it are refused, and it can never be registered again. Logged either way. |
-| `POST /decrypt` | Decrypt one envelope **iff** the request carries the customer's valid Ed25519 signature over `{replica_id, primary_id, nonce, requester}`, the replica is registered, and the nonce is unused. Grants and refusals are both logged with the claimed `requester`. |
+| `POST /decrypt` | Decrypt one envelope **iff** the request carries the customer's valid Ed25519 signature over `{replica_id, primary_id, nonce, requester}`, the replica is registered, and the nonce is unused. The envelope is opened in the slot `{replica_id, primary_id}` the signature names, with only `current_hash` taken from `aad`, so an envelope of another replica or row does not open (`422`). Grants and refusals are both logged with the claimed `requester`. |
 | `GET  /audit-log` | The custodian-signed audit log: one hash chain per replica (each record carries `chain`, the replica id it concerns, with its own `seq` and `prev_hash` from `genesis`), and the custodian's own chain (`chain` empty) for requests that name no usable replica id. `?replica_id=ID` returns that replica's whole chain. |
 | `GET  /checkpoint?replica_id=ID` | A checkpoint of that replica's chain, signed with the log key: `{purpose: "custodian_checkpoint", chain, seq, head_hash, issued_at}` plus `sig`. `seq` is the chain's record count and `head_hash` the last record's `curr_hash` (`0` and `genesis` for an empty chain). Issuing one writes nothing to the log. |
 
@@ -235,6 +236,8 @@ A decrypt requires the customer's signature over the auth payload, from a regist
 ### 7.3 Audit-log verification
 
 `verify_audit_log(events, log_sign_pub)`: walk every chain in `events` (`prev_hash`/`curr_hash`, each from `genesis`) and verify the custodian's signature on every record. The whole log and one replica's chain verify the same way. Records written before chains were split carry no `chain` field and verify as the one chain they were. Importable and used by the probe.
+
+A record holds only what JSON can carry in UTF-8: a claimed value that cannot be written there is logged as text that says what it was, and a replica id that cannot be written goes on the custodian's own chain.
 
 ### 7.4 Checkpoints kept outside the custodian
 

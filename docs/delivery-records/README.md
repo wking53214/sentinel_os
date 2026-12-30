@@ -30,6 +30,7 @@ How to read them:
 | [`APPLY_custodian_checkpoints.md`](APPLY_custodian_checkpoints.md) | Per-customer custodian log chains and checkpoints kept outside the custodian |
 | [`APPLY_custodian_enrollment.md`](APPLY_custodian_enrollment.md) | Authenticated enrollment, key change and revocation at the custodian |
 | [`APPLY_customer_key_declaration.md`](APPLY_customer_key_declaration.md) | The customer's own key declaration, probe checks production cannot skip, the two Gate 2 claims |
+| [`APPLY_customer_side_checks.md`](APPLY_customer_side_checks.md) | The custodian opens only the row signed for, its log stays readable, and the detector reports withheld, relabelled and deleted rows |
 | [`APPLY_dit_gate_ledger_note.md`](APPLY_dit_gate_ledger_note.md) | The DIT gate's docstring matches what the ledger seals |
 | [`APPLY_enrollment_list_read.md`](APPLY_enrollment_list_read.md) | The custodian refuses a pipe or a directory at the enrollment list path |
 | [`APPLY_episode_uniqueness.md`](APPLY_episode_uniqueness.md) | One decision per episode, enforced where the write happens |

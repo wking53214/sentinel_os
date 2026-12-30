@@ -24,7 +24,8 @@ Per-entry verdicts (DAP-6.2):
               primary cassette_snapshot that differs from the replica's
               witnessed copy despite an intact hash chain -- the H4 forgery
               class, since the raw snapshot body is not itself hashed into
-              current_hash. Sub-cause recorded.
+              current_hash; or a slot whose clear call_sid is not the opened
+              row's own. Sub-cause recorded.
   MISSING  -- expected but absent from the replica after the SLA window:
               expected via the primary feed, via the ICC record, or both.
               Sub-cause records whether the entry exists on the primary
@@ -32,6 +33,9 @@ Per-entry verdicts (DAP-6.2):
               ledger -- gravest).
 Plus:
   PENDING  -- absent but younger than the replica's max-lag SLA; not a verdict.
+              The age is the primary's word, so a row dated further ahead than
+              the SLA, or older than a row held here for longer than the SLA,
+              is MISSING.
   EXTRA    -- present on the replica but no longer on the primary feed. This is
               the wipe/rewrite evidence class (H5): the customer's copy holds
               history the primary no longer admits to.
@@ -52,9 +56,11 @@ makes the verdict FINDINGS. When the checks cannot run the report says why
 would fail.
 
 Chain order (DAP-6.3): replica entries, ordered by primary_id, must reproduce
-the primary's hash linkage; consecutive present entries must self-link
-(previous_hash == prior current_hash). Wall clocks are never consulted, which
-is why clock skew is structurally not a divergence source in DAP v1.
+the primary's hash linkage; each present entry must link to the one before it
+(previous_hash == prior current_hash) unless the primary feed shows a row in
+between. Wall clocks are never consulted for order or for a present row, which
+is why clock skew is structurally not a divergence source in DAP v1; they
+decide only PENDING or MISSING for an absent one.
 """
 
 from __future__ import annotations

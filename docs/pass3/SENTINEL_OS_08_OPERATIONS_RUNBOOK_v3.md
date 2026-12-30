@@ -551,10 +551,12 @@ With a decryption key the detector also runs, over the rows it opened, the lens,
 | `DIVERGE` / `clear_hash_mismatch` | the primary's hashes differ from what was witnessed: a rewrite after shipping |
 | `DIVERGE` / `envelope_unopenable` or `payload_hash_mismatch` | the replica's own copy is damaged or altered (deep verification only) |
 | `DIVERGE` / `cassette_snapshot_forgery` | the primary's `cassette_snapshot` differs from the witnessed copy (deep verification only) |
+| `DIVERGE` / `call_sid_not_the_rows` | a row was shipped under another job's id (deep verification only) |
+| `replica_linkage_break` | the replica's rows do not link and the primary shows nothing in between: a row deleted before it shipped, or altered |
 | `MISSING` / `present_on_primary_not_replica` | not shipped: withheld, or lagging. Check `GET /replica/{id}/head` and whether the sync worker is running before reading it as tampering |
-| `MISSING` / `absent_everywhere` | submitted by the customer, absent from the primary entirely (needs `--submission-record`) |
+| `MISSING` / `absent_everywhere` | submitted by the customer, absent from the primary entirely (needs `--submission-record`). Decisions the current worker writes carry `episode_id` and no `call_sid`, so each of their jobs is listed here though the decision is on the ledger: a known false alarm |
 | `EXTRA` | on the replica, gone from the primary: the wipe class |
-| `PENDING` | younger than the SLA window; not a verdict |
+| `PENDING` | younger than the SLA window; not a verdict. A row dated far ahead, or older than one held past the SLA, is `MISSING` instead |
 
 `VERIFIED` Limits. The twin protects only rows shipped before the tamper; a row altered before its first sync matches honestly. Without a decryptor the comparison is of clear hashes only, so a row edited on the primary with `current_hash` left alone shows `MATCH` here (and a content hash mismatch in `verify_chain`).
 
