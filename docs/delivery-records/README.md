@@ -37,6 +37,7 @@ How to read them:
 | [`APPLY_gsa_chain_key_env.md`](APPLY_gsa_chain_key_env.md) | GSA chain key from the environment (history sweep DR-G6-017 follow-up) |
 | [`APPLY_head_anchor_not_replaced.md`](APPLY_head_anchor_not_replaced.md) | A write after tampering no longer replaces the head anchor |
 | [`APPLY_history_sweep_round_3.md`](APPLY_history_sweep_round_3.md) | History sweep round 3 (sentinel_os) |
+| [`APPLY_ledger_and_worker_hardening.md`](APPLY_ledger_and_worker_hardening.md) | Start-up checks on the locks and the anchor, signed decisions, fingerprint scope 2, and the twin's newer rows (engine 1.2.0) |
 | [`APPLY_ledger_conservation_boundary.md`](APPLY_ledger_conservation_boundary.md) | The conservation boundary at the ledger |
 | [`APPLY_outcomes_and_blocking.md`](APPLY_outcomes_and_blocking.md) | Outcome results, proof of obligations, blocking prerequisites and linked corrections |
 | [`APPLY_outsider_ready_front_page.md`](APPLY_outsider_ready_front_page.md) | Outsider-ready front page |

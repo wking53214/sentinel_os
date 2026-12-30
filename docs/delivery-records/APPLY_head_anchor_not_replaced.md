@@ -4,6 +4,10 @@ Branch `claude/dazzling-cori-swy7rs`, from `main` @ `c69cd37` (sentinel_os #207)
 
 Owner decision (December 30, 2026): fix the anchor weakness found by the security review of the same date.
 
+**Changed the same day by engine 1.2.0** (`APPLY_ledger_and_worker_hardening.md`, "Merge with the anchor fix"): the writer
+now stops on a mismatch instead of warning and going on, and refuses a missing anchor when the ledger holds rows. The
+text below describes the change as it was first merged.
+
 ## What was wrong
 
 The head anchor is one signed file outside the database, holding the chain's last hash and its row count. Every append
