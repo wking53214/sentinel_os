@@ -36,6 +36,7 @@ from twin_custody import (CustodyError, HEAD_ANCHOR_ENV, binding_downgrade,
 from .human_selection_v1 import HUMAN_SELECTIONS
 from .floor_policy import (KNOWN_FLOORS, LEVEL_REPORT, LEVELS as FLOOR_LEVELS,
                            enforced_since as floor_enforced_since)
+from .ledger_locks import HOW_TO_RESTORE, LOCKS, account_problems, lock_problems
 from .lens_floor import UNSCREENED as LENS_FLOOR_UNSCREENED, lens_floor_findings
 from .evidence_floor import UNEVIDENCED as EVIDENCE_FLOOR_UNEVIDENCED, evidence_floor_findings
 from .strictness_floor import DOWNGRADED as STRICTNESS_FLOOR_DOWNGRADED, strictness_floor_findings
@@ -371,11 +372,7 @@ class PostgreSQLLedger:
     # Trigger names ledger_immutability.sql installs. Verified present
     # after applying the file so a missing or failed apply halts
     # construction instead of silently leaving the ledger mutable.
-    _REQUIRED_IMMUTABILITY_TRIGGERS = (
-        "prevent_ledger_update",
-        "prevent_ledger_delete",
-        "prevent_ledger_truncate",
-    )
+    _REQUIRED_IMMUTABILITY_TRIGGERS = tuple(LOCKS)
 
     # The owner password has no default (a well-known one would let a
     # misconfigured caller connect with a guessable credential). Real
@@ -415,9 +412,13 @@ class PostgreSQLLedger:
         privileged setup (schema, immutability triggers, runtime password) is
         skipped, because it can only have been done on the primary and a
         standby carries its result. On a server that accepts writes the setup
-        runs exactly as before, and a writer never sets this.
+        runs exactly as before, and a writer never sets this. An audit opener
+        also does not refuse a ledger whose locks are off or altered: it is the
+        tool that reports it (verify_chain, UNLOCKED), and it repairs nothing.
+        Its own session is read-only, so it can add nothing to such a ledger.
         """
         self._append_policy_marker = append_policy_marker
+        self._read_only = read_only
         if not password:
             raise RuntimeError(
                 "PostgreSQLLedger needs the owner password (password=...). "
@@ -505,8 +506,13 @@ class PostgreSQLLedger:
         _limits: Dict[str, Any] = {}
         if connect_timeout_s:
             _limits["connect_timeout"] = max(1, int(round(connect_timeout_s)))
+        _options = []
         if statement_timeout_s:
-            _limits["options"] = f"-c statement_timeout={int(statement_timeout_s * 1000)}"
+            _options.append(f"-c statement_timeout={int(statement_timeout_s * 1000)}")
+        if read_only:
+            _options.append("-c default_transaction_read_only=on")
+        if _options:
+            _limits["options"] = " ".join(_options)
         self.pool = SimpleConnectionPool(
             min_connections, max_connections,
             host=host, port=port, database=dbname,
@@ -584,7 +590,9 @@ class PostgreSQLLedger:
 
     def _verify_runtime_user_is_not_privileged(self, runtime_user: str, dbname: str):
         """Hard floor: refuse to run if the *resolved* runtime identity turns
-        out to be a superuser or the owner of ledger_entries, even when
+        out to hold more than read and add on ledger_entries (superuser, owner,
+        a member of either, CREATEROLE, or any edit right: see
+        ledger_locks.account_problems), even when
         ICEBERG_LEDGER_RUNTIME_USER was set explicitly. A privileged runtime
         connection can UPDATE/DELETE ledger rows or DROP the immutability
         triggers outright, defeating connection-level defense-in-depth no
@@ -595,33 +603,27 @@ class PostgreSQLLedger:
         """
         conn = self.pool.getconn()
         try:
-            cursor = conn.cursor()
-            cursor.execute("SELECT rolsuper FROM pg_roles WHERE rolname = current_user;")
-            row = cursor.fetchone()
-            is_superuser = bool(row and row[0])
-
-            cursor.execute("""
-                SELECT pg_catalog.pg_get_userbyid(c.relowner)
-                FROM pg_catalog.pg_class c
-                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-                WHERE c.relname = 'ledger_entries' AND n.nspname = 'public';
-            """)
-            owner_row = cursor.fetchone()
-            table_owner = owner_row[0] if owner_row else None
-            is_owner = (table_owner is not None and table_owner == runtime_user)
-
-            if is_superuser or is_owner:
-                reason = "a superuser" if is_superuser else f"the table owner ({table_owner})"
+            problems = account_problems(conn.cursor())
+            conn.rollback()  # read-only; release the snapshot
+            if problems:
                 raise RuntimeError(
-                    f"ICEBERG_LEDGER_RUNTIME_USER='{runtime_user}' resolves to {reason} "
+                    f"ICEBERG_LEDGER_RUNTIME_USER='{runtime_user}' resolves to "
+                    f"{'; '.join(problems)} "
                     f"on database '{dbname}'. Refusing to start: the runtime ledger "
                     "connection must be a restricted, non-owner role (e.g. "
                     "ledger_reader: SELECT + INSERT only) so the app cannot rewrite "
                     "or wipe the ledger, or drop its immutability triggers, even if "
-                    "the app itself is compromised or misused."
+                    "the app itself is compromised or misused. Revoke each right "
+                    "named above, or use a role that has none of them."
                 )
         finally:
             self.pool.putconn(conn)
+
+    def _append_only_problems(self, cursor) -> List[str]:
+        """What the connected runtime session can prove wrong about the locks
+        and about its own account (ledger_locks). For verify_chain."""
+        return (lock_problems(cursor)
+                + [f"the runtime account is {p}" for p in account_problems(cursor)])
     
     def _table_columns(self, cursor) -> set:
         """Column names currently on ledger_entries. A plain
@@ -961,8 +963,7 @@ class PostgreSQLLedger:
         """
         cursor.execute("""
             SELECT tgname FROM pg_trigger t
-            JOIN pg_class r ON t.tgrelid = r.oid
-            WHERE r.relname = 'ledger_entries' AND NOT t.tgisinternal;
+            WHERE t.tgrelid = to_regclass('public.ledger_entries') AND NOT t.tgisinternal;
         """)
         installed = {row[0] for row in cursor.fetchall()}
         if not set(self._REQUIRED_IMMUTABILITY_TRIGGERS) <= installed:
@@ -974,7 +975,8 @@ class PostgreSQLLedger:
 
         cursor.execute("""
             SELECT privilege_type FROM information_schema.role_table_grants
-            WHERE table_name = 'ledger_entries' AND grantee = 'ledger_reader';
+            WHERE table_schema = 'public' AND table_name = 'ledger_entries'
+              AND grantee = 'ledger_reader';
         """)
         grants = {row[0] for row in cursor.fetchall()}
         return grants == {"SELECT", "INSERT"}
@@ -988,16 +990,17 @@ class PostgreSQLLedger:
         zero immutability triggers: UPDATE/DELETE/TRUNCATE all succeed
         against a production-constructed ledger (confirmed live). This
         runs on the same privileged connection that creates the schema,
-        applies the same file the test fixture used, then queries
-        pg_trigger to confirm the three protective triggers exist --
-        refusing to construct the ledger otherwise. No fallback: a
+        applies the same file the test fixture used, then proves
+        from the catalogs that the three protective triggers are there, on
+        and unaltered (ledger_locks.lock_problems) -- refusing to construct
+        the ledger otherwise. No fallback: a
         ledger that cannot prove its own immutability does not start.
 
         Skips actually reapplying the file when
         _immutability_already_applied() says everything is already in
         place -- see that method's docstring for why unconditional
         reapplication was a real bug, not just belt-and-suspenders.
-        Verification (the pg_trigger check below) still runs either way,
+        Verification (lock_problems below) still runs either way,
         so a ledger that's missing protection for any other reason still
         refuses to start.
         """
@@ -1020,22 +1023,21 @@ class PostgreSQLLedger:
             # or when the connection goes back to the pool.
             cursor.execute("SELECT pg_advisory_xact_lock(hashtext('ledger_schema_init'));")
 
-            if not self._immutability_already_applied(cursor):
-                cursor.execute(sql_path.read_text())
-                conn.commit()
-
-            cursor.execute("""
-                SELECT tgname FROM pg_trigger t
-                JOIN pg_class r ON t.tgrelid = r.oid
-                WHERE r.relname = 'ledger_entries' AND NOT t.tgisinternal;
-            """)
-            installed = {row[0] for row in cursor.fetchall()}
-            missing = [t for t in self._REQUIRED_IMMUTABILITY_TRIGGERS if t not in installed]
-            if missing:
+            # A lock that is there but switched off or altered is refused, not
+            # repaired: applying the file would re-create it and hide that
+            # rows could have been changed. Only an absent one is installed.
+            problems = lock_problems(cursor, only_installed=True)
+            if not problems:
+                if not self._immutability_already_applied(cursor):
+                    cursor.execute(sql_path.read_text())
+                    conn.commit()
+                problems = lock_problems(cursor)
+            if problems and self._read_only:
+                return
+            if problems:
                 raise RuntimeError(
-                    f"Ledger immutability triggers missing after applying "
-                    f"{sql_path.name}: {missing}. The ledger would be mutable "
-                    f"(UPDATE/DELETE/TRUNCATE unprotected). Refusing to start."
+                    f"Ledger immutability not proven: {'; '.join(problems)}. The "
+                    f"ledger may be mutable. Refusing to start. {HOW_TO_RESTORE}."
                 )
         except Exception:
             conn.rollback()
@@ -3860,11 +3862,15 @@ class PostgreSQLLedger:
             # chain. A configured location with no anchor file yet is a
             # ledger never appended to, and stays OK.
             _anchor_on_disk = self._head_anchor_path()
-            if not rows and not (_anchor_on_disk and _os_for_anchor.path.exists(_anchor_on_disk)):
+            # UNLOCKED: a lock is off or altered now, or this account can
+            # change the ledger. The rows are still checked below; what can
+            # no longer be said is that nothing could have changed them.
+            unlocked = [f"Ledger: UNLOCKED ({p})" for p in self._append_only_problems(cursor)]
+            if not rows and not unlocked and not (_anchor_on_disk and _os_for_anchor.path.exists(_anchor_on_disk)):
                 return {"ok": True, "entries": 0, "violations": [], "unscreened": [],
                         "unevidenced": [], "downgraded": [], "unobligated": []}
             
-            violations = []
+            violations = unlocked
             prev_hash = "genesis"
             # attestation_policy marker seen so far: from that row forward
             # an accountable claim without a signature is UNATTESTED.

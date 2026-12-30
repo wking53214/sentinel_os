@@ -52,6 +52,7 @@ class _Pool:
 def _empty_ledger():
     ledger = object.__new__(PostgreSQLLedger)
     ledger.pool = _Pool()
+    ledger._append_only_problems = lambda cursor: []  # no database to read the locks from
     return ledger
 
 

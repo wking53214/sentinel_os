@@ -208,6 +208,25 @@ For a non-local Postgres, set a real `POSTGRES_PASSWORD` and
 runtime role (`ICEBERG_LEDGER_RUNTIME_USER`, see above); the ledger refuses to
 start if that role is a superuser or the table owner.
 
+At every start the ledger proves its append-only protection from the
+database's own records, and refuses to start, naming the fact that failed, when:
+
+- one of the three append-only triggers is missing from the ledger table in the
+  `public` schema, switched off, made conditional, or no longer runs the function
+  text shipped in `ledger_immutability.sql`, or the session is in replication mode
+  (which skips ordinary triggers). An absent trigger is installed, as on a first
+  start; one that is present but altered is refused and never repaired silently.
+- the connected runtime role holds more than read and add on the ledger table,
+  directly or through any role it can act as: ownership of the table, the schema
+  or a trigger function, `CREATEROLE`, or an update, delete, truncate or trigger
+  right.
+
+`verify_chain()` makes the same checks and reports `Ledger: UNLOCKED (...)`, and
+`scripts/verify_ledger.py` opens such a ledger, read-only, so that it can report it.
+A database restored with its triggers off is refused until they are back on. The
+checks run at start-up and at audit time, not between: triggers switched off and
+on again while the ledger runs are not seen by them.
+
 ### Backups
 
 The ledger is the record. Back the database up on the schedule your retention
