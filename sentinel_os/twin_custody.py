@@ -54,6 +54,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 # Importing it (rather than re-listing the fields here) is what guarantees the
 # witness and the writer can never drift on which keys enter the canonical form.
 from canonical_fields import (
+    ALWAYS_NAMED_KINDS as _ALWAYS_NAMED_KINDS,
     ATTESTATION_POLICY_RECORD_KIND as _ATTESTATION_POLICY_RECORD_KIND,
     CONTRACT_CANONICAL_FIELDS as _CONTRACT_CANONICAL_FIELDS,
     CONTRACT_KINDS_WITH_FINDING as _CONTRACT_KINDS_WITH_FINDING,
@@ -683,6 +684,19 @@ def unsigned_decision(row: Dict[str, Any], signed_from: Any) -> Optional[str]:
             f"signed since row {signed_from}")
 
 
+def nameless_row(row: Dict[str, Any], policy_from: Any) -> Optional[str]:
+    """Once attestation is enforced, a row of a kind no writer appends without
+    a name (canonical_fields.ALWAYS_NAMED_KINDS) must carry an authorized_by.
+    One that carries none was not appended by a writer: whoever may insert a
+    row can compute its unkeyed hash, and with no name there is no signature
+    to miss. None when the row holds or enforcement had not begun."""
+    if (policy_from is None or row.get("authorized_by")
+            or row.get("record_kind") not in _ALWAYS_NAMED_KINDS):
+        return None
+    return (f"a {row.get('record_kind')} row with no authorized_by; every writer of this "
+            f"kind names one, signed since row {policy_from}")
+
+
 def verify_shuffle_seed_row(row: Dict[str, Any], keys: Any = None) -> Tuple[bool, Optional[str]]:
     """SEED_FORGED check: a row carrying a shuffle_seed must re-derive it by
     the server's rule (authorized_by_attestation.derive_shuffle_seed) under a
@@ -709,7 +723,8 @@ def verify_rows(rows: List[Dict[str, Any]], keys: Any = None
     its key is unknown), a present seed (SEED_FORGED), and, once an
     attestation_policy marker has been passed, an accountable claim with no
     signature (UNATTESTED), and, once a decision_attestation row has been
-    passed, a decision with no identity or signature (UNATTESTED). Rows
+    passed, a decision with no identity or signature (UNATTESTED), and a
+    row naming no one of a kind that always does (UNATTESTED). Rows
     before the markers are untouched.
     """
     prev = "genesis"
@@ -743,6 +758,9 @@ def verify_rows(rows: List[Dict[str, Any]], keys: Any = None
         unsigned = unsigned_decision(row, signed_from)
         if unsigned:
             return (row_id, VIOLATION_UNATTESTED, unsigned)
+        nameless = nameless_row(row, policy_from)
+        if nameless:
+            return (row_id, VIOLATION_UNATTESTED, nameless)
         if row.get("record_kind") == _DECISION_ATTESTATION_RECORD_KIND and signed_from is None:
             signed_from = row_id
         if (row.get("record_kind") == _ATTESTATION_POLICY_RECORD_KIND

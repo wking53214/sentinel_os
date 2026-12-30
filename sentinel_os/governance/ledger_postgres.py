@@ -34,8 +34,8 @@ from cns.gate import subject_digest as cns_subject_digest
 import os as _os_for_anchor  # noqa: E402  (aliased below; see _head_anchor_path)
 from twin_custody import (CustodyError, HEAD_ANCHOR_ENV, binding_downgrade,
                           check_anchored_position, check_head_anchor,
-                          read_head_anchor, unsigned_decision, verify_gate_record,
-                          write_head_anchor)
+                          nameless_row, read_head_anchor, unsigned_decision,
+                          verify_gate_record, write_head_anchor)
 from .human_selection_v1 import HUMAN_SELECTIONS
 from .floor_policy import (KNOWN_FLOORS, LEVEL_REPORT, LEVELS as FLOOR_LEVELS,
                            enforced_since as floor_enforced_since)
@@ -4520,9 +4520,10 @@ class PostgreSQLLedger:
                             f"has been enforced since entry {policy_from_row})"
                         )
                     else:
-                        unsigned = unsigned_decision(
-                            {"record_kind": record_kind, "authorized_by": authorized_by,
-                             _AUTHORIZED_BY_SIG_FIELD: authorized_by_sig}, signed_from_row)
+                        claim_row = {"record_kind": record_kind, "authorized_by": authorized_by,
+                                     _AUTHORIZED_BY_SIG_FIELD: authorized_by_sig}
+                        unsigned = (unsigned_decision(claim_row, signed_from_row)
+                                    or nameless_row(claim_row, policy_from_row))
                         if unsigned:
                             violations.append(f"Entry {row_id}: UNATTESTED ({unsigned})")
                     if record_kind == DECISION_ATTESTATION_RECORD_KIND and signed_from_row is None:
