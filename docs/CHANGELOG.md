@@ -6,6 +6,29 @@
 Dated, human-readable summary of notable changes. Git history has the
 full detail; this is the skim version.
 
+## 2026-12-30
+
+- **Ledger, worker and twin hardening. System version 1.1.0 to 1.2.0.** Read "Before you upgrade"
+  in the delivery record first: some start-ups that used to succeed now stop with an error.
+  - Upgrade every copy of the checking tools (the customer's twin detector too) before the worker:
+    older copies report the two new row kinds as altered.
+  - The ledger checks its append-only triggers and its runtime account at every start.
+  - The writer compares the head anchor with the chain at every start and before every seal, and
+    stops when they disagree. `scripts/accept_and_reseal_anchor.py` is the recorded way on.
+  - The worker signs every decision row under its own service name. After the `decision_attestation`
+    row, a decision without a name or signature is `UNATTESTED`.
+  - A regulatory finding is recorded once however often its job is delivered, and a decision a live
+    lens blocks is recorded as a refusal.
+  - The compose file keeps the Redis queue on disk.
+  - `twin_detector.py` compares rows newer than the replica's newest (PENDING, then MISSING).
+  - **Every cassette and lens label changes.** The code hash now covers the governor, its input
+    fence, the harness, the issue count and the conservation boundary (fingerprint scope 2), and an
+    unreadable covered file stops the binding. New labels: mortgage 1.0.4, ivr 2.0.11, banking
+    2.0.8, Reg B lens 1.0.1. A cassette or lens of your own needs a new label too. GSA-815 has to
+    check its cassette labels in the same release.
+  - `COMPLIANCE.md` says what the governor is sent, and that it does not read the case.
+  Delivery record: `APPLY_ledger_and_worker_hardening.md`.
+
 ## 2026-12-13
 
 - **The repo front door is tidier.** The 36 `APPLY_*.md` delivery notes moved from the repo

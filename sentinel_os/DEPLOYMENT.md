@@ -182,6 +182,24 @@ docker-compose up -d
 (Postgres) + `redis` + `ingress` (`api_server_v2.py`) + `worker`
 (`sentinel_worker.py` → `GovernanceHarness`).
 
+### Upgrading to 1.2.0: new cassette and lens labels
+
+The code hash now covers the governor, the harness and the issue count, so it
+moved for every cassette and every lens. The three shipped cassettes and the
+Reg B lens carry new labels and bind themselves at the first start; nothing
+already on the ledger is rewritten, and an older build can still load the old
+labels. **A cassette or lens of your own needs a new version label before the
+upgrade**, or a ledger that already holds its old one refuses it at start
+("binding conflict"). For a Binding Precedent lens the version is part of what
+names its pool of earlier decisions, so a new version starts an empty pool. From
+now on every edit to a covered file needs a new label for all of them.
+
+Upgrade whoever checks the ledger before the worker. The two new row kinds
+(`decision_attestation`, written at the worker's first start, and
+`anchor_reseal`) read as altered to the older `verify_ledger.py`,
+`verify_receipts.py` and `twin_detector.py`, a customer's copy included. The
+whole list is in `docs/delivery-records/APPLY_ledger_and_worker_hardening.md`.
+
 ### The queue
 
 A `202` from the ingress means the job is in the queue, and until the ledger has
