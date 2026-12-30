@@ -39,9 +39,12 @@ cns @ git+https://github.com/wking53214/CNS.git@v4.5.1
 # The epistemic gate: epistemic/dit_gate.py judges whether the governor's
 # free-text reasoning qualifies as evidence before it is sealed into the
 # ledger's canonical hash. Public; pinned to a commit on DIT main.
-# 80fe8a7 (2026-11-19) makes the gates read a folded copy of the text, so
-# invisible characters and lookalike letters no longer hide a hedge or a
-# contamination word from them. The earlier pin, tag V0.1.0 (a690dc3), came
-# before that fix. No DIT tag contains it yet; 80fe8a7 is on DIT main, so a
-# squash merge cannot make it unreachable.
-dit @ git+https://github.com/wking53214/DIT.git@80fe8a73324fa5760d8ff9c1a48368685bbda358
+# 68f88a0 (2026-12-29) makes the gates apply one rule to hidden
+# characters (control, private-use, unassigned, variation selectors, five blanks),
+# so one no longer hides a hedge or a contamination word from them. The
+# earlier pin, 80fe8a7, covered only format characters and lookalike letters.
+# No DIT tag contains it yet; 68f88a0 is the merge commit on DIT main, so it
+# stays reachable. Both commits say version 13.1.0, so pip keeps the old one in an
+# environment that already has it: run `pip uninstall -y dit` first, or build a new
+# environment. Tests/test_dependency_provenance.py fails if the old one is still there.
+dit @ git+https://github.com/wking53214/DIT.git@68f88a0fc3141102a4fa8d7068ad2a5c71b2f5ca
