@@ -64,6 +64,7 @@ import json
 import os
 import sys
 import time
+from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 import httpx
@@ -190,6 +191,28 @@ class OptionDDecryptor:
 
 # ---------------------------------------------------------------- verdict --
 
+def _inside_sla(age: Optional[float], sla_seconds: int) -> bool:
+    """Young enough to be still on its way. The time is the other side's
+    word, so one from the future buys no more than an SLA of clock skew:
+    otherwise a row dated far ahead would be awaited for good."""
+    return age is not None and -sla_seconds < age < sla_seconds
+
+
+def _settled_up_to(entries: List[Dict[str, Any]], now: float, sla_seconds: int) -> int:
+    """The newest primary_id this side has held for longer than the SLA, by
+    the receiver's own received_at. Rows ship in id order, so an older one
+    still absent is not on its way, whatever time the primary gives it."""
+    newest = 0
+    for e in entries:
+        try:
+            held = now - datetime.fromisoformat(str(e["received_at"])).timestamp()
+        except (KeyError, ValueError):
+            continue
+        if held >= sla_seconds:
+            newest = max(newest, e["primary_id"])
+    return newest
+
+
 def run_detection(replica_entries: List[Dict[str, Any]],
                   primary_feed: List[Dict[str, Any]],
                   submission_record: List[Dict[str, Any]],
@@ -238,12 +261,15 @@ def run_detection(replica_entries: List[Dict[str, Any]],
     deep_verified = 0
     opened: Dict[int, Dict[str, Any]] = {}     # primary_id -> row, deep-verified
 
+    settled = _settled_up_to(replica_entries, now, sla_seconds)
+
     # 1) primary feed vs replica (within the replica's covered window) ----
     for p in scoped_feed:
         rep = by_pid.get(p["id"])
         if rep is None:
             age = (now - p["t"]) if p["t"] else None
-            bucket = pending if (age is not None and age < sla_seconds) else missing
+            bucket = (pending if p["id"] > settled and _inside_sla(age, sla_seconds)
+                      else missing)
             bucket.append({"primary_id": p["id"], "sid": p.get("call_sid"),
                            "sub": "present_on_primary_not_replica",
                            "age_s": None if age is None else round(age, 3)})
@@ -303,15 +329,18 @@ def run_detection(replica_entries: List[Dict[str, Any]],
                           "sub": "extra_on_replica_absent_on_primary"})
 
     # 3) ICC: the customer's own submission record ------------------------
-    accounted_missing_sids = {m.get("sid") for m in missing} | {m.get("sid") for m in pending}
+    # A row the feed calls young does not answer for a submission this side
+    # made longer ago than the SLA: the record's time is the customer's own.
+    missing_sids = {m.get("sid") for m in missing}
+    pending_sids = {m.get("sid") for m in pending}
     for rec in submission_record:
         sid = rec.get("sid") or rec.get("job_id")
         if not sid or sid in replica_sids:
             continue
         age = now - float(rec.get("t", now))
-        target = pending if age < sla_seconds else missing
+        target = pending if _inside_sla(age, sla_seconds) else missing
         if sid in primary_sids:
-            if sid not in accounted_missing_sids:
+            if sid not in missing_sids and not (target is pending and sid in pending_sids):
                 target.append({"sid": sid, "sub": "present_on_primary_not_replica",
                                "icc": True, "age_s": round(age, 3)})
         else:
