@@ -32,7 +32,7 @@ from cns.gate import subject_digest as cns_subject_digest
 import os as _os_for_anchor  # noqa: E402  (aliased below; see _head_anchor_path)
 from twin_custody import (CustodyError, HEAD_ANCHOR_ENV, binding_downgrade,
                           check_head_anchor, read_head_anchor, verify_gate_record,
-                          write_head_anchor)
+                          verify_head_anchor, write_head_anchor)
 from .human_selection_v1 import HUMAN_SELECTIONS
 from .floor_policy import (KNOWN_FLOORS, LEVEL_REPORT, LEVELS as FLOOR_LEVELS,
                            enforced_since as floor_enforced_since)
@@ -1084,19 +1084,63 @@ class PostgreSQLLedger:
         the anchor never runs ahead of a row that did not commit. The
         anchor code is the witness's (twin_custody); this only hands it the
         head. A no-op when no anchor location is configured.
+
+        An anchor the chain no longer contains is never replaced: sealing
+        the new head over it would erase the only evidence that rows were
+        removed or rewritten. It stays, so verify_chain keeps reporting
+        TRUNCATED. The row just written is committed either way, so this
+        warns instead of raising: a caller told it failed would write it
+        again.
         """
         path = self._head_anchor_path()
         if not path:
             return
         cursor = conn.cursor()
+        # Read the chain, check the old anchor and write the new one as one
+        # step among writers. Without the lock another writer's newer anchor
+        # could look like missing rows here, or be replaced by an older head.
+        cursor.execute("SELECT pg_advisory_xact_lock(hashtext('ledger_entries'))")
         cursor.execute("SELECT current_hash, id FROM ledger_entries ORDER BY id DESC LIMIT 1")
         head_row = cursor.fetchone()
         cursor.execute("SELECT COUNT(*) FROM ledger_entries")
-        count = cursor.fetchone()[0]
-        conn.rollback()  # read-only; release the snapshot
-        if not head_row:
-            return
-        write_head_anchor(path, head_row[0], int(count), attestation_key())
+        count = int(cursor.fetchone()[0])
+        if head_row:
+            problem = self._anchor_conflict(cursor, path, count)
+            if problem is None:
+                write_head_anchor(path, head_row[0], count, attestation_key())
+            else:
+                import sys
+                print(f"SECURITY WARNING: the ledger no longer matches its head anchor "
+                      f"({problem}). The anchor at {path} was left as it is and will not "
+                      f"be updated. Stop the writers and run verify_chain.",
+                      file=sys.stderr, flush=True)
+        conn.rollback()  # read-only; release the snapshot and the lock
+
+    @staticmethod
+    def _anchor_conflict(cursor, path: str, count: int) -> Optional[str]:
+        """Why the anchor on disk must not be replaced, or None when it may
+        be: the chain still holds the head it sealed, or there is none yet.
+        Same rule as verify_chain (check_head_anchor), on the one row that
+        decides it instead of every row."""
+        if not _os_for_anchor.path.exists(path):
+            return None
+        try:
+            anchor = read_head_anchor(path)
+            status, detail = verify_head_anchor(anchor, attestation_keyset())
+            entries = int(anchor["entries"])
+        except (CustodyError, TypeError, ValueError) as exc:
+            return f"the anchor cannot be read: {exc}"
+        if status not in (_SEED_STATUS_OK, _ATT_STATUS_RETIRED_KEY):
+            return f"the anchor cannot be trusted: {detail}"
+        if entries <= 0:
+            return None
+        if count < entries:
+            return f"it sealed {entries} row(s) and the chain holds {count}"
+        cursor.execute("SELECT current_hash FROM ledger_entries ORDER BY id OFFSET %s LIMIT 1",
+                       (entries - 1,))
+        if cursor.fetchone()[0] != anchor["head"]:
+            return f"row {entries} is not the row it sealed"
+        return None
 
     def _ensure_attestation_policy_marker(self) -> None:
         """Append the chain-native marker that attestation is enforced from
