@@ -231,6 +231,19 @@ With `FORTRESS_ENV=production` the variable is required: unset or empty, the
 ledger refuses to start with "Security Exception: a production profile
 (FORTRESS_ENV=production) requires ICEBERG_LEDGER_ANCHOR_PATH".
 
+### "SECURITY WARNING: the ledger no longer matches its head anchor"
+
+The rows the anchor sealed are not in the database any more, or the anchor
+file does not verify. The new row was written, but the anchor is left as it
+was and `verify_chain` reports `TRUNCATED` until someone settles it. Treat it
+as an incident: stop the writers, copy the anchor file and follow section 12
+of the operations runbook (`docs/pass3/`). Three innocent causes are possible:
+a development database that was dropped while its anchor file stayed, a
+restore from an older backup, and a key rotation that did not keep the old key
+in `ICEBERG_LEDGER_ATTESTATION_KEYS_PREVIOUS` (add it back). In the first two,
+once you know that is what happened, move the old anchor file away and keep
+it; the next append seals a new one.
+
 ### The test suite and the key
 
 `sentinel_os/conftest.py` sets a test-only attestation key when none is

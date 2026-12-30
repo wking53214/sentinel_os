@@ -6,6 +6,15 @@
 Dated, human-readable summary of notable changes. Git history has the
 full detail; this is the skim version.
 
+## 2026-12-30
+
+- **Writing on after tampering no longer clears the alarm.** The head anchor was rewritten after
+  every append without a look at the old one. After rows were removed or rewritten in the
+  database, the next ordinary write sealed the damaged chain and `verify_chain` went from
+  `TRUNCATED` back to ok. The writer now leaves an anchor alone when the chain no longer contains
+  the head it sealed, and warns on stderr. Delivery record:
+  `docs/delivery-records/APPLY_head_anchor_not_replaced.md`.
+
 ## 2026-12-13
 
 - **The repo front door is tidier.** The 36 `APPLY_*.md` delivery notes moved from the repo

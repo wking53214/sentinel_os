@@ -23,7 +23,7 @@
 | `ICEBERG_LEDGER_ATTESTATION_KEYS_RETIRED` / `..._RETIRED_FILE` | unset | Keys the operator has deliberately stopped trusting (suspected compromise / policy sunset). Rows they signed verify as `retired_key`, which is a `verify_chain` violation only under enforcement. |
 | `ICEBERG_LEDGER_ATTESTATION_DEV_OVERRIDE` | unset | Dev-only. When truthy, attestation is not enforced: the ledger starts without a key, accountable claims are written unsigned, no `attestation_policy` marker is appended, and a loud warning is printed at startup. With `FORTRESS_ENV=production` the ledger refuses to start with it set, and the attestation check ignores it. |
 | `ICEBERG_LEDGER_REQUIRE_ATTESTATION` | (on) | Kept for compatibility. Enforcement is on by default: an unsigned `authorized_by` claim is refused, the ledger refuses to start without a signing key, a `retired_key` row is a `verify_chain` violation. A falsy value is ignored (with a warning); only the override above switches enforcement off. |
-| `ICEBERG_LEDGER_ANCHOR_PATH` | unset | Where the ledger seals its head hash and row count after every append (TACK Layer 5). Outside the database, on a path the ledger service cannot reach; the compose profile mounts it on the worker only. Verified writable at boot when set. **Required** when `FORTRESS_ENV=production`: the ledger refuses to start without it, because with no anchor an emptied ledger verifies OK. Deleting the rows and the anchor file together is still not caught; that needs an anchor kept off the host. |
+| `ICEBERG_LEDGER_ANCHOR_PATH` | unset | Where the ledger seals its head hash and row count after every append (TACK Layer 5). Outside the database, on a path the ledger service cannot reach; the compose profile mounts it on the worker only. Verified writable at boot when set. **Required** when `FORTRESS_ENV=production`: the ledger refuses to start without it, because with no anchor an emptied ledger verifies OK. An anchor the chain no longer contains, or one that does not verify, is left as it is: the writer prints a `SECURITY WARNING` on stderr at every append and `verify_chain` keeps reporting `TRUNCATED`, so writing on does not clear the finding. Deleting the rows and the anchor file together is still not caught; that needs an anchor kept off the host. |
 | `TWIN_CUSTOMER_KEYS_FILE` | unset | Path to a JSON object that maps each twin replica id to its customer's Ed25519 public key (base64). Only ids listed here can register with the twin receiver. Unset, missing, unreadable or malformed means every registration is refused. Reread on every registration, so adding a customer needs no restart. |
 | `TWIN_RECEIVER_REGISTRATION_SECRET` | unset | Operator secret sent as a Bearer token on `POST /replica/{id}/register`. Unset refuses every registration with 503; a wrong token gets 401. Generate a long random value (for example `openssl rand -hex 32`) and keep it out of source control. |
 | `INGRESS_HOST` / `INGRESS_PORT` / `INGRESS_WORKERS` | `0.0.0.0` / `8000` / `1` | Where the ingress listens, and how many worker processes serve it. |
@@ -277,7 +277,9 @@ and `verify_chain OK` without it.
    that lives only on the primary host's disk is lost with it, and then a lagging
    failover verifies clean. Copy it off the host, or keep it on storage the
    standby's side can read (see `ICEBERG_LEDGER_ANCHOR_PATH` above).
-2. **Copy the anchor before the new writer appends anything.** Do this before
+2. **Copy the anchor before the new writer appends anything.** A writer leaves
+   an anchor that no longer fits the chain alone, but one that finds no anchor
+   file seals a new one over the shorter chain. Do this before
    the promoted database takes a write (see "Copy the head anchor before
    anything else" in the operations runbook).
 3. **Verify the promoted database against the old anchor before it takes
