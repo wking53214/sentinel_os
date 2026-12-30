@@ -964,6 +964,12 @@ MIN_COHORT_SIZE_FOR_STATISTICAL_TEST = 30
 # difference test would be more appropriate for a continuous outcome
 # measure; not built here because C2's own outcome shape (approved/
 # denied, resolved/unresolved) is categorical throughout this codebase.
+#
+# Status as of 2026-12-30: on 2026-12-08 the EEOC approved rescinding the
+# selection standards in 29 CFR part 1607, which include 1607.4(D). The
+# rescission takes effect 30 days after Federal Register publication (not
+# found as published when checked). After that date, cite this threshold as
+# a screening heuristic this module chooses, not as a current EEOC rule.
 FOUR_FIFTHS_THRESHOLD = 0.8
 
 
