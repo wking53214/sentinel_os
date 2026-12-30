@@ -72,11 +72,11 @@ proceed. Fail-open is correct HERE and only here: this module adds
 evidence about a decision, it is not part of the safety gate that
 decides. The safety gate's own fail-closed contract is untouched.
 
-The verdict is NOT added to the ledger's canonical form. Adding a hashed
-field is a change to a contract shared with the twin's
-recompute_current_hash, and it is deliberately out of scope.
-governance_harness._write_decision maps named fields only, so the verdict
-rides on the returned decision dict and stops there.
+It does not write to the ledger. governance_harness._write_decision seals a
+summary of the verdict (see `integrity_summary`) inside the existing hashed
+`output` mapping, as `output.reasoning_integrity`: the status, the gate that
+failed, the gate names and the mode. No hashed column is added. The failure
+messages are left out of the summary; they stay on the returned decision.
 """
 from __future__ import annotations
 
