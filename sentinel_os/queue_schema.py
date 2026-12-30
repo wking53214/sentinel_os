@@ -46,7 +46,8 @@ Design invariant (the whole safety story hangs on this):
     times -- pending (list), scheduled (zset), processing (zset), dead
     (zset), done (zset; TTL-bounded) -- and every transition between
     them is a single atomic Lua script. There is no state a job can be
-    in where a crash loses it, and no interleaving in which two workers
+    in where a worker or ingress crash loses it (a Redis restart keeps
+    what Redis has on disk: DEPLOYMENT.md, "The queue"), and no interleaving in which two workers
     hold the same job.
 
 Delivery semantics (explicit, because the swallowed-print bug was a

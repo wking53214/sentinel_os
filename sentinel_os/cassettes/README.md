@@ -70,7 +70,8 @@ Every load path — loader, registry, harness construction, direct
 injection — runs `cassette_schema.validate_cassette`; there is no
 partial load. At harness load the cassette's parameter snapshot and its
 **code hash** (its own module plus the shared governance modules in
-`cassette_forensics._GOVERNANCE_CODE_MODULES`) are bound into the
+`cassette_forensics._GOVERNANCE_CODE_MODULES`, which includes the governor
+and the harness) are bound into the
 ledger chain (`bind_cassette_version`). A version string is a content
 commitment: changed parameters *or* changed governance code require a
 new version string, or the load is refused. That is why cassette

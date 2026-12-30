@@ -172,7 +172,14 @@ class IvrCassette(Cassette, TelephonyIngest, RoutingTopology,
             # cassette's own behaviour is UNCHANGED. 2.0.10, not a reused
             # label: GSA-815's IVR cassette has used 2.0.2, 2.0.4, 2.0.5, 2.0.7
             # and 2.0.8, and this repo 2.0.3, 2.0.6 and 2.0.9.
-            version="2.0.10",
+            # 2.0.10 -> 2.0.11: the code hash now covers more (fingerprint scope 2:
+            # the governor, its input fence, the harness, the issue count and
+            # the conservation boundary; COMPLIANCE.md, "Fingerprint scope"),
+            # and two files already covered changed, regulatory_deck.py and
+            # regulatory_cassette_interface.py (a lens block is recorded as a
+            # decision). This cassette's own behaviour is UNCHANGED. 2.0.11 is
+            # new in this repo; GSA-815 must not have used it under this name.
+            version="2.0.11",
             description="Traditional call center IVR",
             domain="ivr"
         )

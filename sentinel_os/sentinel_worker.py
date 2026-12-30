@@ -130,12 +130,12 @@ from episode import (
     Episode,
     EpisodeIntegrityError,
     make_episode,
-    outcome_mismatches,
     validate_episode,
 )
 from event_v1 import EventIntegrityError, EventV1, assemble_episode, make_event
 from governance_harness import GovernanceHarness, episode_digest
-from governance.ledger_postgres import DecisionBlockedError
+from issue_count import count_issues
+from governance.ledger_postgres import DecisionBlockedError, LedgerAnchorError
 from operational_resilience import setup_logging
 
 from queue_schema import ClaimedJob, Outcome, Reason, TransmissionQueue
@@ -201,6 +201,11 @@ def _precedent_spec_from_env():
     return load_spec(rulebook, roster)
 
 
+def _service_label(domain: str) -> str:
+    """This program's name on the rows it signs: a service, not a person."""
+    return f"sentinel_worker:{domain}"
+
+
 def _regulatory_deck_from_env(ledger, lens_name="cfpb_reg_b", domain="mortgage",
                               precedent_spec=None):
     """Build the bias/fair-lending RegulatoryDeck for main() -- see the
@@ -264,7 +269,7 @@ def _regulatory_deck_from_env(ledger, lens_name="cfpb_reg_b", domain="mortgage",
             base_url=receiver_url, timeout=30.0,
             headers={"Authorization": f"Bearer {ship_token}"})
 
-    label = f"sentinel_worker:{domain}"
+    label = _service_label(domain)
     deck = RegulatoryDeck(ledger, default_authorized_by=label,
                           twin_client=twin_client, replica_id=replica_id)
     if lens_class is not None:
@@ -393,7 +398,7 @@ def _payload_to_episode(cassette: Cassette, payload: Dict) -> Tuple[Episode, int
                          Without 'events' the episode is built from 'actual'
                          as before and nothing independent attests it.
 
-    issue_count follows mortgage_cassette.py's OWN governance_trigger
+    issue_count (issue_count.count_issues) follows mortgage_cassette.py's OWN governance_trigger
     parameter description verbatim, not a rule invented here: "Episodes
     with >= this many decision-process integrity issues (requested-vs-
     actual mismatches, or an adverse action recorded with a reason too
@@ -439,14 +444,7 @@ def _payload_to_episode(cassette: Cassette, payload: Dict) -> Tuple[Episode, int
         ).episode
     validate_episode(episode)  # raises EpisodeIntegrityError on a real kernel violation
 
-    mismatch_count = len(outcome_mismatches(episode))
-    # A cassette that declares no thin-reason bar contributes no thin-reason issues.
-    thin_words = getattr(cassette, "_THIN_REASON_WORD_COUNT", None)
-    thin_reason_count = 0 if thin_words is None else sum(
-        1 for r in episode.outcome_reasons if len(r.split()) < thin_words
-    )
-    issue_count = mismatch_count + thin_reason_count
-    return episode, issue_count
+    return episode, count_issues(cassette, episode)
 
 
 # A resubmission under a recorded episode id whose content differs from what
@@ -611,6 +609,10 @@ class GovernanceHarnessJobAdapter:
                 "claude_safe": None,
                 "intent": episode.domain,
             }
+        except LedgerAnchorError:
+            # Not a write to retry: the ledger no longer matches its head
+            # anchor. handle_one stops this worker on it.
+            raise
         except Exception:
             # GovernanceHarness.process() does not catch a ledger-write
             # failure the way IcebergProductionHarness's process_call
@@ -773,6 +775,17 @@ class SentinelWorker:
         self._current_job = job
         try:
             result = self.harness.process_call(job.payload)
+        except LedgerAnchorError as exc:
+            # The chain and its head anchor disagree: every further row would
+            # land on a ledger nobody has looked at. Give the job back (its
+            # row may be saved; a redelivery is recognised as a duplicate),
+            # take no more work and end the process with the error.
+            self.stop()
+            self.failed += 1
+            logger.critical("Ledger does not match its head anchor; worker stopping",
+                            extra={"extra_data": {**log_ctx, "error": str(exc)}})
+            self.queue.fail(job, Reason.DB_CONNECTION_LOSS, f"ledger anchor: {exc}")
+            raise
         except Exception as exc:
             reason = TransmissionQueue.classify_exception(exc)
             outcome, backoff = self.queue.fail(
@@ -916,6 +929,7 @@ def main() -> None:
     cassette = _cassette_from_env()
     governance_harness = GovernanceHarness(
         _harness_config_from_env(), cassette, require_cassette_binding=True,
+        service_identity=_service_label(cassette.get_config().domain),
     )
     # Bias/fair-lending screening (2026-08-07): see
     # _regulatory_deck_from_env's own docstring for the full design.
