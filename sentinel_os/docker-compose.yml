@@ -54,10 +54,16 @@ services:
   redis:
     image: redis:7-alpine
     container_name: iceberg-queue
-    # No volume, deliberately. Redis holds in-flight work, not the record
-    # of it -- the ledger is the durable side. A redis restart drops
-    # queued-but-unclaimed jobs; claimed jobs are already leased and are
-    # reaped by the worker's own lease/heartbeat path.
+    # The queue is on disk, because a 202 from the ingress is a promise that
+    # the job will be judged, and until the ledger has its row the queue is
+    # the only place it exists: the pending list, the leases and the
+    # dead-letter list all live here. Every write is flushed before it is
+    # answered; `everysec` would be faster and lose up to a second of accepted
+    # jobs on a power cut. Losing this volume loses every job not yet on the
+    # ledger (DEPLOYMENT.md, "The queue").
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "always"]
+    volumes:
+      - queue_data:/data
     restart: always
     healthcheck:
       test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
@@ -180,6 +186,7 @@ services:
 volumes:
   ledger_data:
   data:
+  queue_data:
   # The head anchor, deliberately not inside ledger_data: see the worker's
   # ICEBERG_LEDGER_ANCHOR_PATH.
   ledger_anchor:

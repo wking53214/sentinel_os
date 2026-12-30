@@ -48,6 +48,15 @@ def test_compose_states_the_switch_for_each_governed_service(service):
     assert str(environment.get("FORTRESS_ENV")) == "production"
 
 
+def test_compose_keeps_the_queue_on_disk():
+    """A job the ingress accepted exists only in Redis until the ledger has its row."""
+    compose = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))
+    redis = compose["services"]["redis"]
+    command = " ".join(redis["command"])
+    assert "--appendonly yes" in command and "--appendfsync always" in command
+    assert redis["volumes"] == ["queue_data:/data"] and "queue_data" in compose["volumes"]
+
+
 def test_image_defaults_refuse_to_start_the_ingress_without_keys():
     """Start the ingress with exactly the environment the image bakes in and no
     API keys, as a bare `docker run` would. It must refuse, and print no key."""

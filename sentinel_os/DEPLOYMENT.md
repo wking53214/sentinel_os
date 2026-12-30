@@ -182,6 +182,27 @@ docker-compose up -d
 (Postgres) + `redis` + `ingress` (`api_server_v2.py`) + `worker`
 (`sentinel_worker.py` → `GovernanceHarness`).
 
+### The queue
+
+A `202` from the ingress means the job is in the queue, and until the ledger has
+its row the queue is the only place it exists. Everything about it lives in
+Redis: the waiting jobs, the leases on claimed ones, and the dead-letter list.
+The compose file therefore runs Redis with its append-only file on the
+`queue_data` volume, flushed on every write, so a Redis restart brings all of it
+back. Run your own Redis the same way (`appendonly yes`, `appendfsync always`, a
+persistent disk, and no eviction policy).
+
+What is still lost: every job not yet on the ledger, when that volume is lost or
+the queue is wiped. Nothing on the ledger records that they were accepted. A
+status lookup for such a job answers "not found" (as it also does for a finished
+job once the queue has forgotten it, one day by default), and the submitter has to
+send it again. A resend of a case that was in fact decided is recognised as a
+duplicate, so when in doubt resend. Submitters should keep their own list of
+accepted ids; it is also the submission record `twin_detector.py` reads.
+
+An upgrade from a compose file without the volume starts with an empty queue: let
+the worker drain it first.
+
 The IVR / Iceberg application (the standalone simulator, the resilient API
 server (`api_server_resilient.py`), `docker-compose-prod.yml`, and the `k8s/`
 manifests) moved to the **GSA-815** repo. Deploy that lane from there; it
