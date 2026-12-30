@@ -62,6 +62,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 import time
 from typing import Any, Dict, List, Optional
 
@@ -204,26 +205,30 @@ def run_detection(replica_entries: List[Dict[str, Any]],
 
     # Scope: a replica witnesses a defined window of the primary stream. It can
     # only be held accountable for rows within that window -- rows outside its
-    # synced span are future/not-yet-covered, not missing. Callers pass an
-    # explicit (lo, hi); by default the window is the replica's own min..max
-    # span. Omissions at the very edges of the stream (before the first or after
-    # the last synced row) fall outside this span by construction and are caught
-    # instead by the Independent Completeness Cross-check against the customer's
-    # submission record -- which is exactly why that second, feed-independent
-    # layer exists.
+    # span are not-yet-covered, not missing. Callers pass an explicit (lo, hi);
+    # by default the window runs from the replica's oldest row to the newest row
+    # of either side: a row the primary holds and the replica has not received is
+    # PENDING inside the SLA and MISSING after it, so a feed that stopped shows.
+    # Omissions before the replica's first row fall outside, and a row dropped
+    # before the ledger is on no feed: both are for the Independent Completeness
+    # Cross-check against the customer's submission record.
     replica_pids = [e["primary_id"] for e in replica_entries]
     replica_max = max(replica_pids, default=0)
     replica_min = min(replica_pids, default=0)
+    feed_max = max((p["id"] for p in primary_feed), default=0)
+    newest = max(replica_max, feed_max)
     if primary_id_range is not None:
         lo, hi = primary_id_range
         lo = replica_min if lo is None else lo
-        hi = replica_max if hi is None else hi
+        hi = newest if hi is None else hi
     else:
-        lo, hi = replica_min, replica_max
+        lo, hi = replica_min, newest
     scoped_feed = [p for p in primary_feed if lo <= p["id"] <= hi]
 
     primary_by_id = {p["id"]: p for p in scoped_feed}
-    primary_sids = {p["call_sid"] for p in scoped_feed if p.get("call_sid")}
+    # The whole feed, not the window: a submission on the primary was not
+    # dropped before the ledger, wherever its row sits.
+    primary_sids = {p["call_sid"] for p in primary_feed if p.get("call_sid")}
 
     match: List[int] = []
     diverge: List[Dict[str, Any]] = []
@@ -324,7 +329,10 @@ def run_detection(replica_entries: List[Dict[str, Any]],
                 chain_breaks.append({"at_primary_id": cur["primary_id"],
                                      "sub": "replica_linkage_break"})
 
-    awaited = [m["primary_id"] for m in pending if "primary_id" in m]
+    # A row newer than the replica's newest leaves no hole in what it holds.
+    awaited = [m["primary_id"] for m in pending
+               if "primary_id" in m and m["primary_id"] < replica_max]
+    beyond = sorted(p["id"] for p in primary_feed if p["id"] > replica_max)
     witness = (None if decryptor is None
                else witness_findings(ordered, opened, lens_specs or (), awaited))
     witness_failed = witness is not None and witness["ran"] and not witness["ok"]
@@ -344,6 +352,8 @@ def run_detection(replica_entries: List[Dict[str, Any]],
                    "replica_entries": len(replica_entries),
                    "submission_record": len(submission_record)},
         "covered_window": {"lo": lo, "hi": hi},
+        "beyond_replica": ({"rows": len(beyond), "first": beyond[0], "last": beyond[-1]}
+                           if beyond else None),
         "diverge": diverge, "missing": missing, "pending": pending, "extra": extra,
         "chain_ok": chain_ok, "chain_breaks": chain_breaks,
         "deep_verification": None if decryptor is None else decryptor.via,
@@ -439,6 +449,11 @@ def main() -> None:
                     args.submission_record, args.sla_seconds, decryptor,
                     read_token=args.read_token, lens_specs=lens_specs)
     print(json.dumps(report, indent=2, default=str))
+    beyond = report["beyond_replica"]
+    if beyond:
+        print(f"WARNING: the primary holds {beyond['rows']} row(s) newer than the replica's "
+              f"newest (ids {beyond['first']}..{beyond['last']}); each is PENDING inside the "
+              f"SLA and MISSING after it", file=sys.stderr)
     raise SystemExit(0 if report["verdict"] == "CLEAN" else 2)
 
 

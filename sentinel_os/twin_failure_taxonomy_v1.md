@@ -35,6 +35,7 @@ These are not transport failures — they are what the detector reports when the
 | D-2 | Clear `current_hash` edited on the replica | DIVERGE / `clear_hash_mismatch` | `test_tamper_distinct_from_omission` |
 | D-3 | Row shipped but decrypted payload wouldn't recompute | DIVERGE / `payload_hash_mismatch` | recompute path, `test_recompute_catches_field_edit` (custody suite) |
 | D-4 | Row withheld at ship time, exists on primary | MISSING / `present_on_primary_not_replica` | `test_forced_omission_caught_by_icc` |
+| D-4b | The feed stops, or every row after some point is held back | PENDING inside the SLA, then MISSING / `present_on_primary_not_replica`; `beyond_replica` names the rows | `Tests/test_twin_detector_newer_rows.py` |
 | D-5 | Row the customer submitted, absent from primary entirely | MISSING / `absent_everywhere` (ICC) | `test_forced_omission_caught_by_icc` (ghost case) |
 | D-6 | Row present on replica, gone from primary (wipe) | EXTRA / `extra_on_replica_absent_on_primary` | `test_wipe_detection_via_extras` |
 | D-7 | Two corruptions at once, distinguished from each other and from a clean row | mixed D-1 + D-2, one MATCH survives | `test_tamper_distinct_from_omission` (asserts both sub-causes **and** `match == 1`) |
