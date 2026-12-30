@@ -109,6 +109,9 @@ signatures. See `governance/authorized_by_attestation.py`.
   that each one is signed, and at its first start writes one
   `decision_attestation` row: from there on a decision with no name or no
   signature is `UNATTESTED`. Decisions written earlier are left as they are.
+  So is a contract approval, supersession, human selection or other row whose
+  writer always names someone, when it names no one after the
+  `attestation_policy` marker.
   Almost every row now depends on the signing key: keep old keys in
   `ICEBERG_LEDGER_ATTESTATION_KEYS_PREVIOUS`, or every decision they signed
   reports `unknown_key`. `ICEBERG_LEDGER_ANCHOR_PATH` seals the
