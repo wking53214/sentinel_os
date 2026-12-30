@@ -154,3 +154,29 @@ def test_the_hashed_id_is_read_from_the_body_each_kind_hashes():
         assert tc.hashed_call_sid({**blank, "record_kind": kind, "call_sid": "J1"}) is None
     assert tc.hashed_call_sid({**blank, "data": held}) == "J1"
     assert tc.hashed_call_sid({**blank, "data": {}, "input_data": held}) is None
+
+
+def test_a_row_deleted_from_both_sides_breaks_the_chain_without_a_key():
+    rows = _chain("J1", "J2", "J3")
+    held = [rows[0], rows[2]]
+    report = _detect(_replica(held), _feed(held))
+    assert report["verdict"] == "FINDINGS" and not report["chain_ok"]
+    assert report["chain_breaks"] == [{"at_primary_id": 3, "sub": "replica_linkage_break"}]
+
+
+def test_a_gap_the_feed_accounts_for_is_not_also_a_break():
+    rows = _chain("J1", "J2", "J3")
+    report = _detect(_replica([rows[0], rows[2]]), _feed(rows))
+    assert report["chain_ok"] and _missing(report) == [2]
+
+
+def test_an_id_the_database_skipped_is_not_a_break():
+    rows = _chain("J1", "J2")
+    rows[1]["id"] = 5                                     # a rolled-back insert burns an id
+    assert _detect(_replica(rows), _feed(rows), deep=rows)["verdict"] == "CLEAN"
+
+
+def test_an_absurd_id_does_not_stall_the_check():
+    rows = _chain("J1", "J2")
+    rows[1]["id"] = 2 ** 62
+    assert _detect(_replica(rows), _feed(rows))["chain_ok"]

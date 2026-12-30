@@ -64,6 +64,7 @@ import json
 import os
 import sys
 import time
+from bisect import bisect_left, bisect_right
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
@@ -365,12 +366,17 @@ def run_detection(replica_entries: List[Dict[str, Any]],
     ordered = sorted(replica_entries, key=lambda e: e["primary_id"])
     chain_ok = True
     chain_breaks: List[Dict[str, Any]] = []
+    feed_ids = sorted(p["id"] for p in primary_feed)
     for prev, cur in zip(ordered, ordered[1:]):
-        if cur["primary_id"] == prev["primary_id"] + 1:
-            if cur["previous_hash"] != prev["current_hash"]:
-                chain_ok = False
-                chain_breaks.append({"at_primary_id": cur["primary_id"],
-                                     "sub": "replica_linkage_break"})
+        # Ids may skip (a rolled-back insert burns one) and the rows on either
+        # side still link. Only a row the feed shows in between explains a
+        # break, and that row is MISSING or PENDING above.
+        between = (bisect_left(feed_ids, cur["primary_id"])
+                   - bisect_right(feed_ids, prev["primary_id"]))
+        if cur["previous_hash"] != prev["current_hash"] and between <= 0:
+            chain_ok = False
+            chain_breaks.append({"at_primary_id": cur["primary_id"],
+                                 "sub": "replica_linkage_break"})
 
     # A row newer than the replica's newest leaves no hole in what it holds.
     awaited = [m["primary_id"] for m in pending
