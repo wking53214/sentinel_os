@@ -102,6 +102,16 @@ signatures. See `governance/authorized_by_attestation.py`.
   key's fingerprint, from which row forward an unsigned claim is
   `UNATTESTED`. The only way off is `ICEBERG_LEDGER_ATTESTATION_DEV_OVERRIDE=1`,
   which warns loudly at startup and is for a developer's machine only; a `FORTRESS_ENV=production` ledger refuses to start with it set.
+- **Every governed decision is signed:** the harness names itself
+  (`harness:governance`), a service and not a person. From its first signed
+  decision on, a decision that names no one is `UNATTESTED`, because the
+  harness did not write it, and `append_decision` refuses to write one. A
+  supersession, human selection, contract approval, lens change, floor or
+  roster row, bar entry or custodian checkpoint that names no one is
+  `UNATTESTED` from the marker on. Upgrading: older decisions are not judged,
+  but stop every writer of the previous version before starting this one, and
+  do not go back to it on the same ledger. It writes decisions that name no
+  one, and they would be reported.
 - **Receipts and the anchor:** since TACK Layer 5 a decision's signature
   (`abv3.<keyfp>.<digest>`) covers the row's content, the row carries the
   CNS digest of what it judged, and `ICEBERG_LEDGER_ANCHOR_PATH` seals the

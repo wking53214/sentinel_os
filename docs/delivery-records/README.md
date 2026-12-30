@@ -31,6 +31,7 @@ How to read them:
 | [`APPLY_enrollment_list_read.md`](APPLY_enrollment_list_read.md) | The custodian refuses a pipe or a directory at the enrollment list path |
 | [`APPLY_episode_uniqueness.md`](APPLY_episode_uniqueness.md) | One decision per episode, enforced where the write happens |
 | [`APPLY_export_ledger_password.md`](APPLY_export_ledger_password.md) | Export_ledger.py requires POSTGRES_PASSWORD |
+| [`APPLY_every_decision_signed.md`](APPLY_every_decision_signed.md) | Every governed decision is signed, and an unsigned one is reported |
 | [`APPLY_fair_lending_test.md`](APPLY_fair_lending_test.md) | Standalone fair lending test |
 | [`APPLY_gsa_chain_key.md`](APPLY_gsa_chain_key.md) | Keyed GSA chain (history sweep DR-G6-017) |
 | [`APPLY_gsa_chain_key_env.md`](APPLY_gsa_chain_key_env.md) | GSA chain key from the environment (history sweep DR-G6-017 follow-up) |

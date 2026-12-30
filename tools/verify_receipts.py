@@ -11,7 +11,8 @@ connection, and prints exactly one of
     SEED_FORGED   the agent, not the server, chose the gate order
     TRUNCATED     the chain is shorter than, or diverges from, its anchor
     UNATTESTED    an accountable claim without a signature after enforcement
-                  began, or signed by a key that is not trusted
+                  began, or signed by a key that is not trusted, or a row
+                  naming no one where its writer always names someone
 
 followed, for a failure, by the first failing row id and the reason. Exit code
 zero only on VERIFIED. A VERIFIED chain holding decisions written before

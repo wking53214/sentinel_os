@@ -8,6 +8,13 @@ full detail; this is the skim version.
 
 ## 2026-12-30
 
+- **Every governed decision is signed, and one that is not is reported.** The harness wrote its
+  decisions without an `authorized_by`, so nothing signed them, and a decision put into the
+  database by someone without the key verified like a real one. The harness now names itself, and
+  after its first signed decision one that names no one is `UNATTESTED` in `verify_chain`, the
+  witness and `tools/verify_receipts.py`. So is a nameless supersession, human selection, contract
+  approval or lens change once attestation is enforced. Stop writers of the previous version before
+  upgrading. Delivery record: `docs/delivery-records/APPLY_every_decision_signed.md`.
 - **Writing on after tampering no longer clears the alarm.** The head anchor was rewritten after
   every append without a look at the old one. After rows were removed or rewritten in the
   database, the next ordinary write sealed the damaged chain and `verify_chain` went from

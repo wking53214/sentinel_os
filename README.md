@@ -219,7 +219,7 @@ The whole suite, the way CI runs it, is `python3 -m pytest . ../tools` from `sen
 
 For a decision row written by `PostgreSQLLedger.append_decision` (read in `sentinel_os/governance/ledger_postgres.py` and `sentinel_os/canonical_fields.py`, 2026-12-09). Other record kinds build their own canonical form in the same file, so this table is not a statement about them.
 
-Only a row that carries an `authorized_by` claim is signed, and only when a signing key is configured (see section 10).
+Only a row that carries an `authorized_by` claim is signed, and only when a signing key is configured (see section 10). The governed lane names itself (`harness:governance`) on every decision it writes, so each is signed. After the first of those, a decision that names no one is reported as `UNATTESTED`. Decisions written before December 30, 2026 name no one and are not signed.
 
 | Part of the row | In `current_hash` | Covered by the HMAC | Notes |
 |---|---|---|---|
