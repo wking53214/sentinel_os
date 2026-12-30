@@ -134,7 +134,7 @@ A governed decision written with its episode is submitted to [`Conservation_Kern
 | Required services | Postgres, Redis. Twin and live paths need `cryptography`, keys. |
 | `CNS` pin | `cns @ git+…/CNS.git@v4.5.1` (release tag). Public as of 2026-10-10: a clean install resolves it with no token. The ledger imports `cns.gate` and sage_k imports `cns.graph`. |
 | DIT pin | `dit @ git+…/DIT.git@80fe8a7` (on DIT main), the commit that stops invisible and lookalike characters from hiding words from the gates. The earlier pin, tag `V0.1.0` (`a690dc3`), predates that fix. DIT's own README names a different commit for this repo; trust `sentinel_os/requirements.txt`. |
-| Anthropic | Governor path. `httpx<0.28` pin required for anthropic 0.116.0. |
+| Anthropic | Governor path. The model is sent the cassette version, the domain, the issue count and the quality tier; it does not read the case. `httpx<0.28` pin required for anthropic 0.116.0. |
 | Conservation root attestation | Event-based root attestation applies only when `observed_events` are supplied. Without them, the boundary accepts an explicitly unguarded source root (`allow_unguarded_roots=True` default). Supplied events are caller claims, not independent proof of external reality. |
 | No Cassette SDK | Cassettes are in-tree modules, not a versioned SDK. |
 | OTLP | Optional if `OTEL_EXPORTER_OTLP_ENDPOINT` set; not a product telemetry plane. |
