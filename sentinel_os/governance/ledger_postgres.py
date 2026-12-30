@@ -23,6 +23,7 @@ from canonical_fields import (CONTRACT_CANONICAL_FIELDS,
                               BAR_ROSTER_RECORD_KIND,
                               CUSTODIAN_CHECKPOINT_RECORD_KIND,
                               attestation_policy_canonical,
+                              DECISION_WRITER_IDENTITY,
                               DECISION_READING_GATE,
                               DECISION_READING_KEY,
                               declaration_fault,
@@ -30,8 +31,9 @@ from canonical_fields import (CONTRACT_CANONICAL_FIELDS,
                               gate_record)
 from cns.gate import subject_digest as cns_subject_digest
 import os as _os_for_anchor  # noqa: E402  (aliased below; see _head_anchor_path)
-from twin_custody import (CustodyError, HEAD_ANCHOR_ENV, binding_downgrade,
-                          check_head_anchor, read_head_anchor, verify_gate_record,
+from twin_custody import (CustodyError, HEAD_ANCHOR_ENV, begins_signed_decisions,
+                          binding_downgrade, check_head_anchor, names_no_writer,
+                          read_head_anchor, verify_gate_record,
                           verify_head_anchor, write_head_anchor)
 from .human_selection_v1 import HUMAN_SELECTIONS
 from .floor_policy import (KNOWN_FLOORS, LEVEL_REPORT, LEVELS as FLOOR_LEVELS,
@@ -1979,6 +1981,23 @@ class PostgreSQLLedger:
 
             cursor.execute("SELECT pg_advisory_xact_lock(hashtext('ledger_entries'))")
 
+            # Once the governed lane signs its decisions, one that names no
+            # one reads as put there by someone who could not sign
+            # (twin_custody.names_no_writer). Refused here, never written and
+            # then reported as a forgery.
+            if not record.authorized_by:
+                cursor.execute("""
+                    SELECT 1 FROM ledger_entries
+                    WHERE record_kind = 'governance_decision'
+                      AND authorized_by = %s AND authorized_by_sig IS NOT NULL
+                    LIMIT 1
+                """, (DECISION_WRITER_IDENTITY,))
+                if cursor.fetchone() is not None:
+                    raise ValueError(
+                        "Governance decision rejected: authorized_by is required; "
+                        "decisions on this chain are signed, and one that names "
+                        "no one would be reported as UNATTESTED")
+
             # One original decision per episode, and each decision replaced
             # once. The worker's episode_decision_exists() pre-check runs
             # outside this lock, so two workers can both pass it; the check
@@ -3913,6 +3932,9 @@ class PostgreSQLLedger:
             # attestation_policy marker seen so far: from that row forward
             # an accountable claim without a signature is UNATTESTED.
             policy_from_row = None
+            # First decision the governed lane signed in its own name: from
+            # there on one naming no one is UNATTESTED (twin_custody.names_no_writer).
+            decisions_from_row = None
             # First governance_decision carrying a subject_digest: from there
             # on an unbound decision is TRANSPLANTED (twin_custody.binding_downgrade).
             bound_from_row = None
@@ -4296,6 +4318,15 @@ class PostgreSQLLedger:
                             f"{authorized_by!r} carries no signature; attestation "
                             f"has been enforced since entry {policy_from_row})"
                         )
+                    claim_row = {"record_kind": record_kind,
+                                 "authorized_by": authorized_by,
+                                 _AUTHORIZED_BY_SIG_FIELD: authorized_by_sig}
+                    nameless = names_no_writer(
+                        claim_row, policy_from_row, decisions_from_row)
+                    if nameless:
+                        violations.append(f"Entry {row_id}: UNATTESTED ({nameless})")
+                    if decisions_from_row is None and begins_signed_decisions(claim_row):
+                        decisions_from_row = row_id
                     if record_kind == ATTESTATION_POLICY_RECORD_KIND and policy_from_row is None:
                         policy_from_row = row_id
 

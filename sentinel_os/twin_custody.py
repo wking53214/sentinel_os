@@ -53,7 +53,9 @@ from typing import Any, Dict, List, Optional, Tuple
 # Importing it (rather than re-listing the fields here) is what guarantees the
 # witness and the writer can never drift on which keys enter the canonical form.
 from canonical_fields import (
+    ALWAYS_NAMED_KINDS as _ALWAYS_NAMED_KINDS,
     ATTESTATION_POLICY_RECORD_KIND as _ATTESTATION_POLICY_RECORD_KIND,
+    DECISION_WRITER_IDENTITY as _DECISION_WRITER_IDENTITY,
     CONTRACT_CANONICAL_FIELDS as _CONTRACT_CANONICAL_FIELDS,
     CONTRACT_KINDS_WITH_FINDING as _CONTRACT_KINDS_WITH_FINDING,
     apply_optional_hashed_fields,
@@ -666,6 +668,33 @@ def binding_downgrade(row: Dict[str, Any], bound_from: Any) -> Optional[str]:
             f"record) after decisions have been bound since row {bound_from}")
 
 
+def begins_signed_decisions(row: Dict[str, Any]) -> bool:
+    """True for a decision the governed lane signed in its own name. The
+    first one on a chain is where names_no_writer starts judging decisions.
+    Presence only: whether the signature is valid is the attestation check."""
+    return bool(row.get("record_kind") == "governance_decision"
+                and row.get("authorized_by") == _DECISION_WRITER_IDENTITY
+                and row.get(_SIGNATURE_FIELD))
+
+
+def names_no_writer(row: Dict[str, Any], policy_from: Any,
+                    decisions_from: Any) -> Optional[str]:
+    """A row that names no one, of a kind its writer always names someone on:
+    a decision after the governed lane began signing (`decisions_from`), or an
+    ALWAYS_NAMED_KINDS row after attestation was enforced (`policy_from`).
+    The writer did not append it. Someone who could insert a row and compute
+    the unkeyed hash, but not sign, did. None when the row holds or neither
+    point has been passed. A name with no signature is the UNATTESTED check
+    that predates this one."""
+    kind = row.get("record_kind")
+    since = (decisions_from if kind == "governance_decision"
+             else policy_from if kind in _ALWAYS_NAMED_KINDS else None)
+    if since is None or row.get("authorized_by"):
+        return None
+    return (f"this {kind} names no authorized_by, so nothing signs it; "
+            f"its writer has signed every one since row {since}")
+
+
 def verify_shuffle_seed_row(row: Dict[str, Any], keys: Any = None) -> Tuple[bool, Optional[str]]:
     """SEED_FORGED check: a row carrying a shuffle_seed must re-derive it by
     the server's rule (authorized_by_attestation.derive_shuffle_seed) under a
@@ -691,10 +720,13 @@ def verify_rows(rows: List[Dict[str, Any]], keys: Any = None
     signature under the held keys (TAMPERED when invalid, UNATTESTED when
     its key is unknown), a present seed (SEED_FORGED), and, once an
     attestation_policy marker has been passed, an accountable claim with no
-    signature (UNATTESTED). Rows before the marker are untouched.
+    signature (UNATTESTED), or a row that names no one where its writer
+    always does (UNATTESTED, names_no_writer). Rows before the marker, and
+    decisions before the governed lane signed its own, are untouched.
     """
     prev = "genesis"
     policy_from = None
+    decisions_from = None
     bound_from = None
     for row in rows:
         row_id = row.get("id")
@@ -720,6 +752,11 @@ def verify_rows(rows: List[Dict[str, Any]], keys: Any = None
             return (row_id, VIOLATION_UNATTESTED,
                     f"authorized_by {row.get('authorized_by')!r} carries no signature; "
                     f"attestation has been enforced since row {policy_from}")
+        nameless = names_no_writer(row, policy_from, decisions_from)
+        if nameless:
+            return (row_id, VIOLATION_UNATTESTED, nameless)
+        if decisions_from is None and begins_signed_decisions(row):
+            decisions_from = row_id
         if (row.get("record_kind") == _ATTESTATION_POLICY_RECORD_KIND
                 and policy_from is None):
             policy_from = row_id

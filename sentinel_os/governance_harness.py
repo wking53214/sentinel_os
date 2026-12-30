@@ -63,6 +63,7 @@ from cassette_capabilities import (
     CAPABILITY_TELEPHONY_INGEST,
     CapabilityError,
 )
+from canonical_fields import DECISION_WRITER_IDENTITY
 from cassette_forensics import (
     compute_cassette_code_hash,
     compute_cassette_hash,
@@ -530,6 +531,9 @@ class GovernanceHarness:
             ai_cost=decision.get("cost"),
             outcome_obligation=self._outcome_obligation_declaration(),
             replaces_hash=replaces_hash,
+            # The ledger signs a claim, so a decision that claims no one is
+            # never signed, and a forged one looks the same as a real one.
+            authorized_by=DECISION_WRITER_IDENTITY,
         )
 
         # MANDATORY CONSERVATION BOUNDARY: verify episode -> judgment as a

@@ -268,6 +268,25 @@ ATTESTATION_POLICY_RECORD_KIND = "attestation_policy"
 ATTESTATION_POLICY_CANONICAL_FIELDS: tuple = ("key_fingerprint", "enforced_at")
 
 
+# Who the governed lane (governance_harness.py) names on every decision it
+# writes, so that every one is signed: a service, claiming no person and no
+# authority. Decisions written before it named itself are honest and unsigned,
+# so the first signed decision under this name is the cutover: from there on a
+# decision naming no one is UNATTESTED (twin_custody.names_no_writer). Never
+# rename it: chains that already hold it would lose their cutover. It is not
+# "harness:production", which a harness since removed signed as before a
+# stretch of honest unsigned decisions.
+DECISION_WRITER_IDENTITY = "harness:governance"
+
+# The other kinds no writer of this ledger has ever appended without a name.
+ALWAYS_NAMED_KINDS: tuple = (
+    "decision_supersession", "human_selection", "contract_approval",
+    "regulatory_cassette_inserted", "regulatory_cassette_removed",
+    FLOOR_POLICY_RECORD_KIND, REVIEWER_REVOCATION_RECORD_KIND,
+    CUSTODIAN_CHECKPOINT_RECORD_KIND,
+) + BAR_RECORD_KINDS
+
+
 def attestation_policy_canonical(body: Dict[str, Any], reason: Optional[str],
                                  previous_hash: str) -> Dict[str, Any]:
     """The canonical dict hashed for one attestation_policy ledger row."""
