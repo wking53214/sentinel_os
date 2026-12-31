@@ -14,6 +14,11 @@ full detail; this is the skim version.
   Customers upgrade `twin_detector.py` and `twin_custody.py` together.
 - **One request cannot fill the custodian's log.** A logged value is cut at 1000 characters.
   Delivery record for both: `APPLY_submission_job_ids.md`.
+- **Cassette bindings are signed.** The first binding decides which content may use a version
+  label, and nothing signed it, so whoever could insert a row could claim a label first and keep
+  the service from starting. The ledger now signs each one and passes over one it can show it did
+  not write. Upgrade the checkers before the worker (new row kind `binding_attestation`), and stop
+  older workers first. No label changes. Delivery record: `APPLY_signed_bindings.md`.
 
 ## 2026-12-30
 
