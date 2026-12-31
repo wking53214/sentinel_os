@@ -19,6 +19,11 @@ full detail; this is the skim version.
   the service from starting. The ledger now signs each one and passes over one it can show it did
   not write. Upgrade the checkers before the worker (new row kind `binding_attestation`), and stop
   older workers first. No label changes. Delivery record: `APPLY_signed_bindings.md`.
+- **A correction says which submission it records.** The ledger seals the job id in the hashed
+  output of every correction, so the customer's submission check matches it. Corrections recorded
+  earlier stay `correction_not_identified`. Customers upgrade `twin_detector.py`, `twin_custody.py`
+  and `canonical_fields.py` together. No label changes. Delivery record:
+  `APPLY_correction_job_ids.md`.
 
 ## 2026-12-30
 
