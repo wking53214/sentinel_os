@@ -163,7 +163,7 @@ A regulator verifies the log by (a) walking the chain — each `prev_hash` equal
 
 ## 6. Divergence detection and verdicts (DAP-6)
 
-Detection runs entirely on customer-side inputs: the replica (via receiver API), the **primary hash feed** (a read-only credential exposing `id, call_sid, previous_hash, current_hash, timestamp` — hashes and identifiers, never an operator-authored verdict), the customer's **submission record** (§6.4), and optionally decryption authority for deep verification.
+Detection runs entirely on customer-side inputs: the replica (via receiver API), the **primary hash feed** (a read-only credential exposing `id, call_sid, previous_hash, current_hash, timestamp`, and for a decision with no `call_sid` the `episode_id` in its `input_data`, which is its job id — hashes and identifiers, never an operator-authored verdict), the customer's **submission record** (§6.4), and optionally decryption authority for deep verification.
 
 ### 6.1 The covered window — how a witness is scoped
 
@@ -191,6 +191,7 @@ Evaluated over the scoped feed:
 - **MISSING** — expected within the window but absent from the replica after the SLA. Sub-cause:
   - `present_on_primary_not_replica` — the row exists on the primary (withheld or lagging ship).
   - `absent_everywhere` — from the ICC: the customer submitted it, the primary never shows it (dropped before the ledger — the gravest case).
+  - `correction_not_identified`: from the ICC: the submission is a declared correction, and the primary holds a correction of that episode but no row says which submission it records (§6.4).
 
 Plus two non-verdict / anomaly classes:
 
@@ -210,7 +211,9 @@ For each submission-record entry whose `sid` is not on the replica:
 - if the `sid` **is** on the primary feed → `present_on_primary_not_replica` (a ship/replication gap),
 - if the `sid` is **not** on the primary feed → `absent_everywhere` (dropped before the ledger). The whole feed is read for this, not only the window.
 
-Age vs SLA decides PENDING vs MISSING as elsewhere, and the age is the submission record's own: a row the feed calls young does not excuse a submission older than the SLA. The replica's `sid` travels in the clear and no hash covers it, so with deep verification a row answers for a submission only through the `call_sid` its hash covers; without a key the clear value is all there is, and a relabelled row is not caught. The ICC is what lets a customer state "every call I accepted is accounted for" rather than only "the ledger I was shown is internally consistent." Verified by `test_forced_omission_caught_by_icc`, including the `absent_everywhere` (ghost submission) case.
+**Which id a row answers for.** The `call_sid` in its hashed body, or, for a first governance decision that has none, its `episode_id`, which is the job id the ingress returned. Events, refused writes and corrections that name the same episode do not answer for it. A correction's job id is `{episode_id}.correction.{digest}` and is not on the ledger, so a submitted correction is always reported: as `correction_not_identified` when the primary holds a correction of that episode, as `absent_everywhere` when it holds none. The check is on ids, not content: a changed resubmission accepted under an id already recorded is not told apart from the first.
+
+Age vs SLA decides PENDING vs MISSING as elsewhere, and the age is the submission record's own: a row the feed calls young does not excuse a submission older than the SLA. The replica's `sid` travels in the clear and no hash covers it, so with deep verification a row answers for a submission only through the job id its hash covers; without a key the clear value is all there is, and a relabelled row is not caught. The ICC is what lets a customer state "every call I accepted is accounted for" rather than only "the ledger I was shown is internally consistent." Verified by `test_forced_omission_caught_by_icc`, including the `absent_everywhere` (ghost submission) case.
 
 ---
 
@@ -237,7 +240,7 @@ A decrypt requires the customer's signature over the auth payload, from a regist
 
 `verify_audit_log(events, log_sign_pub)`: walk every chain in `events` (`prev_hash`/`curr_hash`, each from `genesis`) and verify the custodian's signature on every record. The whole log and one replica's chain verify the same way. Records written before chains were split carry no `chain` field and verify as the one chain they were. Importable and used by the probe.
 
-A record holds only what JSON can carry in UTF-8: a claimed value that cannot be written there is logged as text that says what it was, and a replica id that cannot be written goes on the custodian's own chain.
+A record holds only what JSON can carry in UTF-8: a claimed value that cannot be written there is logged as text that says what it was, one longer than 1000 characters is cut and marked with the length sent, and a replica id that cannot be written whole goes on the custodian's own chain.
 
 ### 7.4 Checkpoints kept outside the custodian
 
@@ -355,7 +358,7 @@ Because shipper and worker are out-of-band, a dead replica, a full sync queue, o
 |---|---|---|
 | MATCH | identical, deep-verified | — |
 | DIVERGE | present both, different | `clear_hash_mismatch`, `envelope_unopenable`, `payload_hash_mismatch` |
-| MISSING | expected in-window, absent after SLA | `present_on_primary_not_replica`, `absent_everywhere` (ICC) |
+| MISSING | expected in-window, absent after SLA | `present_on_primary_not_replica`, `absent_everywhere` (ICC), `correction_not_identified` (ICC) |
 | PENDING | absent, within SLA | — |
 | EXTRA | on replica, gone from primary | `extra_on_replica_absent_on_primary` (wipe evidence) |
 

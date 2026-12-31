@@ -561,6 +561,21 @@ def hashed_call_sid(row: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+def hashed_job_id(row: Dict[str, Any]) -> Optional[str]:
+    """The id of the job this row answers for, from inside what its hash
+    covers, or None. A decision written by GovernanceHarness has no call_sid:
+    its job id is its episode_id. Only a first decision answers this way. A
+    correction repeats the episode_id of the decision it replaces, while its
+    own job had another id, which no row holds; and an event or a refused
+    write that names an episode is not that episode's decision."""
+    sid = hashed_call_sid(row)
+    if sid is not None or row.get("record_kind") != "governance_decision" or row.get("replaces_hash"):
+        return sid
+    body = row.get("input_data")
+    episode_id = body.get("episode_id") if isinstance(body, dict) else None
+    return episode_id if isinstance(episode_id, str) and episode_id else None
+
+
 def content_prehash_of(row: Dict[str, Any]) -> str:
     """The content pre-hash an abv3 signature on this row covers: its
     canonical form as it stood before the signature field was added."""

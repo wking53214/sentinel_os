@@ -127,13 +127,21 @@ def log_chain_of(replica_id: Any) -> str:
     return replica_id if isinstance(replica_id, str) and replica_id else CUSTODIAN_CHAIN
 
 
+#: Longest text one logged field keeps. A refused request costs its sender
+#: nothing and its record is kept for good, so what it claims is bounded.
+#: Real ids, keys, signatures and nonces are far shorter.
+MAX_LOGGED_CHARS = 1000
+
+
 def _loggable(value: Any) -> Any:
     """`value` as the log may hold it. Much of a record is text a stranger
     sent, and the log is served as JSON in UTF-8: a value that cannot be
     written there (NaN, an unpaired surrogate) would leave the chain it lands
     on unreadable for good. Such a value is kept as text that says what it was."""
     if isinstance(value, str):
-        return value.encode("utf-8", "backslashreplace").decode("utf-8")
+        text = value.encode("utf-8", "backslashreplace").decode("utf-8")
+        return text if len(text) <= MAX_LOGGED_CHARS else (
+            f"{text[:MAX_LOGGED_CHARS]}<cut, {len(value)} characters sent>")
     if value is None or isinstance(value, int) or (
             isinstance(value, float) and math.isfinite(value)):
         return value

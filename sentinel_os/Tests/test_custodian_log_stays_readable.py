@@ -89,3 +89,24 @@ def test_a_log_already_broken_is_served_again_and_still_verifies(tmp_path, monke
     client.post("/decrypt", json={"replica_id": R, "primary_id": 7})
     events = _served(client, R)
     assert [e["seq"] for e in events] == [1, 2, 3] and events[0]["primary_id"] != 7
+
+
+@pytest.mark.parametrize("path, field", [
+    ("/decrypt", "requester"), ("/decrypt", "nonce"), ("/decrypt", "primary_id"),
+    ("/register-replica", "customer_sign_pub"), ("/register-replica", "requester"),
+    ("/revoke-key", "customer_sign_pub"),
+    ("/sign-statement", "decision_hash"), ("/sign-statement", "requester")])
+def test_one_request_cannot_fill_the_log(tmp_path, path, field):
+    state, client = _open(tmp_path / "c")
+    body = {"replica_id": R, "customer_sign_pub": "k", field: "x" * 300_000}
+    assert client.post(path, json=body).status_code in (401, 403, 422, 503)
+    [entry] = _served(client, R)
+    assert entry[field] == "x" * twin_custodian.MAX_LOGGED_CHARS + "<cut, 300000 characters sent>"
+    assert len(open(state.log_path).read()) < 3000
+
+
+def test_an_id_too_long_to_log_goes_on_the_custodians_own_chain(tmp_path):
+    _, client = _open(tmp_path / "c")
+    client.post("/decrypt", json={"replica_id": "y" * 5000})
+    [entry] = _served(client)
+    assert entry["chain"] == "" and len(entry["replica_id"]) < 1100

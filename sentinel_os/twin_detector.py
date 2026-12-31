@@ -3,9 +3,9 @@
 Runs entirely on customer-side credentials. Inputs:
 
   * the replica (receiver URL),
-  * the primary hash feed (read-only ledger_reader credential: id, call_sid,
-    previous_hash, current_hash, timestamp -- hashes and identifiers, not a
-    Sentinel-authored verdict),
+  * the primary hash feed (read-only ledger_reader credential: id, the job id
+    (call_sid, or a first decision's episode_id), previous_hash, current_hash,
+    timestamp -- hashes and identifiers, not a Sentinel-authored verdict),
   * the customer's OWN submission record: a JSONL file of every 202-accepted
     job_id/sid the customer's submitter logged at submission time. This is the
     Independent Completeness Cross-check (ICC): a count of what MUST exist,
@@ -30,7 +30,9 @@ Per-entry verdicts (DAP-6.2):
               expected via the primary feed, via the ICC record, or both.
               Sub-cause records whether the entry exists on the primary
               (withheld/lagging ship) or nowhere at all (dropped before the
-              ledger -- gravest).
+              ledger -- gravest). A submitted correction whose episode has a
+              correction on the primary is correction_not_identified: no row
+              says which submission it records.
 Plus:
   PENDING  -- absent but younger than the replica's max-lag SLA; not a verdict.
               The age is the primary's word, so a row dated further ahead than
@@ -68,6 +70,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import time
 from bisect import bisect_left, bisect_right
@@ -77,7 +80,7 @@ from typing import Any, Dict, List, Optional
 import httpx
 import psycopg2
 
-from twin_custody import CustodyError, deep_verify_row, hashed_call_sid, open_envelope, sign
+from twin_custody import CustodyError, deep_verify_row, hashed_job_id, open_envelope, sign
 
 
 def _canon(obj: Any) -> str:
@@ -105,16 +108,31 @@ def load_submission_record(path: Optional[str]) -> List[Dict[str, Any]]:
     return out
 
 
+#: The job id the ingress gives a declared correction (api_server_v2.submit_decision).
+_CORRECTION_JOB_ID = re.compile(r"(.+)\.correction\.[0-9a-f]{64}", re.DOTALL)
+
+
 def fetch_primary_feed(feed_dsn: str) -> List[Dict[str, Any]]:
+    """`call_sid` is the id of the job a row answers for: the column, or for a
+    first decision that has none its episode_id (twin_custody.hashed_job_id).
+    `corrects` is the episode_id a correction was recorded under."""
     conn = psycopg2.connect(feed_dsn)
     try:
         with conn.cursor() as cur:
-            cur.execute("""SELECT id, call_sid, previous_hash, current_hash,
-                                  EXTRACT(EPOCH FROM timestamp), cassette_snapshot
+            cur.execute("""SELECT id,
+                                  COALESCE(call_sid, CASE
+                                      WHEN record_kind = 'governance_decision'
+                                           AND replaces_hash IS NULL
+                                      THEN input_data->>'episode_id' END),
+                                  previous_hash, current_hash,
+                                  EXTRACT(EPOCH FROM timestamp), cassette_snapshot,
+                                  CASE WHEN record_kind = 'governance_decision'
+                                            AND replaces_hash IS NOT NULL
+                                       THEN input_data->>'episode_id' END
                            FROM ledger_entries ORDER BY id ASC""")
             return [{"id": int(r[0]), "call_sid": r[1], "previous_hash": r[2],
                      "current_hash": r[3], "t": float(r[4]) if r[4] is not None else None,
-                     "cassette_snapshot": r[5]}
+                     "cassette_snapshot": r[5], "corrects": r[6]}
                     for r in cur.fetchall()]
     finally:
         conn.close()
@@ -266,7 +284,7 @@ def run_detection(replica_entries: List[Dict[str, Any]],
     extra: List[Dict[str, Any]] = []
     deep_verified = 0
     opened: Dict[int, Dict[str, Any]] = {}     # primary_id -> row, deep-verified
-    vouched_sids: Dict[int, Optional[str]] = {}  # primary_id -> the call_sid its hash covers
+    vouched_sids: Dict[int, Optional[str]] = {}  # primary_id -> the job id its hash covers
 
     settled = _settled_up_to(replica_entries, now, sla_seconds)
 
@@ -316,7 +334,7 @@ def run_detection(replica_entries: List[Dict[str, Any]],
             # a job it is not about would hide that the job was dropped.
             # An id only the row's unhashed column holds contradicts nothing,
             # and answers for nothing either.
-            vouched_sids[p["id"]] = hashed_call_sid(row)
+            vouched_sids[p["id"]] = hashed_job_id(row)
             sealed_sid = vouched_sids[p["id"]] or row.get("call_sid")
             if rep.get("call_sid") and rep["call_sid"] != sealed_sid:
                 diverge.append({"primary_id": p["id"], "sub": "call_sid_not_the_rows",
@@ -348,8 +366,14 @@ def run_detection(replica_entries: List[Dict[str, Any]],
                           "sub": "extra_on_replica_absent_on_primary"})
 
     # 3) ICC: the customer's own submission record ------------------------
-    replica_sids = {vouched_sids.get(e["primary_id"], e.get("call_sid"))
-                    for e in replica_entries}
+    # A decision shipped with no clear id takes the feed's, when the two sides
+    # agree on its hashes: without a key either label is the primary's word.
+    matched = set(match)
+    replica_sids = {vouched_sids[pid] if pid in vouched_sids
+                    else e.get("call_sid")
+                    or (primary_by_id[pid].get("call_sid") if pid in matched else None)
+                    for pid, e in by_pid.items()}
+    corrected = {p["corrects"] for p in primary_feed if p.get("corrects")}
     # A row the feed calls young does not answer for a submission this side
     # made longer ago than the SLA: the record's time is the customer's own.
     missing_sids = {m.get("sid") for m in missing}
@@ -365,7 +389,14 @@ def run_detection(replica_entries: List[Dict[str, Any]],
                 target.append({"sid": sid, "sub": "present_on_primary_not_replica",
                                "icc": True, "age_s": round(age, 3)})
         else:
-            target.append({"sid": sid, "sub": "absent_everywhere",
+            # A correction's row does not say which submission it records. When
+            # the primary shows one for the episode, say that, not "dropped";
+            # it stays a finding, since this one may be the one that was.
+            correction = _CORRECTION_JOB_ID.fullmatch(str(sid))
+            target.append({"sid": sid,
+                           "sub": ("correction_not_identified"
+                                   if correction and correction[1] in corrected
+                                   else "absent_everywhere"),
                            "icc": True, "age_s": round(age, 3)})
 
     # 4) chain order on the replica itself --------------------------------
