@@ -190,3 +190,15 @@ def test_a_signature_copied_from_a_real_binding_does_not_claim_a_label(world):  
     copied["current_hash"] = tc.recompute_current_hash(copied)
     _insert(run, copied)
     assert ledger.bind_cassette_version(LABEL, MINE, MINE)["status"] == "created"
+
+
+def test_a_known_limit_an_older_signature_covers_no_content_and_still_counts(world):  # noqa: F811
+    """abv2 covers the name and the place in the chain only. A real older binding looks the same,
+    so the ledger stops instead of passing it over (APPLY_signed_bindings.md, limits)."""
+    open_ledger, run, _ = world
+    ledger = open_ledger()
+    ledger.bind_cassette_version("mortgage:now:1.0.0", MINE, MINE)
+    _forge(run, authorized_by=BINDING_SERVICE, authorized_by_sig=att.sign_authorized_by(
+        BINDING_SERVICE, _rows(run)[-1]["current_hash"], "cassette_binding", KEY))
+    with pytest.raises(ValueError, match="binding conflict"):
+        ledger.bind_cassette_version(LABEL, MINE, MINE)

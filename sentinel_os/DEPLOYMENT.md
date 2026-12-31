@@ -109,6 +109,8 @@ signatures. See `governance/authorized_by_attestation.py`.
   that each one is signed, and at its first start writes one
   `decision_attestation` row: from there on a decision with no name or no
   signature is `UNATTESTED`. Decisions written earlier are left as they are.
+  The ledger does the same for cassette bindings: it signs each one, and its
+  first `bind_cassette_version` call writes one `binding_attestation` row.
   So is a contract approval, supersession, human selection or other row whose
   writer always names someone, when it names no one after the
   `attestation_policy` marker.
@@ -202,6 +204,21 @@ Upgrade whoever checks the ledger before the worker. The two new row kinds
 `anchor_reseal`) read as altered to the older `verify_ledger.py`,
 `verify_receipts.py` and `twin_detector.py`, a customer's copy included. The
 whole list is in `docs/delivery-records/APPLY_ledger_and_worker_hardening.md`.
+
+### Upgrading to signed cassette bindings
+
+The first start writes one row of a new kind, `binding_attestation`. As above,
+upgrade whoever checks the ledger first, a customer's `twin_custody.py` and
+`canonical_fields.py` included, or that row reads as altered. Stop every older
+worker before starting a new one: a binding an older one writes after the row
+is `UNATTESTED` and is not counted. No version label changes.
+
+A start that stops with "binding conflict" and "signed by a key this ledger
+does not hold" means one of two things. If the key was yours, list it in
+`..._KEYS_PREVIOUS` or `..._KEYS_RETIRED`. If it never was, somebody who may
+insert rows added the binding: keep the row as evidence, find out who, and give
+the cassette a new version label. The log line `SECURITY: cassette binding N ...
+was not written by this ledger` reports a forged binding the ledger passed over.
 
 ### The queue
 
