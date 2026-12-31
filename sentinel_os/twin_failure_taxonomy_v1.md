@@ -39,6 +39,9 @@ These are not transport failures — they are what the detector reports when the
 | D-5 | Row the customer submitted, absent from primary entirely | MISSING / `absent_everywhere` (ICC) | `test_forced_omission_caught_by_icc` (ghost case) |
 | D-6 | Row present on replica, gone from primary (wipe) | EXTRA / `extra_on_replica_absent_on_primary` | `test_wipe_detection_via_extras` |
 | D-7 | Two corruptions at once, distinguished from each other and from a clean row | mixed D-1 + D-2, one MATCH survives | `test_tamper_distinct_from_omission` (asserts both sub-causes **and** `match == 1`) |
+| D-8 | Withheld row kept young by its timestamp (dated ahead, or rewritten) | MISSING / `present_on_primary_not_replica` | `Tests/test_twin_detector_withheld_rows.py` |
+| D-9 | Row relabelled with the id of a dropped job | DIVERGE / `call_sid_not_the_rows`, and the job MISSING (deep verification only) | `Tests/test_twin_detector_withheld_rows.py` |
+| D-10 | Row deleted from the primary before it shipped | `replica_linkage_break` | `Tests/test_twin_detector_withheld_rows.py` |
 
 The D-1-vs-D-4 distinction is the sharpest one the taxonomy makes: **tamper is not omission.** A flipped ciphertext (the row is there but altered) and a dropped row (the row is gone) produce different verdicts with different sub-causes, and the test asserts they don't blur into a generic "something's off."
 
@@ -48,7 +51,7 @@ The D-1-vs-D-4 distinction is the sharpest one the taxonomy makes: **tamper is n
 
 | Mode | Why it cannot occur in DAP v1 |
 |---|---|
-| **Clock-skew divergence** | The detector consults no wall clock on the entries — ordering is by `primary_id` + hash linkage only. Forced-tested by rewriting `received_at` five years into the future and observing the verdict unchanged (`test_sla_pending_vs_missing_and_clock_skew_immunity`). Not a failure mode; a non-mode by design. |
+| **Clock-skew divergence** | The detector consults no wall clock on the entries it compares (one decides only whether an absent row is PENDING or MISSING) — ordering is by `primary_id` + hash linkage only. Forced-tested by rewriting `received_at` five years into the future and observing the verdict unchanged (`test_sla_pending_vs_missing_and_clock_skew_immunity`). Not a failure mode; a non-mode by design. |
 | **Double-enqueue on shipper retry** | `job_id = "{replica_id}|{primary_id}"` and the queue dedups on `job_id`. A re-ship of the same row cannot create a second job. |
 | **Duplicate stored entry** | `(replica_id, primary_id)` is unique in the receiver; identical re-delivery returns `duplicate`, not a second row. |
 | **Out-of-order corruption** | Arrival order is not used for storage or chain reconstruction; delivering 3,2,1 yields the same chain as 1,2,3 (`test_out_of_order_delivery_reconstructs_chain`). |

@@ -13,7 +13,9 @@ probe can show not only who read what, but who TRIED.
 Authorization: a decrypt request must carry the CUSTOMER's Ed25519 signature
 over {replica_id, primary_id, nonce, requester}. The custodian verifies it
 against the customer signing key registered for that replica. Nonces are
-single-use (replay of a captured authorization is refused and logged).
+single-use (replay of a captured authorization is refused and logged). The
+envelope is opened only in the slot of that replica and row, since every
+replica on model D is sealed to this one key.
 
 Equal Footing Statements (POST /sign-statement): the custodian also signs a
 borrower's statement (equal_footing.py), with a statement key of its own that
@@ -92,7 +94,7 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 import uvicorn
-from fastapi import Body, FastAPI, Header, HTTPException
+from fastapi import Body, FastAPI, Header, HTTPException, Response
 
 from twin_custody import (
     CustodyError,
@@ -123,6 +125,19 @@ _LEGACY_CHAIN = None
 def log_chain_of(replica_id: Any) -> str:
     """The audit-log chain a record about `replica_id` is written on."""
     return replica_id if isinstance(replica_id, str) and replica_id else CUSTODIAN_CHAIN
+
+
+def _loggable(value: Any) -> Any:
+    """`value` as the log may hold it. Much of a record is text a stranger
+    sent, and the log is served as JSON in UTF-8: a value that cannot be
+    written there (NaN, an unpaired surrogate) would leave the chain it lands
+    on unreadable for good. Such a value is kept as text that says what it was."""
+    if isinstance(value, str):
+        return value.encode("utf-8", "backslashreplace").decode("utf-8")
+    if value is None or isinstance(value, int) or (
+            isinstance(value, float) and math.isfinite(value)):
+        return value
+    return f"<{type(value).__name__}>"
 
 
 def _chain_of_record(rec: Dict[str, Any]) -> Any:
@@ -370,8 +385,11 @@ class CustodianState:
     def log(self, event: Dict[str, Any]) -> Dict[str, Any]:
         """Append one hash-chained, custodian-signed audit record to the
         chain of the replica the event names (log_chain_of)."""
+        named = event.get("replica_id")
+        event = {key: _loggable(value) for key, value in event.items()}
         with self._lock:
-            chain = log_chain_of(event.get("replica_id"))
+            # an id that had to be rewritten names no replica
+            chain = log_chain_of(named if event.get("replica_id") == named else None)
             seq, prev_hash = self.heads.get(chain, (0, "genesis"))
             seq += 1
             core = {"seq": seq, "ts": time.time(), "prev_hash": prev_hash, **event,
@@ -566,7 +584,7 @@ def build_app(state: CustodianState) -> FastAPI:
         else:
             auth_payload = {"replica_id": replica_id, "primary_id": primary_id,
                             "nonce": body["nonce"], "requester": requester}
-            if not verify_signature(auth_payload, body["auth_sig"], customer_pub):
+            if not _signed(auth_payload, body["auth_sig"], customer_pub):
                 refuse = "customer authorization signature invalid"
             elif not state.consume_nonce(str(body["nonce"])):
                 refuse = "nonce replay"
@@ -581,13 +599,22 @@ def build_app(state: CustodianState) -> FastAPI:
             raise HTTPException(status_code=403, detail=refuse)
 
         try:
+            if not isinstance(body["envelope"], dict) or not isinstance(body["aad"], dict):
+                raise CustodyError("envelope and aad must be objects")
+            # The slot is built here from the ids the customer signed, never
+            # taken from the request: every replica's rows are sealed to this
+            # one key, so an envelope opened in a slot the caller names could
+            # be another customer's.
             plaintext = open_envelope(body["envelope"], state.keys["recipient_priv"],
-                                      body["aad"])
-        except CustodyError as exc:
+                                      {"replica_id": replica_id, "primary_id": primary_id,
+                                       "current_hash": body["aad"].get("current_hash")})
+        except Exception as exc:   # the nonce is spent, so every failure is logged
+            why = (str(exc) if isinstance(exc, CustodyError)
+                   else f"envelope failed to open: {type(exc).__name__}")
             state.log({"event": "decrypt", "replica_id": replica_id,
                        "primary_id": primary_id, "requester": requester, "nonce": nonce,
-                       "granted": False, "reason": f"envelope failed: {exc}"})
-            raise HTTPException(status_code=422, detail=str(exc))
+                       "granted": False, "reason": f"envelope failed: {why}"})
+            raise HTTPException(status_code=422, detail=why)
 
         state.log({"event": "decrypt", "replica_id": replica_id,
                    "primary_id": primary_id, "requester": requester, "nonce": nonce,
@@ -683,7 +710,11 @@ def build_app(state: CustodianState) -> FastAPI:
                     if replica_id is None or (chain if chain is not _LEGACY_CHAIN
                                               else rec.get("replica_id")) == replica_id:
                         events.append(rec)
-        return {"events": events, "log_sign_pub": state.keys["log_sign_pub"]}
+        # Escaped to ASCII, as the log itself is written: a record from before
+        # _loggable may hold what the framework's own rendering refuses.
+        return Response(json.dumps({"events": events,
+                                    "log_sign_pub": state.keys["log_sign_pub"]}),
+                        media_type="application/json")
 
     return app
 

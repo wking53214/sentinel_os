@@ -24,7 +24,8 @@ Per-entry verdicts (DAP-6.2):
               primary cassette_snapshot that differs from the replica's
               witnessed copy despite an intact hash chain -- the H4 forgery
               class, since the raw snapshot body is not itself hashed into
-              current_hash. Sub-cause recorded.
+              current_hash; or a slot whose clear call_sid is not the opened
+              row's own. Sub-cause recorded.
   MISSING  -- expected but absent from the replica after the SLA window:
               expected via the primary feed, via the ICC record, or both.
               Sub-cause records whether the entry exists on the primary
@@ -32,6 +33,9 @@ Per-entry verdicts (DAP-6.2):
               ledger -- gravest).
 Plus:
   PENDING  -- absent but younger than the replica's max-lag SLA; not a verdict.
+              The age is the primary's word, so a row dated further ahead than
+              the SLA, or older than a row held here for longer than the SLA,
+              is MISSING.
   EXTRA    -- present on the replica but no longer on the primary feed. This is
               the wipe/rewrite evidence class (H5): the customer's copy holds
               history the primary no longer admits to.
@@ -52,9 +56,11 @@ makes the verdict FINDINGS. When the checks cannot run the report says why
 would fail.
 
 Chain order (DAP-6.3): replica entries, ordered by primary_id, must reproduce
-the primary's hash linkage; consecutive present entries must self-link
-(previous_hash == prior current_hash). Wall clocks are never consulted, which
-is why clock skew is structurally not a divergence source in DAP v1.
+the primary's hash linkage; each present entry must link to the one before it
+(previous_hash == prior current_hash) unless the primary feed shows a row in
+between. Wall clocks are never consulted for order or for a present row, which
+is why clock skew is structurally not a divergence source in DAP v1; they
+decide only PENDING or MISSING for an absent one.
 """
 
 from __future__ import annotations
@@ -64,12 +70,14 @@ import json
 import os
 import sys
 import time
+from bisect import bisect_left, bisect_right
+from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 import httpx
 import psycopg2
 
-from twin_custody import CustodyError, deep_verify_row, open_envelope, sign
+from twin_custody import CustodyError, deep_verify_row, hashed_call_sid, open_envelope, sign
 
 
 def _canon(obj: Any) -> str:
@@ -190,6 +198,28 @@ class OptionDDecryptor:
 
 # ---------------------------------------------------------------- verdict --
 
+def _inside_sla(age: Optional[float], sla_seconds: int) -> bool:
+    """Young enough to be still on its way. The time is the other side's
+    word, so one from the future buys no more than an SLA of clock skew:
+    otherwise a row dated far ahead would be awaited for good."""
+    return age is not None and -sla_seconds < age < sla_seconds
+
+
+def _settled_up_to(entries: List[Dict[str, Any]], now: float, sla_seconds: int) -> int:
+    """The newest primary_id this side has held for longer than the SLA, by
+    the receiver's own received_at. Rows ship in id order, so an older one
+    still absent is not on its way, whatever time the primary gives it."""
+    newest = 0
+    for e in entries:
+        try:
+            held = now - datetime.fromisoformat(str(e["received_at"])).timestamp()
+        except (KeyError, ValueError):
+            continue
+        if held >= sla_seconds:
+            newest = max(newest, e["primary_id"])
+    return newest
+
+
 def run_detection(replica_entries: List[Dict[str, Any]],
                   primary_feed: List[Dict[str, Any]],
                   submission_record: List[Dict[str, Any]],
@@ -201,7 +231,6 @@ def run_detection(replica_entries: List[Dict[str, Any]],
                   lens_specs: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
     now = now if now is not None else time.time()
     by_pid = {e["primary_id"]: e for e in replica_entries}
-    replica_sids = {e["call_sid"] for e in replica_entries if e.get("call_sid")}
 
     # Scope: a replica witnesses a defined window of the primary stream. It can
     # only be held accountable for rows within that window -- rows outside its
@@ -237,13 +266,17 @@ def run_detection(replica_entries: List[Dict[str, Any]],
     extra: List[Dict[str, Any]] = []
     deep_verified = 0
     opened: Dict[int, Dict[str, Any]] = {}     # primary_id -> row, deep-verified
+    vouched_sids: Dict[int, Optional[str]] = {}  # primary_id -> the call_sid its hash covers
+
+    settled = _settled_up_to(replica_entries, now, sla_seconds)
 
     # 1) primary feed vs replica (within the replica's covered window) ----
     for p in scoped_feed:
         rep = by_pid.get(p["id"])
         if rep is None:
             age = (now - p["t"]) if p["t"] else None
-            bucket = pending if (age is not None and age < sla_seconds) else missing
+            bucket = (pending if p["id"] > settled and _inside_sla(age, sla_seconds)
+                      else missing)
             bucket.append({"primary_id": p["id"], "sid": p.get("call_sid"),
                            "sub": "present_on_primary_not_replica",
                            "age_s": None if age is None else round(age, 3)})
@@ -278,6 +311,18 @@ def run_detection(replica_entries: List[Dict[str, Any]],
                 diverge.append({"primary_id": p["id"], "sub": "payload_hash_mismatch",
                                 "detail": detail})
                 continue
+            # The slot's call_sid is sent in the clear beside the envelope. The
+            # submission record is held to it (3), so a row carrying the id of
+            # a job it is not about would hide that the job was dropped.
+            # An id only the row's unhashed column holds contradicts nothing,
+            # and answers for nothing either.
+            vouched_sids[p["id"]] = hashed_call_sid(row)
+            sealed_sid = vouched_sids[p["id"]] or row.get("call_sid")
+            if rep.get("call_sid") and rep["call_sid"] != sealed_sid:
+                diverge.append({"primary_id": p["id"], "sub": "call_sid_not_the_rows",
+                                "detail": f"the slot says {str(rep['call_sid'])[:100]!r}, the sealed "
+                                          f"row {None if sealed_sid is None else str(sealed_sid)[:100]!r}"})
+                continue
             # H4 -- cassette-snapshot forgery. The raw snapshot body is NOT part
             # of current_hash (only its cassette_hash digest is), so a snapshot
             # edited on the primary while cassette_hash/current_hash are left
@@ -303,15 +348,20 @@ def run_detection(replica_entries: List[Dict[str, Any]],
                           "sub": "extra_on_replica_absent_on_primary"})
 
     # 3) ICC: the customer's own submission record ------------------------
-    accounted_missing_sids = {m.get("sid") for m in missing} | {m.get("sid") for m in pending}
+    replica_sids = {vouched_sids.get(e["primary_id"], e.get("call_sid"))
+                    for e in replica_entries}
+    # A row the feed calls young does not answer for a submission this side
+    # made longer ago than the SLA: the record's time is the customer's own.
+    missing_sids = {m.get("sid") for m in missing}
+    pending_sids = {m.get("sid") for m in pending}
     for rec in submission_record:
         sid = rec.get("sid") or rec.get("job_id")
         if not sid or sid in replica_sids:
             continue
         age = now - float(rec.get("t", now))
-        target = pending if age < sla_seconds else missing
+        target = pending if _inside_sla(age, sla_seconds) else missing
         if sid in primary_sids:
-            if sid not in accounted_missing_sids:
+            if sid not in missing_sids and not (target is pending and sid in pending_sids):
                 target.append({"sid": sid, "sub": "present_on_primary_not_replica",
                                "icc": True, "age_s": round(age, 3)})
         else:
@@ -322,12 +372,17 @@ def run_detection(replica_entries: List[Dict[str, Any]],
     ordered = sorted(replica_entries, key=lambda e: e["primary_id"])
     chain_ok = True
     chain_breaks: List[Dict[str, Any]] = []
+    feed_ids = sorted(p["id"] for p in primary_feed)
     for prev, cur in zip(ordered, ordered[1:]):
-        if cur["primary_id"] == prev["primary_id"] + 1:
-            if cur["previous_hash"] != prev["current_hash"]:
-                chain_ok = False
-                chain_breaks.append({"at_primary_id": cur["primary_id"],
-                                     "sub": "replica_linkage_break"})
+        # Ids may skip (a rolled-back insert burns one) and the rows on either
+        # side still link. Only a row the feed shows in between explains a
+        # break, and that row is MISSING or PENDING above.
+        between = (bisect_left(feed_ids, cur["primary_id"])
+                   - bisect_right(feed_ids, prev["primary_id"]))
+        if cur["previous_hash"] != prev["current_hash"] and between <= 0:
+            chain_ok = False
+            chain_breaks.append({"at_primary_id": cur["primary_id"],
+                                 "sub": "replica_linkage_break"})
 
     # A row newer than the replica's newest leaves no hole in what it holds.
     awaited = [m["primary_id"] for m in pending

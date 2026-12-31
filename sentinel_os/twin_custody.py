@@ -549,6 +549,18 @@ def recompute_current_hash(row: Dict[str, Any]) -> str:
     return hashlib.sha256(_ledger_dumps(canonical_form(row))).hexdigest()
 
 
+def hashed_call_sid(row: Dict[str, Any]) -> Optional[str]:
+    """The call_sid inside what this row's hash covers, or None. The column of
+    that name is not hashed; every writer that fills it also has the value in
+    the row's hashed body, under one of these names (canonical_form)."""
+    canonical = canonical_form(row)
+    for body in ("input_data", "data", "inputs", "actual"):
+        value = canonical.get(body)
+        if isinstance(value, dict) and value.get("call_sid"):
+            return str(value["call_sid"])
+    return None
+
+
 def content_prehash_of(row: Dict[str, Any]) -> str:
     """The content pre-hash an abv3 signature on this row covers: its
     canonical form as it stood before the signature field was added."""
