@@ -6,6 +6,15 @@
 Dated, human-readable summary of notable changes. Git history has the
 full detail; this is the skim version.
 
+## 2026-12-31
+
+- **The customer's submission check fits the current worker.** Every job the worker had recorded
+  read as `absent_everywhere`, because the detector looked for `call_sid` and the worker seals
+  `episode_id`. A submitted correction is now `correction_not_identified`, still a finding.
+  Customers upgrade `twin_detector.py` and `twin_custody.py` together.
+- **One request cannot fill the custodian's log.** A logged value is cut at 1000 characters.
+  Delivery record for both: `APPLY_submission_job_ids.md`.
+
 ## 2026-12-30
 
 - **Customer-side checks closed against the operator and other customers.** Delivery record:

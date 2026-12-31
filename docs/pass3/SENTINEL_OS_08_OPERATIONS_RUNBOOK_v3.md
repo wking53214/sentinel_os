@@ -554,7 +554,8 @@ With a decryption key the detector also runs, over the rows it opened, the lens,
 | `DIVERGE` / `call_sid_not_the_rows` | a row was shipped under another job's id (deep verification only) |
 | `replica_linkage_break` | the replica's rows do not link and the primary shows nothing in between: a row deleted before it shipped, or altered |
 | `MISSING` / `present_on_primary_not_replica` | not shipped: withheld, or lagging. Check `GET /replica/{id}/head` and whether the sync worker is running before reading it as tampering |
-| `MISSING` / `absent_everywhere` | submitted by the customer, absent from the primary entirely (needs `--submission-record`). Decisions the current worker writes carry `episode_id` and no `call_sid`, so each of their jobs is listed here though the decision is on the ledger: a known false alarm |
+| `MISSING` / `absent_everywhere` | submitted by the customer, absent from the primary entirely (needs `--submission-record`) |
+| `MISSING` / `correction_not_identified` | the customer submitted a correction, and the primary holds one for that episode, but no row says which submission it records. Look the correction up by its episode id: as many corrections on the ledger as were submitted accounts for them |
 | `EXTRA` | on the replica, gone from the primary: the wipe class |
 | `PENDING` | younger than the SLA window; not a verdict. A row dated far ahead, or older than one held past the SLA, is `MISSING` instead |
 
