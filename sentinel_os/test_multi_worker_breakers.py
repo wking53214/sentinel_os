@@ -121,8 +121,21 @@ def test_two_workers_trip_independently_lose_nothing_and_recover():
         cur.execute(f"ALTER ROLE {ROLE} RESET default_transaction_read_only")
         cur.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename=%s", (ROLE,))
         wait_for(lambda: q.stats()["done"] >= 16, 120, desc="all 12 waiting jobs complete after recovery")
-        for w in logs:
-            assert log_has(w, "circuit entering HALF_OPEN"), f"{w} never probed"
+        # An open breaker moves to HALF_OPEN only when a job reaches it. If one worker
+        # drained the whole backlog, the other is idle and has not probed, so keep
+        # offering jobs until both have.
+        extra = []
+
+        def both_probed():
+            if all(log_has(w, "circuit entering HALF_OPEN") for w in logs):
+                return True
+            for eid, p in (_payload() for _ in logs):
+                q.enqueue(payload=p, job_id=eid, max_attempts=50)
+                extra.append(eid)
+            return False
+
+        wait_for(both_probed, 60, interval=1.0, desc="BOTH workers probe after recovery")
+        wait_for(lambda: q.stats()["done"] >= 16 + len(extra), 60, desc="the extra jobs complete too")
         assert any(log_has(w, "circuit CLOSED (recovered)") for w in logs)
         assert q.stats()["dead"] == 0
     finally:
