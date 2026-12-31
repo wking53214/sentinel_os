@@ -46,9 +46,8 @@ Rollback: nothing stored is re-hashed and no column was added. An older build's 
 
 - `Tests/test_signed_bindings.py` against the code of `main`: 14 fail, 6 pass (those hold behaviour that did not change).
   Against the new code: all 20 pass. Each step also passed on its own commit.
-- The rest of the suite, on the code of step 2, in parts with a database each: 2579 passed, 0 failed, 6 skipped
-  (Census key). `Tests/test_precedent_transparency_first_light.py` was still running when this was written; the pull
-  request's CI runs everything as one.
+- The whole suite, on the code of step 2, in parts with a database each: 2592 passed, 0 failed, 6 skipped (Census key).
+  That count includes the one test added after it, which was run with its own file.
 - ruff and bandit are clean. The code hashes of the shipped cassettes and lens have not moved.
 
 ## Limits that remain
