@@ -4,6 +4,8 @@ PostgreSQL Ledger Adapter - Production-grade persistent audit trail
 Replaces LocalDiskAdapter with real database: transactions, durability, ACID
 """
 
+import contextlib
+import contextvars
 import dataclasses
 import json
 import hashlib
@@ -29,6 +31,7 @@ from canonical_fields import (CONTRACT_CANONICAL_FIELDS,
                               attestation_policy_canonical,
                               DECISION_READING_GATE,
                               DECISION_READING_KEY,
+                              SUBMISSION_JOB_ID_KEY,
                               declaration_fault,
                               gate_outcome_of,  # noqa: F401  (re-exported: its home before canonical_fields)
                               gate_record)
@@ -73,6 +76,24 @@ from psycopg2.pool import SimpleConnectionPool
 import psycopg2.errors
 
 _log = logging.getLogger(__name__)
+
+_current_job_id: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar(
+    "ledger_job_id", default=None)
+
+
+@contextlib.contextmanager
+def recording_job(job_id: str):
+    """While this is open, a decision this thread appends was made for `job_id`.
+
+    Set around the harness call rather than passed through it: the harness's
+    source is in every cassette's code hash, and the id changes nothing about
+    what is decided."""
+    token = _current_job_id.set(job_id)
+    try:
+        yield
+    finally:
+        _current_job_id.reset(token)
+
 
 #: Who a cassette binding names when its caller names no one: this program. The
 #: harness could pass its own service name, but its source is in every
@@ -2105,10 +2126,11 @@ class PostgreSQLLedger:
                 raise ValueError(
                     f"Governance decision rejected: output already carries a "
                     f"'{stamped}' entry; the ledger records the bar heads itself")
-        if DECISION_READING_KEY in record.output:
-            raise ValueError(
-                f"Governance decision rejected: output already carries a "
-                f"'{DECISION_READING_KEY}' entry; the ledger records it itself")
+        for stamped in (DECISION_READING_KEY, SUBMISSION_JOB_ID_KEY):
+            if stamped in record.output:
+                raise ValueError(
+                    f"Governance decision rejected: output already carries a "
+                    f"'{stamped}' entry; the ledger records it itself")
         # One decision, one reading: an output the gate and a truthiness
         # reader would see differently is refused rather than resolved by
         # key order (see canonical_fields.declaration_fault).
@@ -2118,6 +2140,11 @@ class PostgreSQLLedger:
         output = dict(record.output)
         output["gate"] = gate_record(record.output, record.cassette_version)
         output[DECISION_READING_KEY] = DECISION_READING_GATE
+        # Which submission this row answers for, where its episode_id does not
+        # say (twin_custody.hashed_job_id reads it).
+        job_id, episode_id = _current_job_id.get(), record.input_data.get("episode_id")
+        if job_id and episode_id and (record.replaces_hash or job_id != episode_id):
+            output[SUBMISSION_JOB_ID_KEY] = job_id
 
         # observed_events: validate the whole batch BEFORE the transaction
         # opens, same fail-early posture as the record checks above. One bad

@@ -59,6 +59,7 @@ from canonical_fields import (
     CONTRACT_CANONICAL_FIELDS as _CONTRACT_CANONICAL_FIELDS,
     CONTRACT_KINDS_WITH_FINDING as _CONTRACT_KINDS_WITH_FINDING,
     BINDING_ATTESTATION_RECORD_KIND as _BINDING_ATTESTATION_RECORD_KIND,
+    SUBMISSION_JOB_ID_KEY as _SUBMISSION_JOB_ID_KEY,
     DECISION_ATTESTATION_RECORD_KIND as _DECISION_ATTESTATION_RECORD_KIND,
     apply_optional_hashed_fields,
     attestation_policy_canonical as _attestation_policy_canonical,
@@ -565,13 +566,20 @@ def hashed_call_sid(row: Dict[str, Any]) -> Optional[str]:
 def hashed_job_id(row: Dict[str, Any]) -> Optional[str]:
     """The id of the job this row answers for, from inside what its hash
     covers, or None. A decision written by GovernanceHarness has no call_sid:
-    its job id is its episode_id. Only a first decision answers this way. A
-    correction repeats the episode_id of the decision it replaces, while its
-    own job had another id, which no row holds; and an event or a refused
-    write that names an episode is not that episode's decision."""
+    its job id is the one the ledger sealed in its output, or else, for a
+    first decision, its episode_id. A correction with none sealed (written
+    before the ledger did) answers for nothing: it repeats the episode_id of
+    the decision it replaces, while its own job had another id. An event or a
+    refused write that names an episode is not that episode's decision."""
     sid = hashed_call_sid(row)
-    if sid is not None or row.get("record_kind") != "governance_decision" or row.get("replaces_hash"):
+    if sid is not None or row.get("record_kind") != "governance_decision":
         return sid
+    output = row.get("decision_output")
+    sealed = output.get(_SUBMISSION_JOB_ID_KEY) if isinstance(output, dict) else None
+    if isinstance(sealed, str) and sealed:
+        return sealed
+    if row.get("replaces_hash"):
+        return None
     body = row.get("input_data")
     episode_id = body.get("episode_id") if isinstance(body, dict) else None
     return episode_id if isinstance(episode_id, str) and episode_id else None

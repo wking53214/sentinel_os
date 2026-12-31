@@ -135,7 +135,7 @@ from episode import (
 from event_v1 import EventIntegrityError, EventV1, assemble_episode, make_event
 from governance_harness import GovernanceHarness, episode_digest
 from issue_count import count_issues
-from governance.ledger_postgres import DecisionBlockedError, LedgerAnchorError
+from governance.ledger_postgres import DecisionBlockedError, LedgerAnchorError, recording_job
 from operational_resilience import setup_logging
 
 from queue_schema import ClaimedJob, Outcome, Reason, TransmissionQueue
@@ -774,7 +774,8 @@ class SentinelWorker:
                   "attempt": job.attempt, "worker_id": self.worker_id}
         self._current_job = job
         try:
-            result = self.harness.process_call(job.payload)
+            with recording_job(job.id):
+                result = self.harness.process_call(job.payload)
         except LedgerAnchorError as exc:
             # The chain and its head anchor disagree: every further row would
             # land on a ledger nobody has looked at. Give the job back (its
