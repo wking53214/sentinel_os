@@ -24,6 +24,7 @@ from canonical_fields import (CONTRACT_CANONICAL_FIELDS,
                               CUSTODIAN_CHECKPOINT_RECORD_KIND,
                               ANCHOR_RESEAL_RECORD_KIND,
                               DECISION_ATTESTATION_RECORD_KIND,
+                              BINDING_ATTESTATION_RECORD_KIND,
                               attestation_policy_canonical,
                               DECISION_READING_GATE,
                               DECISION_READING_KEY,
@@ -32,10 +33,11 @@ from canonical_fields import (CONTRACT_CANONICAL_FIELDS,
                               gate_record)
 from cns.gate import subject_digest as cns_subject_digest
 import os as _os_for_anchor  # noqa: E402  (aliased below; see _head_anchor_path)
-from twin_custody import (CustodyError, HEAD_ANCHOR_ENV, binding_downgrade,
+from twin_custody import (CustodyError, HEAD_ANCHOR_ENV, SHIPPED_COLUMNS, binding_downgrade,
                           check_anchored_position, check_head_anchor,
-                          nameless_row, read_head_anchor, unsigned_decision,
-                          verify_gate_record, write_head_anchor)
+                          nameless_row, read_head_anchor, unsigned_binding,
+                          unsigned_decision, verify_gate_record,
+                          verify_row_attestation, write_head_anchor)
 from .human_selection_v1 import HUMAN_SELECTIONS
 from .floor_policy import (KNOWN_FLOORS, LEVEL_REPORT, LEVELS as FLOOR_LEVELS,
                            enforced_since as floor_enforced_since)
@@ -66,6 +68,11 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from psycopg2.pool import SimpleConnectionPool
 import psycopg2.errors
+
+#: Who a cassette binding names when its caller names no one: this program. The
+#: harness could pass its own service name, but its source is in every
+#: cassette's code hash, so that edit would need a new label for all of them.
+BINDING_SERVICE = "sentinel_os:bind_cassette_version"
 
 #: The one way a governance decision may reach the ledger without the episode
 #: it was judged from. Development machines and the test suite only: the
@@ -1386,6 +1393,27 @@ class PostgreSQLLedger:
         that signs its decisions; a program's name, never a person's.
         Returns True when the row was written. Nothing is written when rows
         are not signed (no key, or the dev-only override)."""
+        def there(cursor):
+            cursor.execute("SELECT 1 FROM ledger_entries WHERE record_kind = %s LIMIT 1",
+                           (DECISION_ATTESTATION_RECORD_KIND,))
+            return cursor.fetchone()
+
+        return self._begin_signing(
+            DECISION_ATTESTATION_RECORD_KIND, service, there,
+            "every decision from this row on names its service and is signed")
+
+    def _require_signed_bindings(self) -> bool:
+        """Append the binding_attestation row, once per chain: the same promise
+        for cassette_binding rows. A marker whose signature does not hold is
+        not counted, so one added by hand cannot stand in for this one."""
+        return self._begin_signing(
+            BINDING_ATTESTATION_RECORD_KIND, BINDING_SERVICE, self._bindings_signed_from,
+            "every cassette binding from this row on names who made it and is signed")
+
+    def _begin_signing(self, record_kind: str, service: str,
+                       there: Callable[[Any], Any], reason: str) -> bool:
+        """Append a signing marker unless `there(cursor)`, asked under the
+        append lock, finds one. True when the row was written."""
         if not enforcement_required() or attestation_key() is None:
             return False
 
@@ -1393,22 +1421,38 @@ class PostgreSQLLedger:
             pass
 
         def absent(cursor):
-            cursor.execute("SELECT 1 FROM ledger_entries WHERE record_kind = %s LIMIT 1",
-                           (DECISION_ATTESTATION_RECORD_KIND,))
-            if cursor.fetchone():
+            if there(cursor):
                 raise _AlreadyThere()
 
         from datetime import datetime, timezone  # lazy: keeps the cold path clean
         try:
             self._append_contract_row(
-                record_kind=DECISION_ATTESTATION_RECORD_KIND, cassette_version=None,
+                record_kind=record_kind, cassette_version=None,
                 canonical_extra={"required_from": datetime.now(timezone.utc).isoformat()},
-                finding=None, node="ledger",
-                reason="every decision from this row on names its service and is signed",
+                finding=None, node="ledger", reason=reason,
                 cassette_hash=None, authorized_by=service, precheck=absent)
         except _AlreadyThere:
             return False
         return True
+
+    @staticmethod
+    def _rows_of_kind(cursor, record_kind: str,
+                      cassette_version: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Whole rows of one kind (and version), oldest first, as the witness holds them."""
+        cursor.execute(
+            f"SELECT {', '.join(SHIPPED_COLUMNS)} FROM ledger_entries "  # nosec B608 (fixed names)
+            "WHERE record_kind = %s AND (%s::text IS NULL OR cassette_version = %s) ORDER BY id",
+            (record_kind, cassette_version, cassette_version))
+        return [dict(zip(SHIPPED_COLUMNS, values)) for values in cursor.fetchall()]
+
+    def _bindings_signed_from(self, cursor) -> Optional[int]:
+        """The id of the first binding_attestation row whose signature holds
+        under a key held here, or None: signing has not begun, or this process
+        cannot tell, and then every binding counts as it always did."""
+        keys = attestation_keyset()
+        return next((row["id"] for row in self._rows_of_kind(cursor, BINDING_ATTESTATION_RECORD_KIND)
+                     if verify_row_attestation(row, keys)[0]
+                     in (_SEED_STATUS_OK, _ATT_STATUS_RETIRED_KEY)), None)
 
     def record_floor_policy(self, floor: str, level: str,
                             set_by: str,
@@ -2349,11 +2393,18 @@ class PostgreSQLLedger:
         Raises ValueError on a content-mismatch (same version, changed hashes) --
         this is the tripwire the whole item exists to trip. Legitimate content
         changes require a NEW version string; silent content changes are refused.
+
+        Where rows are signed, so is every binding, under BINDING_SERVICE when
+        the caller names no one, and the first call on a chain records that
+        this has begun (_require_signed_bindings).
         """
         if not cassette_version or not isinstance(cassette_version, str):
             raise ValueError("bind_cassette_version requires a non-empty version string")
         if not cassette_hash or not isinstance(cassette_hash, str):
             raise ValueError("bind_cassette_version requires a cassette_hash")
+        self._require_signed_bindings()
+        if not authorized_by and attestation_key() is not None:
+            authorized_by = BINDING_SERVICE
 
         conn = self.pool.getconn()
         try:
@@ -2414,14 +2465,18 @@ class PostgreSQLLedger:
             # cassette_hash + cassette_code_hash enter the hash via the SAME
             # shared contract used by decisions -- so a binding row's integrity
             # recomputes identically on the twin.
-            authorized_by_sig = self._authorized_by_sig(
-                authorized_by, previous_hash, "cassette_binding")
             apply_optional_hashed_fields(canonical_entry, {
                 "cassette_hash": cassette_hash,
                 "cassette_code_hash": cassette_code_hash,
                 "authorized_by": authorized_by,
-                _AUTHORIZED_BY_SIG_FIELD: authorized_by_sig,
             })
+            # abv3, as on a decision: the signature covers the version and its
+            # hashes, so it cannot be copied onto a binding of other content.
+            authorized_by_sig = self._authorized_by_sig(
+                authorized_by, previous_hash, "cassette_binding",
+                content_prehash=_content_prehash(canonical_entry))
+            apply_optional_hashed_fields(
+                canonical_entry, {_AUTHORIZED_BY_SIG_FIELD: authorized_by_sig})
             current_hash = hashlib.sha256(
                 json.dumps(canonical_entry, sort_keys=True, default=str).encode()
             ).hexdigest()
@@ -4136,6 +4191,8 @@ class PostgreSQLLedger:
             policy_from_row = None
             # decision_attestation row seen: from there on every decision is signed.
             signed_from_row = None
+            # binding_attestation row seen: the same for cassette bindings.
+            bindings_signed_from_row = None
             # First governance_decision carrying a subject_digest: from there
             # on an unbound decision is TRANSPLANTED (twin_custody.binding_downgrade).
             bound_from_row = None
@@ -4523,11 +4580,15 @@ class PostgreSQLLedger:
                         claim_row = {"record_kind": record_kind, "authorized_by": authorized_by,
                                      _AUTHORIZED_BY_SIG_FIELD: authorized_by_sig}
                         unsigned = (unsigned_decision(claim_row, signed_from_row)
+                                    or unsigned_binding(claim_row, bindings_signed_from_row)
                                     or nameless_row(claim_row, policy_from_row))
                         if unsigned:
                             violations.append(f"Entry {row_id}: UNATTESTED ({unsigned})")
                     if record_kind == DECISION_ATTESTATION_RECORD_KIND and signed_from_row is None:
                         signed_from_row = row_id
+                    if (record_kind == BINDING_ATTESTATION_RECORD_KIND
+                            and bindings_signed_from_row is None):
+                        bindings_signed_from_row = row_id
                     if record_kind == ATTESTATION_POLICY_RECORD_KIND and policy_from_row is None:
                         policy_from_row = row_id
 

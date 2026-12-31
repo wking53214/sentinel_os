@@ -76,7 +76,7 @@ def test_the_list_holds_every_kind_whose_writer_always_names_someone():
         "decision_supersession", "human_selection", "contract_approval",
         "regulatory_cassette_inserted", "regulatory_cassette_removed", "floor_policy",
         "reviewer_revocation", "custodian_checkpoint", "anchor_reseal", "decision_attestation",
-        "bar_commitment", "bar_notice", "bar_roster"}
+        "binding_attestation", "bar_commitment", "bar_notice", "bar_roster"}
 
 
 def test_rows_the_writers_append_still_verify(ledger):

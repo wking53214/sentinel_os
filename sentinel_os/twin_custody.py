@@ -58,6 +58,7 @@ from canonical_fields import (
     ATTESTATION_POLICY_RECORD_KIND as _ATTESTATION_POLICY_RECORD_KIND,
     CONTRACT_CANONICAL_FIELDS as _CONTRACT_CANONICAL_FIELDS,
     CONTRACT_KINDS_WITH_FINDING as _CONTRACT_KINDS_WITH_FINDING,
+    BINDING_ATTESTATION_RECORD_KIND as _BINDING_ATTESTATION_RECORD_KIND,
     DECISION_ATTESTATION_RECORD_KIND as _DECISION_ATTESTATION_RECORD_KIND,
     apply_optional_hashed_fields,
     attestation_policy_canonical as _attestation_policy_canonical,
@@ -711,6 +712,21 @@ def unsigned_decision(row: Dict[str, Any], signed_from: Any) -> Optional[str]:
             f"signed since row {signed_from}")
 
 
+def unsigned_binding(row: Dict[str, Any], signed_from: Any) -> Optional[str]:
+    """unsigned_decision's rule for a cassette_binding, once a
+    binding_attestation row is on the chain. A binding decides which content
+    may use a version label, so one that nobody signed is not a commitment
+    the service made."""
+    if signed_from is None or row.get("record_kind") != "cassette_binding":
+        return None
+    missing = [what for what, field in (("name", "authorized_by"),
+                                        ("signature", _SIGNATURE_FIELD)) if not row.get(field)]
+    if not missing:
+        return None
+    return (f"a cassette binding with no {' and no '.join(missing)}; every binding has been "
+            f"signed since row {signed_from}")
+
+
 def nameless_row(row: Dict[str, Any], policy_from: Any) -> Optional[str]:
     """Once attestation is enforced, a row of a kind no writer appends without
     a name (canonical_fields.ALWAYS_NAMED_KINDS) must carry an authorized_by.
@@ -750,13 +766,15 @@ def verify_rows(rows: List[Dict[str, Any]], keys: Any = None
     its key is unknown), a present seed (SEED_FORGED), and, once an
     attestation_policy marker has been passed, an accountable claim with no
     signature (UNATTESTED), and, once a decision_attestation row has been
-    passed, a decision with no identity or signature (UNATTESTED), and a
+    passed, a decision with no identity or signature (UNATTESTED), the same
+    for a cassette binding after a binding_attestation row, and a
     row naming no one of a kind that always does (UNATTESTED). Rows
     before the markers are untouched.
     """
     prev = "genesis"
     policy_from = None
     signed_from = None
+    bindings_signed_from = None
     bound_from = None
     for row in rows:
         row_id = row.get("id")
@@ -782,7 +800,8 @@ def verify_rows(rows: List[Dict[str, Any]], keys: Any = None
             return (row_id, VIOLATION_UNATTESTED,
                     f"authorized_by {row.get('authorized_by')!r} carries no signature; "
                     f"attestation has been enforced since row {policy_from}")
-        unsigned = unsigned_decision(row, signed_from)
+        unsigned = (unsigned_decision(row, signed_from)
+                    or unsigned_binding(row, bindings_signed_from))
         if unsigned:
             return (row_id, VIOLATION_UNATTESTED, unsigned)
         nameless = nameless_row(row, policy_from)
@@ -790,6 +809,9 @@ def verify_rows(rows: List[Dict[str, Any]], keys: Any = None
             return (row_id, VIOLATION_UNATTESTED, nameless)
         if row.get("record_kind") == _DECISION_ATTESTATION_RECORD_KIND and signed_from is None:
             signed_from = row_id
+        if (row.get("record_kind") == _BINDING_ATTESTATION_RECORD_KIND
+                and bindings_signed_from is None):
+            bindings_signed_from = row_id
         if (row.get("record_kind") == _ATTESTATION_POLICY_RECORD_KIND
                 and policy_from is None):
             policy_from = row_id

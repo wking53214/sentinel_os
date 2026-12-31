@@ -254,7 +254,7 @@ def test_harness_binds_cassette_on_construction():
     assert harness.ledger is not None
 
     cur.execute("SELECT record_kind, cassette_version, current_hash, previous_hash, "
-               "cassette_hash, cassette_code_hash "
+               "cassette_hash, cassette_code_hash, authorized_by, authorized_by_sig "
                "FROM ledger_entries WHERE record_kind='cassette_binding' "
                "AND cassette_version=%s ORDER BY id DESC LIMIT 1",
                ("mortgage:mortgage-v1:1.0.4",))

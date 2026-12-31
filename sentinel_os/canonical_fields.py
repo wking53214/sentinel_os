@@ -184,15 +184,21 @@ ANCHOR_RESEAL_RECORD_KIND = "anchor_reseal"
 #: field list is hashed whole, so a field added there would break old markers.
 DECISION_ATTESTATION_RECORD_KIND = "decision_attestation"
 
+#: The same for cassette_binding rows: from this row forward each one names who
+#: bound the version and is signed. Its own marker, because a chain already past
+#: a decision_attestation row may hold unnamed bindings a writer made after it.
+BINDING_ATTESTATION_RECORD_KIND = "binding_attestation"
+
 #: The kinds no writer of this ledger appends without an authorized_by, so
 #: under enforcement each is signed (twin_custody.nameless_row). A decision is
-#: not one of them: DECISION_ATTESTATION_RECORD_KIND says where that begins.
+#: not one of them: DECISION_ATTESTATION_RECORD_KIND says where that begins,
+#: and BINDING_ATTESTATION_RECORD_KIND says it for a cassette binding.
 ALWAYS_NAMED_KINDS: tuple = (
     "decision_supersession", "human_selection", "contract_approval",
     "regulatory_cassette_inserted", "regulatory_cassette_removed",
     FLOOR_POLICY_RECORD_KIND, REVIEWER_REVOCATION_RECORD_KIND,
     CUSTODIAN_CHECKPOINT_RECORD_KIND, ANCHOR_RESEAL_RECORD_KIND,
-    DECISION_ATTESTATION_RECORD_KIND,
+    DECISION_ATTESTATION_RECORD_KIND, BINDING_ATTESTATION_RECORD_KIND,
 ) + BAR_RECORD_KINDS
 
 CONTRACT_CANONICAL_FIELDS: Dict[str, tuple] = {
@@ -225,6 +231,7 @@ CONTRACT_CANONICAL_FIELDS: Dict[str, tuple] = {
     ANCHOR_RESEAL_RECORD_KIND: ("found", "old_anchor_sha256", "old_head", "old_entries",
                                 "entries_found", "why", "resealed_at"),
     DECISION_ATTESTATION_RECORD_KIND: ("required_from",),
+    BINDING_ATTESTATION_RECORD_KIND: ("required_from",),
 }
 
 # Which contract kinds carry a finding body (stored in decision_output and
