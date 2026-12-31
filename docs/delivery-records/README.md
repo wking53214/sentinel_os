@@ -27,6 +27,7 @@ How to read them:
 | [`APPLY_compliance_reverification_2026_12_11.md`](APPLY_compliance_reverification_2026_12_11.md) | COMPLIANCE.md re-verified and its stamp moved (2026-12-11) |
 | [`APPLY_connect_production_switch.md`](APPLY_connect_production_switch.md) | Connect the container to the production switch |
 | [`APPLY_conservation_evidence_guard.md`](APPLY_conservation_evidence_guard.md) | The conservation boundary on the current Conservation_Kernel |
+| [`APPLY_correction_job_ids.md`](APPLY_correction_job_ids.md) | A correction seals the job id it was recorded for, so the customer can match it to a submission |
 | [`APPLY_custodian_checkpoints.md`](APPLY_custodian_checkpoints.md) | Per-customer custodian log chains and checkpoints kept outside the custodian |
 | [`APPLY_custodian_enrollment.md`](APPLY_custodian_enrollment.md) | Authenticated enrollment, key change and revocation at the custodian |
 | [`APPLY_customer_key_declaration.md`](APPLY_customer_key_declaration.md) | The customer's own key declaration, probe checks production cannot skip, the two Gate 2 claims |

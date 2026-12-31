@@ -383,6 +383,10 @@ def gate_outcome_of(output: Dict[str, Any]) -> str:
 #: declaration_fault. Rows without it were written before, and every reader
 #: keeps reading them as it always has.
 DECISION_READING_KEY = "decision_reading"
+#: The queue job a decision was recorded for, stamped into the hashed output by
+#: the ledger when the row would otherwise not say: on a correction, and on a
+#: decision whose job id is not its episode_id.
+SUBMISSION_JOB_ID_KEY = "submission_job_id"
 DECISION_READING_GATE = "cns_gate"
 
 

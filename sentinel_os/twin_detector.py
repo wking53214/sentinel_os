@@ -31,8 +31,8 @@ Per-entry verdicts (DAP-6.2):
               Sub-cause records whether the entry exists on the primary
               (withheld/lagging ship) or nowhere at all (dropped before the
               ledger -- gravest). A submitted correction whose episode has a
-              correction on the primary is correction_not_identified: no row
-              says which submission it records.
+              correction on the primary that does not say which submission it
+              records (an older row) is correction_not_identified.
 Plus:
   PENDING  -- absent but younger than the replica's max-lag SLA; not a verdict.
               The age is the primary's word, so a row dated further ahead than
@@ -114,20 +114,23 @@ _CORRECTION_JOB_ID = re.compile(r"(.+)\.correction\.[0-9a-f]{64}", re.DOTALL)
 
 def fetch_primary_feed(feed_dsn: str) -> List[Dict[str, Any]]:
     """`call_sid` is the id of the job a row answers for: the column, or for a
-    first decision that has none its episode_id (twin_custody.hashed_job_id).
-    `corrects` is the episode_id a correction was recorded under."""
+    decision that has none what twin_custody.hashed_job_id reads. `corrects` is
+    the episode_id of a correction that does not say which job it records."""
     conn = psycopg2.connect(feed_dsn)
     try:
         with conn.cursor() as cur:
             cur.execute("""SELECT id,
                                   COALESCE(call_sid, CASE
                                       WHEN record_kind = 'governance_decision'
-                                           AND replaces_hash IS NULL
-                                      THEN input_data->>'episode_id' END),
+                                      THEN COALESCE(
+                                          NULLIF(decision_output->>'submission_job_id', ''),
+                                          CASE WHEN replaces_hash IS NULL
+                                               THEN input_data->>'episode_id' END) END),
                                   previous_hash, current_hash,
                                   EXTRACT(EPOCH FROM timestamp), cassette_snapshot,
                                   CASE WHEN record_kind = 'governance_decision'
                                             AND replaces_hash IS NOT NULL
+                                            AND decision_output->>'submission_job_id' IS NULL
                                        THEN input_data->>'episode_id' END
                            FROM ledger_entries ORDER BY id ASC""")
             return [{"id": int(r[0]), "call_sid": r[1], "previous_hash": r[2],
@@ -389,9 +392,9 @@ def run_detection(replica_entries: List[Dict[str, Any]],
                 target.append({"sid": sid, "sub": "present_on_primary_not_replica",
                                "icc": True, "age_s": round(age, 3)})
         else:
-            # A correction's row does not say which submission it records. When
-            # the primary shows one for the episode, say that, not "dropped";
-            # it stays a finding, since this one may be the one that was.
+            # An older correction's row does not say which submission it records.
+            # When the primary shows one for the episode, say that, not
+            # "dropped"; it stays a finding, since this one may be the one that was.
             correction = _CORRECTION_JOB_ID.fullmatch(str(sid))
             target.append({"sid": sid,
                            "sub": ("correction_not_identified"

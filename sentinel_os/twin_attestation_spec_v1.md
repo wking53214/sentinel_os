@@ -163,7 +163,7 @@ A regulator verifies the log by (a) walking the chain — each `prev_hash` equal
 
 ## 6. Divergence detection and verdicts (DAP-6)
 
-Detection runs entirely on customer-side inputs: the replica (via receiver API), the **primary hash feed** (a read-only credential exposing `id, call_sid, previous_hash, current_hash, timestamp`, and for a decision with no `call_sid` the `episode_id` in its `input_data`, which is its job id — hashes and identifiers, never an operator-authored verdict), the customer's **submission record** (§6.4), and optionally decryption authority for deep verification.
+Detection runs entirely on customer-side inputs: the replica (via receiver API), the **primary hash feed** (a read-only credential exposing `id, call_sid, previous_hash, current_hash, timestamp`, and for a decision with no `call_sid` the `submission_job_id` in its `decision_output` or else the `episode_id` in its `input_data`, which is its job id — hashes and identifiers, never an operator-authored verdict), the customer's **submission record** (§6.4), and optionally decryption authority for deep verification.
 
 ### 6.1 The covered window — how a witness is scoped
 
@@ -191,7 +191,7 @@ Evaluated over the scoped feed:
 - **MISSING** — expected within the window but absent from the replica after the SLA. Sub-cause:
   - `present_on_primary_not_replica` — the row exists on the primary (withheld or lagging ship).
   - `absent_everywhere` — from the ICC: the customer submitted it, the primary never shows it (dropped before the ledger — the gravest case).
-  - `correction_not_identified`: from the ICC: the submission is a declared correction, and the primary holds a correction of that episode but no row says which submission it records (§6.4).
+  - `correction_not_identified`: from the ICC: the submission is a declared correction, and the primary holds a correction of that episode that does not say which submission it records, which is how corrections were written before December 31, 2026 (§6.4).
 
 Plus two non-verdict / anomaly classes:
 
@@ -211,7 +211,7 @@ For each submission-record entry whose `sid` is not on the replica:
 - if the `sid` **is** on the primary feed → `present_on_primary_not_replica` (a ship/replication gap),
 - if the `sid` is **not** on the primary feed → `absent_everywhere` (dropped before the ledger). The whole feed is read for this, not only the window.
 
-**Which id a row answers for.** The `call_sid` in its hashed body, or, for a first governance decision that has none, its `episode_id`, which is the job id the ingress returned. Events, refused writes and corrections that name the same episode do not answer for it. A correction's job id is `{episode_id}.correction.{digest}` and is not on the ledger, so a submitted correction is always reported: as `correction_not_identified` when the primary holds a correction of that episode, as `absent_everywhere` when it holds none. The check is on ids, not content: a changed resubmission accepted under an id already recorded is not told apart from the first.
+**Which id a row answers for.** The `call_sid` in its hashed body. For a governance decision that has none: the `submission_job_id` in its hashed output, which the ledger seals on every correction and on any decision whose job id is not its `episode_id`; or else, on a first decision, the `episode_id`, which is the job id the ingress returned. Events and refused writes that name the same episode do not answer for it. A correction with no `submission_job_id` (written before December 31, 2026) answers for nothing: a submitted correction that matches no row is `correction_not_identified` when the primary holds such a row for that episode, and `absent_everywhere` when it holds none. A submission that was accepted and then refused by the worker, or a correction that changes nothing, has no decision row of its own and is reported; its job status says why. The check is on ids, not content: a changed resubmission accepted under an id already recorded is not told apart from the first.
 
 Age vs SLA decides PENDING vs MISSING as elsewhere, and the age is the submission record's own: a row the feed calls young does not excuse a submission older than the SLA. The replica's `sid` travels in the clear and no hash covers it, so with deep verification a row answers for a submission only through the job id its hash covers; without a key the clear value is all there is, and a relabelled row is not caught. The ICC is what lets a customer state "every call I accepted is accounted for" rather than only "the ledger I was shown is internally consistent." Verified by `test_forced_omission_caught_by_icc`, including the `absent_everywhere` (ghost submission) case.
 
