@@ -9,6 +9,8 @@ from there on one with no name or no signature is not one it wrote.
 Requires a live Postgres (PG_CONFIG in Tests/conftest.py) whose user may create databases.
 """
 
+import logging
+
 import pytest
 
 import twin_custody as tc
@@ -117,3 +119,74 @@ def test_a_marker_added_by_hand_does_not_stand_in_for_the_real_one(world):  # no
     markers = _of(run, BINDING_ATTESTATION_RECORD_KIND)
     assert [tc.verify_row_attestation(m, KEY)[0] for m in markers] == [
         att.STATUS_INVALID, att.STATUS_OK]
+
+
+def _signed_by(key, digest="0" * 64):
+    return {"authorized_by": BINDING_SERVICE,
+            "authorized_by_sig": f"abv3.{att.key_fingerprint(key)}.{digest}"}
+
+
+@pytest.mark.parametrize("changes", [
+    {}, {"authorized_by": BINDING_SERVICE}, _signed_by(KEY),
+    {"authorized_by": BINDING_SERVICE, "authorized_by_sig": "0" * 64}],
+    ids=["nameless", "unsigned", "wrong_signature", "wrong_old_style_signature"])
+def test_a_label_claimed_by_someone_else_does_not_stop_the_service(world, caplog, changes):  # noqa: F811
+    open_ledger, run, _ = world
+    ledger = open_ledger()
+    ledger.bind_cassette_version("mortgage:now:1.0.0", MINE, MINE)
+    forged = _forge(run, **changes)
+    with caplog.at_level(logging.ERROR):
+        assert ledger.bind_cassette_version(LABEL, MINE, MINE)["status"] == "created"
+    assert f"cassette binding {forged} for {LABEL} was not written by this ledger" in caplog.text
+    # The real one now holds, against changed content too, and is not written again.
+    assert ledger.bind_cassette_version(LABEL, MINE, MINE)["status"] == "exists"
+    with pytest.raises(ValueError, match="binding conflict"):
+        ledger.bind_cassette_version(LABEL, THEIRS, THEIRS)
+    # The forged one stays on the chain and stays reported.
+    violations = ledger.verify_chain(mode="audit")["violations"]
+    assert len(violations) == 1 and violations[0].startswith(f"Entry {forged}: ")
+
+
+def test_a_forged_claim_cannot_vouch_for_the_forgers_content(world):  # noqa: F811
+    open_ledger, run, _ = world
+    ledger = open_ledger()
+    ledger.bind_cassette_version("mortgage:now:1.0.0", MINE, MINE)
+    _forge(run)
+    assert ledger.bind_cassette_version(LABEL, THEIRS, THEIRS)["status"] == "created", (
+        "matching content is bound by a row of the ledger's own, not by the forged one")
+    assert _of(run, "cassette_binding")[-1]["authorized_by"] == BINDING_SERVICE
+
+
+def test_a_key_not_held_here_stops_the_service_and_says_what_to_do(world):  # noqa: F811
+    open_ledger, run, _ = world
+    ledger = open_ledger()
+    ledger.bind_cassette_version("mortgage:now:1.0.0", MINE, MINE)
+    _forge(run, **_signed_by(b"a key nobody here holds, 32 bytes"))
+    with pytest.raises(ValueError, match="signed by a key this ledger does not hold"):
+        ledger.bind_cassette_version(LABEL, MINE, MINE)
+
+
+@pytest.mark.parametrize("where", [att.ENV_KEYS_PREVIOUS, att.ENV_KEYS_RETIRED, None])
+def test_a_rotated_key_never_frees_a_label_for_changed_content(world, monkeypatch, where):  # noqa: F811
+    open_ledger, run, _ = world
+    monkeypatch.delenv(tc.HEAD_ANCHOR_ENV)     # which would stop the unlisted case first
+    open_ledger().bind_cassette_version(LABEL, MINE, MINE)
+    monkeypatch.setenv(att.ENV_KEY, "another-key-of-at-least-thirty-two-bytes")
+    if where:
+        monkeypatch.setenv(where, _KEY)
+    ledger = open_ledger()
+    with pytest.raises(ValueError, match="binding conflict"):
+        ledger.bind_cassette_version(LABEL, THEIRS, THEIRS)
+    assert ledger.bind_cassette_version(LABEL, MINE, MINE)["status"] == "exists"
+    assert len(_of(run, "cassette_binding")) == 1
+
+
+def test_a_signature_copied_from_a_real_binding_does_not_claim_a_label(world):  # noqa: F811
+    open_ledger, run, _ = world
+    ledger = open_ledger()
+    ledger.bind_cassette_version("mortgage:now:1.0.0", MINE, MINE)
+    [real] = _of(run, "cassette_binding")
+    copied = {**real, "cassette_version": LABEL, "cassette_hash": THEIRS}
+    copied["current_hash"] = tc.recompute_current_hash(copied)
+    _insert(run, copied)
+    assert ledger.bind_cassette_version(LABEL, MINE, MINE)["status"] == "created"

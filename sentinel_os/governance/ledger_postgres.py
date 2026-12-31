@@ -7,6 +7,7 @@ Replaces LocalDiskAdapter with real database: transactions, durability, ACID
 import dataclasses
 import json
 import hashlib
+import logging
 import math
 import os
 from canonical_fields import (CONTRACT_CANONICAL_FIELDS,
@@ -47,7 +48,9 @@ from .evidence_floor import UNEVIDENCED as EVIDENCE_FLOOR_UNEVIDENCED, evidence_
 from .strictness_floor import DOWNGRADED as STRICTNESS_FLOOR_DOWNGRADED, strictness_floor_findings
 from .authorized_by_attestation import (
     SIGNATURE_FIELD as _AUTHORIZED_BY_SIG_FIELD,
+    STATUS_ABSENT as _ATT_STATUS_ABSENT,
     STATUS_INVALID as _ATT_STATUS_INVALID,
+    STATUS_UNATTESTED as _ATT_STATUS_UNATTESTED,
     STATUS_RETIRED_KEY as _ATT_STATUS_RETIRED_KEY,
     STATUS_UNKNOWN_KEY as _ATT_STATUS_UNKNOWN_KEY,
     attestation_key,
@@ -68,6 +71,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from psycopg2.pool import SimpleConnectionPool
 import psycopg2.errors
+
+_log = logging.getLogger(__name__)
 
 #: Who a cassette binding names when its caller names no one: this program. The
 #: harness could pass its own service name, but its source is in every
@@ -2366,6 +2371,33 @@ class PostgreSQLLedger:
         finally:
             self.pool.putconn(conn)
 
+    def _standing_binding(self, cursor, cassette_version: str
+                          ) -> Tuple[Optional[Dict[str, Any]], bool]:
+        """The binding that holds for a version, and whether its signing key is
+        unknown here: the first one, leaving out any that this ledger provably
+        did not write.
+
+        Provably: it comes after signing began, and it has no name, no
+        signature, or a signature a held key contradicts. Counting one would let
+        whoever may insert a row claim a label and keep the service from
+        starting. A key not held here proves nothing (it may be ours, rotated
+        out and not listed), and leaving out a real binding would let changed
+        content take its label, so that row still counts. A row left out stays
+        on the chain, and verify_chain reports it for good.
+        """
+        signed_from = self._bindings_signed_from(cursor)
+        keys = attestation_keyset()
+        for row in self._rows_of_kind(cursor, "cassette_binding", cassette_version):
+            status = verify_row_attestation(row, keys)[0]
+            if (signed_from is not None and row["id"] > signed_from
+                    and status in (_ATT_STATUS_ABSENT, _ATT_STATUS_UNATTESTED, _ATT_STATUS_INVALID)):
+                _log.error("SECURITY: cassette binding %s for %s was not written by this ledger "
+                           "(%s) and is not counted; run verify_chain", row["id"],
+                           cassette_version, status)
+                continue
+            return row, status == _ATT_STATUS_UNKNOWN_KEY
+        return None, False
+
     def bind_cassette_version(self, cassette_version: str, cassette_hash: str,
                               cassette_code_hash: Optional[str] = None,
                               authorized_by: Optional[str] = None) -> Dict[str, Any]:
@@ -2412,15 +2444,11 @@ class PostgreSQLLedger:
             cursor.execute("SELECT pg_advisory_xact_lock(hashtext('ledger_entries'))")
 
             # Existing binding for this version?
-            cursor.execute("""
-                SELECT cassette_hash, cassette_code_hash, current_hash
-                FROM ledger_entries
-                WHERE record_kind = 'cassette_binding' AND cassette_version = %s
-                ORDER BY id ASC LIMIT 1
-            """, (cassette_version,))
-            existing = cursor.fetchone()
+            existing, unknown_key = self._standing_binding(cursor, cassette_version)
             if existing is not None:
-                ex_hash, ex_code_hash, ex_current = existing
+                ex_hash, ex_code_hash, ex_current = (
+                    existing["cassette_hash"], existing["cassette_code_hash"],
+                    existing["current_hash"])
                 # Content-mismatch tripwire: same label, different content.
                 # Code-hash floor: once a version is bound WITH a code hash,
                 # a later load that presents none is a conflict too. It used
@@ -2440,6 +2468,10 @@ class PostgreSQLLedger:
                         f"cassette_hash={cassette_hash} code_hash={cassette_code_hash}. "
                         "A version string is a content commitment -- changed content "
                         "requires a new version, not a silent re-bind."
+                        + (f" Entry {existing['id']} is signed by a key this ledger does not "
+                           "hold. If the key was yours, add it to the previous or retired "
+                           "keys; if not, the row was not written here: keep it as evidence "
+                           "and use a new version." if unknown_key else "")
                     )
                 conn.commit()
                 return {
