@@ -440,6 +440,9 @@ def jsonb_stored_form(value: Any, field: str) -> Any:
 
 BAR_PINNED_KEYS_ENV = "ICEBERG_BAR_PINNED_KEYS"
 
+# How long a start waits for other starts and appends to finish before it says so and stops.
+BOOT_LOCK_WAIT_S = 60.0
+
 
 def bar_pinned_keys(counterparty: str) -> Dict[str, Any]:
     """The signer and twin public keys, the genesis reviewer roster and the
@@ -629,11 +632,20 @@ class PostgreSQLLedger:
         if _options:
             _limits["options"] = " ".join(_options)
         # Start-up checks run as the runtime account too, on one connection of
-        # its own: without the query limit, so a boot may wait its turn.
+        # its own: without the query limit, so a boot may wait its turn, but
+        # not for ever. Any session of the runtime account can hold the append
+        # lock, and a start that hangs says nothing to anybody.
         self._open_as_runtime(host, port, dbname, runtime_user, runtime_password,
+                              options=f"-c lock_timeout={int(BOOT_LOCK_WAIT_S * 1000)}",
                               **{k: v for k, v in _limits.items() if k == "connect_timeout"})
         try:
             self._start_as_runtime(runtime_user, dbname, provisioned_here=owner_login)
+        except psycopg2.errors.LockNotAvailable as exc:
+            raise RuntimeError(
+                f"Another session has held a lock this start needs for {BOOT_LOCK_WAIT_S:g} seconds, so "
+                f"every append waits for it too. Refusing to start. {self._lock_holders()} A new "
+                f"password does not end a session that is open: as the owner, look at it in "
+                f"pg_stat_activity and end it with pg_terminate_backend.") from exc
         finally:
             self.pool.closeall()
 
@@ -1473,6 +1485,30 @@ class PostgreSQLLedger:
             self.pool.putconn(conn)
 
     # ---- the external head anchor (TACK Layer 5, step 2.6) ----
+
+    def _lock_holders(self) -> str:
+        """Who holds the two locks a start waits for, as far as this account
+        may see. For a message; it never raises."""
+        try:
+            conn = self.pool.getconn()
+            try:
+                conn.rollback()
+                cursor = conn.cursor()
+                # hashtext() is 32 bits wide: sign-extended into the high half, itself in the low half
+                cursor.execute("""
+                    SELECT DISTINCT pid FROM pg_locks WHERE locktype = 'advisory' AND granted
+                       AND pid <> pg_backend_pid() AND objsubid = 1
+                       AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                       AND objid::bigint IN (hashtext('ledger_entries')::bigint & 4294967295,
+                                             hashtext('ledger_anchor_boot')::bigint & 4294967295)
+                    ORDER BY pid""")
+                held_by = [str(row[0]) for row in cursor.fetchall()]
+                conn.rollback()
+            finally:
+                self.pool.putconn(conn)
+            return f"Held by database process {', '.join(held_by)}." if held_by else "It has since been released."
+        except Exception:
+            return "Who holds it could not be read."
 
     def _boot_anchor_lock(self, function: str) -> None:
         conn = self.pool.getconn()
