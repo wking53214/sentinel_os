@@ -43,7 +43,8 @@ from cns.gate import subject_digest as cns_subject_digest
 import os as _os_for_anchor  # noqa: E402  (aliased below; see _head_anchor_path)
 from twin_custody import (CustodyError, HEAD_ANCHOR_ENV, SHIPPED_COLUMNS, binding_downgrade,
                           check_anchored_position, check_head_anchor,
-                          nameless_row, read_head_anchor, recompute_current_hash, unsigned_binding,
+                          nameless_row, read_head_anchor, recompute_current_hash,
+                          shared_key_after_signet, unsigned_binding,
                           unsigned_decision, unsigned_evidence, verify_gate_record,
                           verify_row_attestation, write_head_anchor)
 from .human_selection_v1 import HUMAN_SELECTIONS
@@ -66,7 +67,9 @@ from .authorized_by_attestation import (
     dev_override_set as _attestation_dev_override_set,
     ENV_DEV_OVERRIDE as _ATT_ENV_DEV_OVERRIDE,
     enforcement_required,
+    SignetKey,
     sign_authorized_by,
+    signed_by_signet,
     verify_authorized_by_signature,
     content_prehash as _content_prehash,
     key_fingerprint as _key_fingerprint,
@@ -545,7 +548,10 @@ class PostgreSQLLedger:
         # no default or fallback key (D4). A signing system with a publicly
         # known key provides no security while appearing to, so refuse to
         # start rather than proceed with enforcement that cannot be honoured.
-        if enforcement_required() and attestation_key() is None:
+        # A read-only process that holds SIGNET's registry needs no key: it
+        # signs nothing, and the registry is all it takes to check.
+        if (enforcement_required() and attestation_key() is None
+                and not (read_only and attestation_keyset().signet)):
             raise RuntimeError(
                 "authorized_by attestation is enforced by default "
                 "(ICEBERG_LEDGER_ATTESTATION_DEV_OVERRIDE is the only opt-out) but "
@@ -868,9 +874,9 @@ class PostgreSQLLedger:
         cursor.execute("""
             SELECT column_name FROM information_schema.columns
             WHERE table_schema = 'public' AND table_name = 'ledger_entries'
-              AND ((column_name = 'authorized_by_sig' AND character_maximum_length < 96)
+              AND ((column_name = 'authorized_by_sig' AND character_maximum_length < %s)
                 OR (column_name = 'timestamp' AND data_type = 'timestamp without time zone'))
-        """)
+        """, (160 if isinstance(attestation_key(), SignetKey) else 96,))
         gaps += [f"column {row[0]} still has an older type" for row in cursor.fetchall()]
         cursor.execute("""
             SELECT 1 FROM pg_index
@@ -1214,8 +1220,9 @@ class PostgreSQLLedger:
             # row written while no ICEBERG_LEDGER_ATTESTATION_KEY is
             # configured -- keep NULL here and hash byte-identically to what
             # they hashed at write time (an absent optional field is omitted
-            # from the canonical form). VARCHAR(96) holds the v2 signature
-            # envelope "abv2.<16-hex keyfp>.<64-hex digest>" (~86 chars) that
+            # from the canonical form). VARCHAR(160) holds SIGNET's envelope,
+            # "abv4.<key id, up to 64>.<86 base64url>" (up to 156 chars), and
+            # the v2 one, "abv2.<16-hex keyfp>.<64-hex digest>" (~86), that
             # carries the signing key's fingerprint for rotation; a legacy
             # bare 64-hex digest still fits and still verifies. No index: this
             # column is read back alongside the row it attests, and the
@@ -1224,10 +1231,11 @@ class PostgreSQLLedger:
             if "authorized_by_sig" not in existing_columns:
                 cursor.execute("""
                     ALTER TABLE ledger_entries
-                        ADD COLUMN IF NOT EXISTS authorized_by_sig VARCHAR(96);
+                        ADD COLUMN IF NOT EXISTS authorized_by_sig VARCHAR(160);
                 """)
             else:
-                # A ledger created before v2 has this column at VARCHAR(64).
+                # A ledger created before v2 has this column at VARCHAR(64),
+                # and one created before SIGNET's form at VARCHAR(96).
                 # Widening a varchar is a catalog-only change in PG 9.2+ (no
                 # table rewrite); guarded on the current length so a normal
                 # boot never issues the ALTER. Existing 64-char bare digests
@@ -1238,10 +1246,10 @@ class PostgreSQLLedger:
                     "AND column_name = 'authorized_by_sig';"
                 )
                 _abs_len = cursor.fetchone()
-                if _abs_len and _abs_len[0] is not None and _abs_len[0] < 96:
+                if _abs_len and _abs_len[0] is not None and _abs_len[0] < 160:
                     cursor.execute(
                         "ALTER TABLE ledger_entries "
-                        "ALTER COLUMN authorized_by_sig TYPE VARCHAR(96);"
+                        "ALTER COLUMN authorized_by_sig TYPE VARCHAR(160);"
                     )
             # TACK Layer 5 verdict receipts: two hashed columns, both entering
             # the canonical form through OPTIONAL_HASHED_FIELDS. Nullable, no
@@ -1485,7 +1493,7 @@ class PostgreSQLLedger:
         path = self._head_anchor_path()
         if not path:
             return
-        if attestation_key() is None:
+        if attestation_key() is None and not (self._read_only and attestation_keyset().signet):
             raise RuntimeError(
                 f"{HEAD_ANCHOR_ENV} is set but no ICEBERG_LEDGER_ATTESTATION_KEY "
                 f"is configured; the head anchor is signed with that key and an "
@@ -1570,9 +1578,11 @@ class PostgreSQLLedger:
         count, last_id, last_hash, sealed_id, sealed_hash = cursor.fetchone()
         last = {"id": last_id, "current_hash": last_hash} if count else None
         if anchor is not None and problem is None:
+            keys = attestation_keyset()
             failing = check_anchored_position(
-                anchor, attestation_keyset(), int(count), last,
-                lambda _n: {"id": sealed_id, "current_hash": sealed_hash})
+                anchor, keys, int(count), last,
+                lambda _n: {"id": sealed_id, "current_hash": sealed_hash},
+                self._signet_from(cursor, keys))
             problem = failing[2] if failing else None
         elif anchor is None and problem.startswith("there is no anchor file"):
             if not before_write:
@@ -1817,6 +1827,37 @@ class PostgreSQLLedger:
             (record_kind, cassette_version, cassette_version))
         return [dict(zip(SHIPPED_COLUMNS, values)) for values in cursor.fetchall()]
 
+    def _signet_from(self, cursor, keys) -> Optional[int]:
+        """twin_custody.signet_switch_row, asked of the database. Kept once
+        found: rows are never changed, so the answer does not move."""
+        found = getattr(self, "_signet_switch", None)
+        if found is not None or keys.signet is None:
+            return found
+        after = 0
+        while True:
+            cursor.execute(
+                f"SELECT {', '.join(SHIPPED_COLUMNS)} FROM ledger_entries "  # nosec B608 (fixed names)
+                "WHERE id > %s AND authorized_by_sig LIKE 'abv4.%%' ORDER BY id LIMIT 1", (after,))
+            values = cursor.fetchone()
+            if values is None:
+                return None
+            row = dict(zip(SHIPPED_COLUMNS, values))
+            if _checked_signature(row, keys)[0] == _SEED_STATUS_OK:
+                self._signet_switch = row["id"]
+                return row["id"]
+            after = row["id"]
+
+    def _checked_here(self, cursor, row: Dict[str, Any], keys) -> Tuple[str, Optional[str]]:
+        """_checked_signature, and INVALID for a row signed with the shared key
+        after SIGNET took over (twin_custody.shared_key_after_signet)."""
+        status, detail = _checked_signature(row, keys)
+        if keys.signet is not None:
+            switch = self._signet_from(cursor, keys)
+            late = switch is not None and row["id"] > switch and shared_key_after_signet(row, switch)
+            if late:
+                return _ATT_STATUS_INVALID, late
+        return status, detail
+
     def _bindings_signed_from(self, cursor) -> Optional[int]:
         return self._signed_from(cursor, BINDING_ATTESTATION_RECORD_KIND)
 
@@ -1826,7 +1867,7 @@ class PostgreSQLLedger:
         tell, and then every row the marker is about counts as it always did."""
         keys = attestation_keyset()
         return next((row["id"] for row in self._rows_of_kind(cursor, marker_kind)
-                     if _checked_signature(row, keys)[0]
+                     if self._checked_here(cursor, row, keys)[0]
                      in (_SEED_STATUS_OK, _ATT_STATUS_RETIRED_KEY)), None)
 
     def record_floor_policy(self, floor: str, level: str,
@@ -2202,8 +2243,14 @@ class PostgreSQLLedger:
     def _authorized_by_sig(self, authorized_by: Optional[str],
                            previous_hash: str,
                            record_kind: str,
-                           content_prehash: Optional[str] = None) -> Optional[str]:
+                           content_prehash: Optional[str] = None,
+                           entry: Optional[Dict[str, Any]] = None) -> Optional[str]:
         """Compute the keyed attestation for a row's authorized_by claim.
+
+        ``entry`` is the row's canonical entry, complete but for the
+        signature, from a writer whose shared-key form covers the name
+        alone. SIGNET signs every row over its content, so for SIGNET the
+        pre-hash is taken from it; with a shared key it changes nothing.
 
         Returns the hex HMAC (a component holding ICEBERG_LEDGER_ATTESTATION_KEY
         wrote this claim and it has not changed since) or None when there is
@@ -2220,8 +2267,11 @@ class PostgreSQLLedger:
         NOT verify that the named party holds the authority claimed -- see
         governance/authorized_by_attestation.py.
         """
+        key = attestation_key()
+        if content_prehash is None and entry is not None and isinstance(key, SignetKey):
+            content_prehash = _content_prehash(entry)
         sig = sign_authorized_by(authorized_by, previous_hash, record_kind,
-                                 attestation_key(), content_prehash)
+                                 key, content_prehash)
         if authorized_by and enforcement_required() and not sig:
             raise RuntimeError(
                 f"authorized_by attestation enforcement is on but no signature "
@@ -2765,7 +2815,7 @@ class PostgreSQLLedger:
         signed_from = self._bindings_signed_from(cursor)
         keys = attestation_keyset()
         for row in self._rows_of_kind(cursor, "cassette_binding", cassette_version):
-            status = _checked_signature(row, keys)[0]
+            status = self._checked_here(cursor, row, keys)[0]
             if (signed_from is not None and row["id"] > signed_from
                     and status in (_ATT_STATUS_ABSENT, _ATT_STATUS_UNATTESTED, _ATT_STATUS_INVALID)):
                 _log.error("SECURITY: cassette binding %s for %s was not written by this ledger "
@@ -2992,14 +3042,15 @@ class PostgreSQLLedger:
                 "regulation": str(regulation),
                 "previous_hash": previous_hash,
             }
-            authorized_by_sig = self._authorized_by_sig(
-                authorized_by, previous_hash, event)
             apply_optional_hashed_fields(canonical_entry, {
                 "cassette_hash": cassette_hash,
                 "cassette_code_hash": cassette_code_hash,
                 "authorized_by": authorized_by,
-                _AUTHORIZED_BY_SIG_FIELD: authorized_by_sig,
             })
+            authorized_by_sig = self._authorized_by_sig(
+                authorized_by, previous_hash, event, entry=canonical_entry)
+            apply_optional_hashed_fields(
+                canonical_entry, {_AUTHORIZED_BY_SIG_FIELD: authorized_by_sig})
             current_hash = hashlib.sha256(
                 json.dumps(canonical_entry, sort_keys=True, default=str).encode()
             ).hexdigest()
@@ -3244,12 +3295,13 @@ class PostgreSQLLedger:
                 "recommendation": recommendation,
                 "previous_hash": previous_hash,
             }
-            authorized_by_sig = self._authorized_by_sig(
-                authorized_by, previous_hash, "recommendation_shadow_run")
             apply_optional_hashed_fields(canonical_entry, {
                 "authorized_by": authorized_by,
-                _AUTHORIZED_BY_SIG_FIELD: authorized_by_sig,
             })
+            authorized_by_sig = self._authorized_by_sig(
+                authorized_by, previous_hash, "recommendation_shadow_run", entry=canonical_entry)
+            apply_optional_hashed_fields(
+                canonical_entry, {_AUTHORIZED_BY_SIG_FIELD: authorized_by_sig})
             current_hash = hashlib.sha256(
                 json.dumps(canonical_entry, sort_keys=True, default=str).encode()
             ).hexdigest()
@@ -3337,13 +3389,14 @@ class PostgreSQLLedger:
                 "score": score,
                 "previous_hash": previous_hash,
             }
-            authorized_by_sig = self._authorized_by_sig(
-                authorized_by, previous_hash, "recommendation_shadow_score")
             apply_optional_hashed_fields(canonical_entry, {
                 "authorized_by": authorized_by,
                 "shadow_run_hash": shadow_run_hash,
-                _AUTHORIZED_BY_SIG_FIELD: authorized_by_sig,
             })
+            authorized_by_sig = self._authorized_by_sig(
+                authorized_by, previous_hash, "recommendation_shadow_score", entry=canonical_entry)
+            apply_optional_hashed_fields(
+                canonical_entry, {_AUTHORIZED_BY_SIG_FIELD: authorized_by_sig})
             current_hash = hashlib.sha256(
                 json.dumps(canonical_entry, sort_keys=True, default=str).encode()
             ).hexdigest()
@@ -3446,13 +3499,14 @@ class PostgreSQLLedger:
                 "recommendation_shown": recommendation_shown,
                 "previous_hash": previous_hash,
             }
-            authorized_by_sig = self._authorized_by_sig(
-                selected_by, previous_hash, "human_selection")
             apply_optional_hashed_fields(canonical_entry, {
                 "authorized_by": selected_by,
                 "decision_hash": decision_hash,
-                _AUTHORIZED_BY_SIG_FIELD: authorized_by_sig,
             })
+            authorized_by_sig = self._authorized_by_sig(
+                selected_by, previous_hash, "human_selection", entry=canonical_entry)
+            apply_optional_hashed_fields(
+                canonical_entry, {_AUTHORIZED_BY_SIG_FIELD: authorized_by_sig})
             current_hash = hashlib.sha256(
                 json.dumps(canonical_entry, sort_keys=True, default=str).encode()
             ).hexdigest()
@@ -3644,13 +3698,14 @@ class PostgreSQLLedger:
                 "finding": finding,
                 "previous_hash": previous_hash,
             }
-            authorized_by_sig = self._authorized_by_sig(
-                authorized_by, previous_hash, "outcome_harm_event")
             apply_optional_hashed_fields(canonical_entry, {
                 "cassette_hash": cassette_hash,
                 "authorized_by": authorized_by,
-                _AUTHORIZED_BY_SIG_FIELD: authorized_by_sig,
             })
+            authorized_by_sig = self._authorized_by_sig(
+                authorized_by, previous_hash, "outcome_harm_event", entry=canonical_entry)
+            apply_optional_hashed_fields(
+                canonical_entry, {_AUTHORIZED_BY_SIG_FIELD: authorized_by_sig})
             current_hash = hashlib.sha256(
                 json.dumps(canonical_entry, sort_keys=True, default=str).encode()
             ).hexdigest()
@@ -4002,7 +4057,8 @@ class PostgreSQLLedger:
             })
             authorized_by_sig = self._authorized_by_sig(
                 authorized_by, previous_hash, record_kind,
-                content_prehash=_content_prehash(canonical_entry) if evidence else None)
+                content_prehash=_content_prehash(canonical_entry) if evidence else None,
+                entry=canonical_entry)
             apply_optional_hashed_fields(
                 canonical_entry, {_AUTHORIZED_BY_SIG_FIELD: authorized_by_sig})
             current_hash = hashlib.sha256(
@@ -4103,7 +4159,7 @@ class PostgreSQLLedger:
         out a real one would let data go. A new approval gets past a false one.
         """
         keys = attestation_keyset()
-        markers = [(row["id"], _checked_signature(row, keys)[0])
+        markers = [(row["id"], self._checked_here(cursor, row, keys)[0])
                    for row in self._rows_of_kind(cursor, EVIDENCE_ATTESTATION_RECORD_KIND)]
         ours = (_SEED_STATUS_OK, _ATT_STATUS_RETIRED_KEY)
         certain_from = min((i for i, status in markers if status in ours), default=None)
@@ -4126,7 +4182,7 @@ class PostgreSQLLedger:
             why = unsigned_evidence(row, signed_from)
             open_question = certain_from is None or row["id"] <= certain_from
             if not why:
-                status, detail = _checked_signature(row, keys)
+                status, detail = self._checked_here(cursor, row, keys)
                 if status == _SEED_STATUS_OK:
                     vouched.append(row)
                     continue
@@ -4289,13 +4345,14 @@ class PostgreSQLLedger:
             # supersedes_hash (the original's current_hash) + authorized_by enter
             # the hash via the shared contract, so the link and the authorizing
             # identity are both tamper-evident and recompute identically on the twin.
-            authorized_by_sig = self._authorized_by_sig(
-                authority, previous_hash, "decision_supersession")
             apply_optional_hashed_fields(canonical_entry, {
                 "supersedes_hash": orig_hash,
                 "authorized_by": authority,
-                _AUTHORIZED_BY_SIG_FIELD: authorized_by_sig,
             })
+            authorized_by_sig = self._authorized_by_sig(
+                authority, previous_hash, "decision_supersession", entry=canonical_entry)
+            apply_optional_hashed_fields(
+                canonical_entry, {_AUTHORIZED_BY_SIG_FIELD: authorized_by_sig})
             current_hash = hashlib.sha256(
                 json.dumps(canonical_entry, sort_keys=True, default=str).encode()
             ).hexdigest()
@@ -4697,6 +4754,7 @@ class PostgreSQLLedger:
             bindings_signed_from_row = None
             # evidence_attestation row seen: the same for contract and disclosure rows.
             evidence_signed_from_row = None
+            signet_from_row = None
             # First governance_decision carrying a subject_digest: from there
             # on an unbound decision is TRANSPLANTED (twin_custody.binding_downgrade).
             bound_from_row = None
@@ -5089,6 +5147,13 @@ class PostgreSQLLedger:
                                     or nameless_row(claim_row, policy_from_row))
                         if unsigned:
                             violations.append(f"Entry {row_id}: UNATTESTED ({unsigned})")
+                    late = shared_key_after_signet(
+                        {_AUTHORIZED_BY_SIG_FIELD: authorized_by_sig}, signet_from_row)
+                    if late:
+                        violations.append(f"Entry {row_id}: UNATTESTED ({late})")
+                    if (signet_from_row is None and not _att_keys.is_empty()
+                            and signed_by_signet(authorized_by_sig) and att_status == _SEED_STATUS_OK):
+                        signet_from_row = row_id
                     if record_kind == DECISION_ATTESTATION_RECORD_KIND and signed_from_row is None:
                         signed_from_row = row_id
                     if (record_kind == BINDING_ATTESTATION_RECORD_KIND
@@ -5115,7 +5180,7 @@ class PostgreSQLLedger:
                     anchor = read_head_anchor(anchor_path)
                     failing = check_head_anchor(
                         [{"id": r[0], "current_hash": r[3]} for r in rows],
-                        anchor, _att_keys)
+                        anchor, _att_keys, signet_from_row)
                 except CustodyError as exc:
                     failing = (None, "TRUNCATED", str(exc))
                 if failing is not None:

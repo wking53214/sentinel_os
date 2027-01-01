@@ -692,10 +692,10 @@ def test_upgrade_widens_authorized_by_sig_from_64_to_96(test_ledger, monkeypatch
     monkeypatch.setenv(ENV_KEY, _KEY_STR)
     upgraded = PostgreSQLLedger(**_PG)
     try:
-        assert _abs_column_len(_PG) == 96
-        # a second construction must NOT re-issue the ALTER (still 96, no error)
+        assert _abs_column_len(_PG) == 160
+        # a second construction must NOT re-issue the ALTER (still 160, no error)
         PostgreSQLLedger(**_PG).close()
-        assert _abs_column_len(_PG) == 96
+        assert _abs_column_len(_PG) == 160
         # and a v2 signature round-trips through the widened column
         assert upgraded.append_decision(
             _record(authorized_by="harness:production"),
