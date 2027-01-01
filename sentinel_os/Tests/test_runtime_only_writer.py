@@ -103,10 +103,11 @@ def _append(ledger):
 
 # --- the normal path ----------------------------------------------------------
 
-def test_a_writer_starts_and_works_with_the_runtime_account_only(db, tmp_path, monkeypatch):
+def test_a_writer_starts_and_works_with_the_runtime_account_only(db, tmp_path, monkeypatch, signs_through_signet):
     """In the production profile, with its anchor, and with no owner login."""
     name, run = db
     anchor = tmp_path / "ledger.anchor"
+    signs_through_signet()
     monkeypatch.setenv("FORTRESS_ENV", "production")
     monkeypatch.setenv(tc.HEAD_ANCHOR_ENV, str(anchor))
     monkeypatch.delenv("ICEBERG_LEDGER_CONSERVATION_DEV_OVERRIDE", raising=False)
@@ -203,8 +204,9 @@ def test_a_writer_does_not_start_on_a_server_that_refuses_writes(db):
     _open(name, read_only=True, append_policy_marker=False).close()
 
 
-def test_production_refuses_the_owner_login_used_or_only_held(db, tmp_path, monkeypatch):
+def test_production_refuses_the_owner_login_used_or_only_held(db, tmp_path, monkeypatch, signs_through_signet):
     name, _ = db
+    signs_through_signet()
     monkeypatch.setenv("FORTRESS_ENV", "production")
     monkeypatch.setenv(tc.HEAD_ANCHOR_ENV, str(tmp_path / "ledger.anchor"))
     monkeypatch.delenv("ICEBERG_LEDGER_CONSERVATION_DEV_OVERRIDE", raising=False)

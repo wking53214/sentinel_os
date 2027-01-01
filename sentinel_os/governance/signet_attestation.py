@@ -4,7 +4,8 @@ signet_attestation -- row signatures and the head anchor, signed by SIGNET.
 With the shared key (ICEBERG_LEDGER_ATTESTATION_KEY) the program that writes the ledger also holds the key that signs
 it, and everybody who can check a signature can make one. SIGNET (https://github.com/wking53214/SIGNET) is a separate
 program, under its own account, that holds the key and writes down every signature it makes. This module is the
-connection. It is off unless configured, and then the writer holds no key at all.
+connection. It is off unless configured, and then the writer holds no key at all. With FORTRESS_ENV=production a ledger
+that writes does not start without it.
 
 WHAT IT CHANGES
 
@@ -73,6 +74,14 @@ ROW_LABEL = b"sentinel-ledger-row/1 "
 HEAD_LABEL = b"sentinel-ledger-head/1 "
 PERSON_LABEL = b"sentinel-ledger-person/1 "
 FINGERPRINT_PREFIX = "signet:"
+
+#: What a ledger says when it is not set up the one way production accepts.
+REQUIRED_IN_PRODUCTION = (
+    f"Security Exception: a production profile (FORTRESS_ENV=production) signs its ledger through SIGNET and no other "
+    f"way. With a shared key, whoever can check a signature can make one, the writer included. Set {ENV_SOCKET}, "
+    f"{ENV_UID}, {ENV_REGISTRY}, {ENV_ROOT_KEY} and {ENV_MIN_VERSION} (the last three are enough to only read), and "
+    f"move a shared key this ledger has used to ICEBERG_LEDGER_ATTESTATION_KEYS_PREVIOUS. See DEPLOYMENT.md, Signing "
+    f"through SIGNET. Refusing to start.")
 
 #: The signer answers inside the ledger's append lock, so a writer waits at most this long for each signature.
 TIMEOUT_S = 5.0

@@ -31,8 +31,8 @@ Connection: POSTGRES_HOST/PORT/DB/USER (defaults localhost:5432
 iceberg/iceberg), POSTGRES_PASSWORD (the owner's), ICEBERG_LEDGER_RUNTIME_USER
 and ICEBERG_LEDGER_RUNTIME_PASSWORD (all three required, no default). In a
 production profile (FORTRESS_ENV=production) it refuses to run where the
-attestation key is set: one process holding both could rewrite the ledger and
-sign the result.
+attestation key or SIGNET's socket is set: one process holding both could rewrite
+the ledger and sign the result.
 
 Exit codes: 0 ready, 1 refused or failed, 2 wrong usage.
 """
@@ -46,10 +46,10 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
-# The current key, and the older ones a verifier still accepts.
+# The current key, the older ones a verifier still accepts, and the way to ask SIGNET for a signature.
 SIGNING_KEY_VARS = tuple(f"ICEBERG_LEDGER_ATTESTATION_{name}{suffix}"
                          for name in ("KEY", "KEYS_PREVIOUS", "KEYS_RETIRED")
-                         for suffix in ("", "_FILE"))
+                         for suffix in ("", "_FILE")) + ("ICEBERG_LEDGER_SIGNET_SOCKET",)
 
 # What provisioning can change, read from the catalogs as a set of sentences.
 _STATE = """
@@ -153,7 +153,7 @@ def main(argv=None) -> int:
     held = [name for name in SIGNING_KEY_VARS if os.environ.get(name)]
     if os.environ.get("FORTRESS_ENV") == "production" and held:
         ap.error(f"{' and '.join(held)} is set. In production the owner login and the "
-                 f"signing key never share a process; unset it and run this again")
+                 f"means to sign never share a process; unset it and run this again")
 
     from governance.ledger_locks import IMMUTABILITY_SQL
     from governance import readonly_account

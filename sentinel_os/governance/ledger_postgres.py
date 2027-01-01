@@ -60,7 +60,7 @@ from .lens_floor import UNSCREENED as LENS_FLOOR_UNSCREENED, lens_floor_findings
 from .evidence_floor import UNEVIDENCED as EVIDENCE_FLOOR_UNEVIDENCED, evidence_floor_findings
 from .strictness_floor import DOWNGRADED as STRICTNESS_FLOOR_DOWNGRADED, strictness_floor_findings
 from .counted_rows import COUNTED, NOT_OURS, SIGNED_BY, UNCHECKED, UNKNOWN_KEY, RowJudge, whole_rows
-from .signet_attestation import SignerUnavailable
+from .signet_attestation import REQUIRED_IN_PRODUCTION, SignerUnavailable
 from .authorized_by_attestation import (
     SIGNATURE_FIELD as _AUTHORIZED_BY_SIG_FIELD,
     STATUS_INVALID as _ATT_STATUS_INVALID,
@@ -572,6 +572,8 @@ class PostgreSQLLedger:
         # signs nothing, and the registry is all it takes to check.
         if (enforcement_required() and attestation_key() is None
                 and not (read_only and attestation_keyset().signet)):
+            if os.getenv("FORTRESS_ENV") == "production":
+                raise RuntimeError(REQUIRED_IN_PRODUCTION)
             raise RuntimeError(
                 "authorized_by attestation is enforced by default "
                 "(ICEBERG_LEDGER_ATTESTATION_DEV_OVERRIDE is the only opt-out) but "
@@ -624,6 +626,12 @@ class PostgreSQLLedger:
                     "the ledger" + ("" if owner_login else f" ({_held} is set)")
                     + f". Remove it and {HOW_TO_PROVISION}. Refusing to start."
                 )
+        # A production writer holds no key, so it cannot sign without SIGNET's
+        # own log showing it. A reader may still hold an old shared key, to
+        # check a ledger that was signed with one.
+        if (os.getenv("FORTRESS_ENV") == "production" and not read_only
+                and not isinstance(attestation_key(), SignetKey)):
+            raise RuntimeError(REQUIRED_IN_PRODUCTION)
         # Build the verification key set once at startup so a broken
         # ATTESTATION_KEYS_PREVIOUS / _RETIRED file (set but unreadable) fails
         # here, not silently on the first verify_chain. No-op when nothing is

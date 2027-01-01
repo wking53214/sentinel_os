@@ -65,11 +65,12 @@ def test_production_without_an_anchor_refuses_to_start(monkeypatch, anchor_value
         PostgreSQLLedger(**_NO_DATABASE)
 
 
-def test_production_with_an_anchor_starts_and_anchors_its_head(tmp_path, monkeypatch):
+def test_production_with_an_anchor_starts_and_anchors_its_head(tmp_path, monkeypatch, signs_through_signet):
     path = tmp_path / "ledger.anchor"
     _provisioned()
     monkeypatch.setenv("FORTRESS_ENV", "production")
     monkeypatch.setenv(HEAD_ANCHOR_ENV, str(path))
+    signs_through_signet()
     # A production profile refuses the dev override the suite's conftest sets.
     monkeypatch.delenv("ICEBERG_LEDGER_CONSERVATION_DEV_OVERRIDE", raising=False)
     ledger = PostgreSQLLedger(host=_PG["host"], port=_PG["port"], dbname=_PG["dbname"])
