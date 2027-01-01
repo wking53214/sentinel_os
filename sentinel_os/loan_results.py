@@ -248,7 +248,7 @@ def fetch_decisions(ledger_conn, loan_ids: Iterable[str]) -> Dict[str, List[Dict
     verdicts = judge_over(ledger_conn, rows)
     for row in rows:
         answer, why = verdicts[row["id"]]
-        loan_id = row["input_data"]["episode_id"]
+        loan_id = str(row["input_data"]["episode_id"])  # the database matched its text
         if answer == NOT_OURS:
             _log.error("SECURITY: decision row %s for %s is not counted (%s); run verify_ledger.py",
                        row["id"], loan_id, why)

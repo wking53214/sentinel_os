@@ -307,6 +307,40 @@ def test_false_control_rows_change_nothing(world, decided):  # noqa: F811
     assert ledger.get_human_selections() == [] and ledger.get_regulatory_cassette_history() == []
 
 
+@pytest.mark.parametrize("body", [None, {}])
+def test_a_control_row_with_no_body_stops_no_reader(world, decided, body):  # noqa: F811
+    """Signed with a made-up key, such a row is not thrown out by every reader, so each has to be able to read it."""
+    ledger = decided.ledger
+    for kind in ("floor_policy", "reviewer_revocation", "human_selection", "regulatory_cassette_removed",
+                 "custodian_checkpoint"):
+        _forge(world, kind, body, key=b"a key this ledger does not hold")
+    for floor in (fp.LENS_FLOOR, fp.STRICTNESS_FLOOR):
+        ledger.floor_enforced_since(floor)
+        assert ledger.floor_enforced_since(floor, certain=True) is None
+    assert ledger.revoked_reviewers("r:l:1") == [] and ledger.get_human_selections() == []
+    assert ledger.get_regulatory_cassette_history() == []
+    _decide(decided, "S-9")
+
+
+@pytest.mark.parametrize("odd", ["[" * 300 + "]" * 300, "1" * 5000])
+def test_a_finding_nobody_can_read_does_not_hide_the_others(world, decided, odd):  # noqa: F811
+    """Whoever is about to release a letter asks what was said about the decision. One unreadable row is one answer."""
+    ledger = decided.ledger
+    _, run, _ = world
+    row = {**dict.fromkeys(tc.SHIPPED_COLUMNS), "record_kind": "regulatory_disclosure", "current_hash": "e" * 64,
+           "previous_hash": _rows(run)[-1]["current_hash"],
+           "data": '{"subject": "S-1", "x": ' + odd + "}"}
+    bad = _insert_as_the_writer(world[0].dbname, row)
+    decision = ledger.latest_episode_decision_hash("S-1")
+    override = _insert_as_the_writer(world[0].dbname, {
+        **row, "record_kind": "human_selection", "current_hash": "d" * 64, "decision_hash": decision,
+        "data": '{"human_selection": "override", "x": ' + odd + "}"})
+    said = ledger.said_about_decision(decision, "S-1")
+    assert [r["id"] for r in said["disclosed"]][-1] == bad
+    assert [r["id"] for r in said["contested"]] == [override]
+    assert {r["signature"] for r in said["contested"] + said["disclosed"][-1:]} == {att.STATUS_INVALID}
+
+
 def test_a_false_bar_row_moves_no_head_and_stops_no_decision(world, monkeypatch):  # noqa: F811
     monkeypatch.setenv(BAR_PINNED_KEYS_ENV, json.dumps(PINNED))
     ledger = world[0]()
@@ -553,3 +587,79 @@ def test_a_digest_that_is_not_one_is_refused_before_it_is_written(world, decided
             input_data={"episode_id": "S-9"}, policy_parameters={"t": 1}, reasoning="r", output={"approved": True},
             authorized_by="sentinel_worker:mortgage"))
     assert len(_rows(world[1])) == before
+
+
+# -- every kind of row, every odd body, every reader ---------------------------------------------
+
+_KINDS = ("governance_decision", "cassette_binding", "regulatory_cassette_inserted", "regulatory_disclosure",
+          "outcome_harm_event", "contract_ingest", "contract_deletion", "decision_supersession",
+          "recommendation_shadow_run", "recommendation_shadow_score", "human_selection", "observed_event",
+          "attestation_policy", "floor_policy", "reviewer_revocation", "bar_notice", "bar_commitment", "bar_roster",
+          "custodian_checkpoint", "decision_attestation", "binding_attestation", "evidence_attestation",
+          "anchor_reseal", None)
+_FIELDS = ("subject", "episode_id", "bar_counterparty", "entry", "counterparty", "checkpoint", "lens_identity",
+           "reviewer", "floor", "level", "live_lenses", "kernel", "event_id", "received_at", "human_selection")
+_BODIES = ["null", "1.5", '"x"', "[1]", "{}", '{"n": ' + "1" * 5000 + "}",
+           *("{" + ", ".join(f'"{name}": {value}' for name in _FIELDS) + "}"
+             for value in ("null", "1.5", "[1]", "{}", '"S-1"', '"acme"'))]
+
+
+def _fill_with_odd_rows(world, key):  # noqa: F811
+    """One row for each kind, body and column, linked, hashed where that can be done, and signed if there is a key."""
+    previous, number = _rows(world[1])[-1]["current_hash"], 0
+    for kind in _KINDS:
+        for body in _BODIES:
+            for column in ("data", "input_data", "decision_output"):
+                number += 1
+                row = {**dict.fromkeys(tc.SHIPPED_COLUMNS), "record_kind": kind, "action_type": "x", "node": "mortgage",
+                       "reason": "forged", "cassette_version": "c:1", "data": {}, "previous_hash": previous,
+                       "input_data": {"n": number}, column: readable_json.readable_json(body)}
+                try:
+                    if key:
+                        row["authorized_by"] = "x"
+                        row["authorized_by_sig"] = att.sign_authorized_by(
+                            "x", previous, kind, key, tc.content_prehash_of(row))
+                    row["current_hash"] = tc.recompute_current_hash(row)
+                except AttributeError:  # this body has no canonical form
+                    row["current_hash"] = f"{number:064x}"
+                try:
+                    _insert_as_the_writer(world[0].dbname, {**row, column: body})
+                except psycopg2.errors.UniqueViolation:  # one decision for each episode
+                    continue
+                previous = row["current_hash"]
+
+
+@pytest.mark.parametrize("key", [None, b"a key this ledger does not hold"])
+def test_no_reader_stops_at_a_row_of_an_odd_shape(world, decided, raw, key, monkeypatch):  # noqa: F811
+    """One decision whose body was a bare number stopped verify_chain itself, and so the whole report."""
+    monkeypatch.setenv(BAR_PINNED_KEYS_ENV, json.dumps(PINNED))
+    ledger, run, anchor = decided.ledger, world[1], world[2]
+    decision = ledger.latest_episode_decision_hash("S-1")
+    honest = _rows(run)[-1]["id"]
+    _fill_with_odd_rows(world, key)
+
+    found = ledger.verify_chain(mode="audit")
+    sent = [json.loads(json.dumps(readable_json.writable_row(dict(r)), default=str)) for r in _rows(run)]
+    keys = att.KeySet(_KEY.encode())
+    first = int(found["violations"][0].split()[1].rstrip(":"))
+    assert first > honest
+    assert first == tc.verify_rows(sent, keys)[0]
+    assert first == verify_receipts.verify(sent, tc.read_head_anchor(str(anchor)), keys)[1]
+
+    assert [d["id"] for d in ledger.get_decisions(limit=None)] == [honest]
+    assert ledger.get_entries(limit=10 ** 6) and ledger.validate_cassette_snapshot_chain()["all_ok"]
+    for floor in (fp.LENS_FLOOR, fp.EVIDENCE_FLOOR, fp.STRICTNESS_FLOOR):
+        ledger.floor_enforced_since(floor)
+    for name in ("S-1", "acme", "1.5"):
+        ledger.revoked_reviewers(name), ledger.get_contract_rows(name), ledger.recorded_event_ids([name])
+        ledger.said_about_decision(decision, name)
+        assert ledger.bar_chain(name) == []
+    assert ledger.latest_episode_decision_hash("S-1") == decision
+    ledger.get_human_selections(), ledger.get_unscored_shadow_runs(), ledger.get_regulatory_cassette_history()
+    for (row_id,) in run("SELECT id FROM ledger_entries WHERE record_kind = 'governance_decision'"):
+        assert ledger.reconstruct_decision(row_id)["ok"] is False
+    everything = {r["current_hash"] for r in _rows(run)}
+    assert [d["current_hash"] for d in fetch_decisions(raw, ["S-1", "1.5"])["S-1"]] == [decision]
+    assert set(fetch_decision_materials(raw, everything)) == {decision}
+    fetch_old_decision_rows(raw, everything), fetch_replacement_candidates(raw)
+    _decide(decided, "S-77")

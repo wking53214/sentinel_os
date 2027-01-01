@@ -428,6 +428,12 @@ def _stored(value: Any, field: str, what: str) -> Any:
     return jsonb_stored_form(json.loads(json.dumps(value, sort_keys=True, default=str)), field, what)
 
 
+def _fields(body: Any) -> Dict[str, Any]:
+    """A row's body as named fields. Anybody who may insert can leave another
+    shape there, and no reader may stop at one."""
+    return body if isinstance(body, dict) else {}
+
+
 def _stored_number(value: Any) -> Optional[float]:
     """A number as the FLOAT columns previous_value and applied_value hand it
     back: 300000 as 300000.0, and -0.0 as 0.0. The row's hash covers its text."""
@@ -2275,7 +2281,7 @@ class PostgreSQLLedger:
             self.pool.putconn(conn)
         return floor_enforced_since(
             [row for row in rows if verdicts[row["id"]][0] != UNKNOWN_KEY
-             or (not certain and row["data"].get("level") != LEVEL_REPORT)], floor)
+             or (not certain and _fields(row["data"]).get("level") != LEVEL_REPORT)], floor)
 
     def _refuse_replaced_key(self, cursor, key: SignetKey) -> None:
         """No checker counts a row signed with a key another had replaced by
@@ -3619,8 +3625,8 @@ class PostgreSQLLedger:
                 "selected_by": row["authorized_by"],
                 "current_hash": row["current_hash"],
                 "previous_hash": row["previous_hash"],
-                "human_selection": (row["data"] or {}).get("human_selection"),
-                "rationale": (row["data"] or {}).get("rationale"),
+                "human_selection": _fields(row["data"]).get("human_selection"),
+                "rationale": _fields(row["data"]).get("rationale"),
                 "recommendation_shown": row["decision_output"],
             } for row in rows]
         finally:
@@ -3662,7 +3668,7 @@ class PostgreSQLLedger:
             cursor.execute(query, tuple(params))
             out = []
             for row in cursor.fetchall():
-                data = self._as_json(row[3]) or {}
+                data = _fields(row[3])
                 out.append({
                     "shadow_run_hash": row[0],
                     "timestamp": row[1].isoformat() if row[1] else None,
@@ -4282,8 +4288,8 @@ class PostgreSQLLedger:
                 "timestamp": row["timestamp"].isoformat() if row["timestamp"] else None,
                 "event": row["record_kind"],
                 "cassette_version": row["cassette_version"],
-                "mode": row["data"].get("mode"),
-                "regulation": row["data"].get("regulation"),
+                "mode": _fields(row["data"]).get("mode"),
+                "regulation": _fields(row["data"]).get("regulation"),
                 "cassette_hash": row["cassette_hash"],
                 "cassette_code_hash": row["cassette_code_hash"],
                 "authorized_by": row["authorized_by"],
@@ -4415,11 +4421,12 @@ class PostgreSQLLedger:
     def _as_json(raw):
         if raw is None:
             return None
-        if isinstance(raw, (dict, list)):
-            return raw
-        if raw:
-            return json.loads(raw)
-        return {}
+        if not isinstance(raw, str):
+            return raw  # the driver has read it already, a bare number included
+        try:
+            return json.loads(raw) if raw else {}
+        except ValueError:
+            return raw  # a jsonb text, read already
 
     def get_decisions(self, cassette_version: Optional[str] = None,
                       limit: int = 100) -> List[Dict]:
@@ -4565,13 +4572,7 @@ class PostgreSQLLedger:
                 # dict raised TypeError and made every read of the
                 # ledger crash. Decode only if the driver hands back a
                 # raw string (e.g. a TEXT-typed legacy column).
-                raw = row[9]
-                if isinstance(raw, (dict, list)):
-                    data = raw
-                elif raw:
-                    data = json.loads(raw)
-                else:
-                    data = {}
+                data = self._as_json(row[9]) or {}
                 entries.append({
                     "id": row[0],
                     "timestamp": row[1].isoformat() if row[1] else None,
@@ -5310,6 +5311,10 @@ class PostgreSQLLedger:
                 "checks": checks,
                 "rejudged": False,
             }
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            # Events are not signed, so one of another shape may stand under an id this decision lists.
+            return {"ok": False, "reason": f"the recorded events cannot be replayed ({type(exc).__name__}: {exc})",
+                    "row_id": row_id}
         finally:
             self.pool.putconn(conn)
 
@@ -5430,7 +5435,7 @@ class PostgreSQLLedger:
             check = self._judge().checker(cursor)
             found: Dict[str, List[Dict[str, Any]]] = {"contested": [], "disclosed": []}
             for row in rows:
-                data = row["data"] or {}
+                data = _fields(row["data"])
                 disclosed = row["record_kind"] == "regulatory_disclosure"
                 found["disclosed" if disclosed else "contested"].append({
                     "id": row["id"], "record_kind": row["record_kind"], "by": row["authorized_by"],
