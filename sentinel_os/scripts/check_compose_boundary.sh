@@ -10,11 +10,17 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-[ -e ../ledger_data ] && { echo "refused: ../ledger_data exists; this check is for a clean checkout"; exit 2; }
+for real in ../ledger_data .env; do
+  [ -e "$real" ] && { echo "refused: $real exists; this check is for a clean checkout"; exit 2; }
+done
 secret() { od -An -N24 -tx1 /dev/urandom | tr -d ' \n'; }
 POSTGRES_PASSWORD="$(secret)"; ICEBERG_LEDGER_RUNTIME_PASSWORD="$(secret)"
 ICEBERG_LEDGER_ATTESTATION_KEY="$(secret)"; ICEBERG_API_KEYS="$(secret):check"
-export POSTGRES_PASSWORD ICEBERG_LEDGER_RUNTIME_PASSWORD ICEBERG_LEDGER_ATTESTATION_KEY ICEBERG_API_KEYS
+# In .env, as .env.example says to do it, so the build sees the file too.
+(umask 077; printf '%s=%s\n' POSTGRES_PASSWORD "$POSTGRES_PASSWORD" \
+  ICEBERG_LEDGER_RUNTIME_PASSWORD "$ICEBERG_LEDGER_RUNTIME_PASSWORD" \
+  ICEBERG_LEDGER_ATTESTATION_KEY "$ICEBERG_LEDGER_ATTESTATION_KEY" \
+  ICEBERG_API_KEYS "$ICEBERG_API_KEYS" > .env)
 export COMPOSE_PROJECT_NAME=sentinel-boundary-check
 dc() { docker compose -f docker-compose.yml ${EXTRA_COMPOSE_FILE:+-f "$EXTRA_COMPOSE_FILE"} "$@"; }
 cleanup() {
@@ -23,14 +29,15 @@ cleanup() {
   dc --profile bootstrap down --volumes --remove-orphans >/dev/null 2>&1 || true
   # The data directory belongs to the database container's own user.
   docker run --rm -v "$(cd .. && pwd):/parent" postgres:15-alpine rm -rf /parent/ledger_data || true
+  rm -f .env
   exit "$code"
 }
 trap cleanup EXIT
 fail() { echo "FAIL: $1"; exit 1; }
 owner() { dc exec -T ledger psql -v ON_ERROR_STOP=1 -U iceberg -d iceberg_ledger -qAt -c "$1"; }
-worker_runs() {  # the process is up and the ledger let it in
+worker_runs() {  # the ledger has let the worker in, $1 times by now
   for _ in $(seq 30); do
-    dc logs worker 2>&1 | grep -q "$1" && return 0
+    [ "$(dc logs worker 2>&1 | grep -c "Worker starting")" -ge "$1" ] && return 0
     sleep 2
   done
   return 1
@@ -52,7 +59,7 @@ rm -f /tmp/bootstrap.$$
 
 echo "== 3. The worker starts with the restricted account only"
 dc up -d worker
-worker_runs "Worker starting" || fail "the worker did not start"
+worker_runs 1 || fail "the worker did not start"
 held="$(dc exec -T worker env | cut -d= -f1)"
 grep -qx "ICEBERG_LEDGER_RUNTIME_PASSWORD" <<<"$held" || fail "the worker has no runtime login"
 if grep -qxE "POSTGRES_USER|POSTGRES_PASSWORD|PGPASSWORD" <<<"$held"; then
@@ -60,6 +67,11 @@ if grep -qxE "POSTGRES_USER|POSTGRES_PASSWORD|PGPASSWORD" <<<"$held"; then
 fi
 if dc exec -T worker env | grep -qF "$POSTGRES_PASSWORD"; then
   fail "the owner password is in the worker under another name"
+fi
+# Nor in a file it can read: the image, its volumes, /tmp.
+if dc exec -T worker grep -rqsF --exclude-dir=proc --exclude-dir=sys -- "$POSTGRES_PASSWORD" \
+     /app /var/lib/sentinel /home /tmp /run /etc; then
+  fail "the owner password is in a file the worker can read"
 fi
 [ "$(owner "SELECT string_agg(DISTINCT usename, ',') FROM pg_stat_activity
             WHERE client_addr IS NOT NULL")" = ledger_reader ] \
@@ -120,6 +132,6 @@ PY
 
 echo "== 5. The running worker survives a bootstrap rerun, and the audit passes"
 dc run --rm ledger-bootstrap | grep -q '"result": "ready"' || fail "bootstrap rerun"
-dc restart worker && sleep 1 && worker_runs "Worker starting" || fail "the worker did not restart"
+dc restart worker && worker_runs 2 || fail "the worker did not restart"
 dc exec -T worker python3 scripts/verify_ledger.py || fail "the ledger does not verify"
 echo "PASS"

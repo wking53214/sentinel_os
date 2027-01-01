@@ -137,7 +137,7 @@ class SealedDemographicChannel:
 
     def _provision_runtime_password(self, owner_pool: SimpleConnectionPool,
                                     runtime_user: str, runtime_password: str) -> None:
-        """Mirrors PostgreSQLLedger._provision_runtime_password exactly:
+        """As PostgreSQLLedger._provision_runtime_password, but still
         self-provisioned every startup using the still-open owner
         connection, so a fresh deployment works the moment both env vars
         are set."""

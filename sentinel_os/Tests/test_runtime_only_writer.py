@@ -175,6 +175,21 @@ def test_what_is_missing_is_named_and_a_second_bootstrap_restores_it(db, damage,
     _open(name).close()
 
 
+@pytest.mark.parametrize("damage, message", [
+    ("ALTER TABLE ledger_entries ALTER COLUMN id DROP DEFAULT", "lost its default"),
+    ("ALTER TABLE ledger_entries ENABLE ROW LEVEL SECURITY", "row level security"),
+    ("DROP INDEX idx_unique_observed_event_id; CREATE INDEX idx_unique_observed_event_id "
+     "ON ledger_entries (id)", "recorded twice is absent"),
+])
+def test_what_bootstrap_does_not_restore_is_never_called_ready(db, damage, message):
+    name, run = db
+    run(damage)
+    with pytest.raises(RuntimeError, match=message):
+        _open(name)
+    done, record = _bootstrap(name)
+    assert done.returncode == 1 and message in record["reason"]
+
+
 def test_a_wrong_runtime_password_is_a_clear_refusal(db):
     with pytest.raises(RuntimeError, match="Cannot connect to the ledger as the runtime account"):
         _open(db[0], runtime_password="not-it")
@@ -203,8 +218,15 @@ def test_production_refuses_the_owner_login_used_or_only_held(db, tmp_path, monk
         _open(name)
     # an audit opener can write nothing, and the same variables may hold the runtime login
     _open(name, read_only=True, append_policy_marker=False).close()
+    # calling it something else does not help
     monkeypatch.setenv("POSTGRES_USER", os.environ["ICEBERG_LEDGER_RUNTIME_USER"])
+    with refused:
+        _open(name)
+    monkeypatch.setenv("POSTGRES_PASSWORD", os.environ["ICEBERG_LEDGER_RUNTIME_PASSWORD"])
     _open(name).close()
+    monkeypatch.setenv("PGPASSWORD", PG_CONFIG["password"])
+    with refused:
+        _open(name)
 
 
 # --- a compromised writer, with everything it holds ---------------------------
@@ -380,12 +402,85 @@ def test_bootstrap_gives_no_password_to_a_privileged_account(db, role):
     _connect(name, user=role, password="pw").close()  # the old password still holds
 
 
-def test_production_bootstrap_refuses_to_hold_the_signing_key(empty):
+@pytest.mark.parametrize("right", ["SUPERUSER", "CREATEROLE", "REPLICATION"])
+def test_a_first_bootstrap_gives_no_password_to_a_privileged_account(empty, right):
+    """There is no ledger table yet, so nothing about the table can answer for it."""
+    name, run = empty
+    other = f"dba_{uuid.uuid4().hex[:8]}"
+    run(f"CREATE ROLE {other} LOGIN {right} PASSWORD 'orig'")
+    try:
+        done, record = _bootstrap(name, ICEBERG_LEDGER_RUNTIME_USER=other,
+                                  ICEBERG_LEDGER_RUNTIME_PASSWORD="new")
+        assert done.returncode == 1 and "Refusing to start" in record["reason"]
+        _connect(name, user=other, password="orig").close()
+    finally:
+        run(f"DROP ROLE {other}")
+
+
+@pytest.mark.parametrize("grant, undo, found", [
+    ("ALTER DATABASE {db} OWNER TO {role}", "ALTER DATABASE {db} OWNER TO CURRENT_USER",
+     "owner of the database"),
+    ("GRANT CREATE ON DATABASE {db} TO {role}", "REVOKE CREATE ON DATABASE {db} FROM {role}",
+     "create schemas in the database"),
+])
+def test_rights_over_the_whole_database_are_refused(db, role, grant, undo, found):
+    name, run = db
+    names = {"db": f'"{name}"', "role": role}
+    run(grant.format(**names))
+    try:
+        with pytest.raises(RuntimeError, match=found):
+            _open(name, runtime_user=role, runtime_password="pw")
+        done, record = _bootstrap(name, ICEBERG_LEDGER_RUNTIME_USER=role,
+                                  ICEBERG_LEDGER_RUNTIME_PASSWORD="new")
+        assert done.returncode == 1 and found in record["reason"]
+    finally:
+        run(undo.format(**names))
+
+
+def test_an_audit_still_runs_on_an_older_or_open_ledger(db):
+    """What only a writer needs does not stop an audit; an open schema is its finding."""
+    name, run = db
+    run("DROP INDEX idx_unique_observed_event_id")
+    audit = _open(name, read_only=True, append_policy_marker=False)
+    assert audit.verify_chain()["ok"]
+    run("GRANT CREATE ON SCHEMA public TO PUBLIC")
+    found = audit.verify_chain(mode="report")["violations"]
+    audit.close()
+    assert len(found) == 1 and "UNLOCKED" in found[0] and "create objects" in found[0]
+    with pytest.raises(RuntimeError, match="create objects"):
+        _open(name)
+
+
+@pytest.mark.parametrize("key", ["KEY", "KEY_FILE", "KEYS_PREVIOUS", "KEYS_RETIRED_FILE"])
+def test_production_bootstrap_refuses_to_hold_a_signing_key(empty, key):
     name, _ = empty
-    done, _ = _bootstrap(name, FORTRESS_ENV="production", ICEBERG_LEDGER_ATTESTATION_KEY="k" * 64)
+    done, _ = _bootstrap(name, FORTRESS_ENV="production",
+                         **{"ICEBERG_LEDGER_ATTESTATION_KEY": None,
+                            f"ICEBERG_LEDGER_ATTESTATION_{key}": "k" * 64})
     assert done.returncode == 2 and "never share a process" in done.stderr
     done, _ = _bootstrap(name, FORTRESS_ENV="production", ICEBERG_LEDGER_ATTESTATION_KEY=None)
     assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_bootstrap_refuses_one_password_for_both_accounts(empty):
+    done, record = _bootstrap(empty[0], ICEBERG_LEDGER_RUNTIME_PASSWORD=PG_CONFIG["password"])
+    assert done.returncode == 1 and "is the owner password" in record["reason"]
+
+
+def test_bootstrap_names_what_an_earlier_intruder_may_have_left(db):
+    """The older writer held the owner login. What it planted outlives the upgrade."""
+    name, run = db
+    extra = f"planted_{uuid.uuid4().hex[:8]}"
+    run("CREATE FUNCTION public.planted() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER "
+        "AS 'BEGIN RETURN NEW; END'")
+    run("CREATE TRIGGER planted BEFORE INSERT ON ledger_entries FOR EACH ROW EXECUTE FUNCTION planted()")
+    run(f"CREATE ROLE {extra} LOGIN SUPERUSER")
+    try:
+        _, record = _bootstrap(name)
+    finally:
+        run(f"DROP ROLE {extra}")
+    assert {f"account {extra} can act as a superuser", "trigger planted on ledger_entries",
+            "function public.planted() runs with its owner's rights"} <= set(record["review"])
 
 
 def test_bootstrap_prints_no_password(db):
@@ -418,6 +513,12 @@ def test_no_service_holds_the_owner_login_and_the_signing_side():
     boot = _SERVICES["ledger-bootstrap"]
     assert not any("ATTESTATION" in key or "ANCHOR" in key for key in boot["environment"])
     assert "volumes" not in boot
+
+
+def test_the_secrets_file_stays_out_of_the_image():
+    """`docker compose` reads sentinel_os/.env, which sits in the build context."""
+    with open(os.path.join(_APP, ".dockerignore"), encoding="utf-8") as listed:
+        assert ".env" in listed.read().split("\n")
 
 
 # --- operators and readers ----------------------------------------------------

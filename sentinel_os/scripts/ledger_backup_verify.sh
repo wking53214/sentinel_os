@@ -26,22 +26,26 @@ OUT="${1:-ledger-$(date -u +%Y%m%dT%H%M%SZ).dump}"
 VERIFY_DB="ledger_verify_$$"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-cleanup() { dropdb -h "$HOST" -p "$PORT" -U "$USER" --if-exists "$VERIFY_DB" >/dev/null 2>&1 || true; }
+# Everything the owner login does runs without a signing key in its environment.
+NO_KEY=(env)
+for name in $(compgen -e ICEBERG_LEDGER_ATTESTATION_KEY || true); do NO_KEY+=(-u "$name"); done
+
+cleanup() { "${NO_KEY[@]}" dropdb -h "$HOST" -p "$PORT" -U "$USER" --if-exists "$VERIFY_DB" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 
 echo "[1/3] pg_dump ${USER}@${HOST}:${PORT}/${DB}  ->  ${OUT}"
-pg_dump -h "$HOST" -p "$PORT" -U "$USER" -Fc --no-owner --no-privileges "$DB" -f "$OUT"
+"${NO_KEY[@]}" pg_dump -h "$HOST" -p "$PORT" -U "$USER" -Fc --no-owner --no-privileges "$DB" -f "$OUT"
 echo "      $(du -h "$OUT" | cut -f1)"
 
 echo "[2/3] restore into a throwaway database (${VERIFY_DB})"
-createdb -h "$HOST" -p "$PORT" -U "$USER" "$VERIFY_DB"
-pg_restore -h "$HOST" -p "$PORT" -U "$USER" -d "$VERIFY_DB" --no-owner --no-privileges "$OUT" \
+"${NO_KEY[@]}" createdb -h "$HOST" -p "$PORT" -U "$USER" "$VERIFY_DB"
+"${NO_KEY[@]}" pg_restore -h "$HOST" -p "$PORT" -U "$USER" -d "$VERIFY_DB" --no-owner --no-privileges "$OUT" \
   || echo "      (pg_restore reported non-fatal warnings -- verify_chain below is the real check)"
 
 echo "[3/3] verify_chain() on the restored copy"
 export ICEBERG_LEDGER_RUNTIME_USER="${ICEBERG_LEDGER_RUNTIME_USER:-ledger_reader}"
-env -u ICEBERG_LEDGER_ATTESTATION_KEY -u ICEBERG_LEDGER_ATTESTATION_KEY_FILE \
-  POSTGRES_DB="$VERIFY_DB" python3 "${HERE}/bootstrap_ledger.py" >/dev/null
+ready="$("${NO_KEY[@]}" \
+  POSTGRES_DB="$VERIFY_DB" python3 "${HERE}/bootstrap_ledger.py")" || { echo "$ready"; exit 1; }
 env -u POSTGRES_PASSWORD -u PGPASSWORD \
   POSTGRES_DB="$VERIFY_DB" python3 "${HERE}/verify_ledger.py"
 

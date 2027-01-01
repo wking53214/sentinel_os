@@ -16,7 +16,10 @@ is there but switched off or altered is refused, not repaired. It writes no
 ledger row, signs nothing and does not touch the head anchor.
 
 It prints one JSON record: who ran it against what, and the difference between
-the database's own catalogs before and after. Keep it with the deployment's
+the database's own catalogs before and after. "review" lists what it did not
+create and did not judge: other superusers, extra triggers, functions that run
+with their owner's rights. Look at each one, above all after an upgrade from a
+version whose writer held the owner login. Keep the record with the deployment's
 records. It is this program's report, not evidence an auditor should rely on
 alone: whoever holds the owner login can make the same changes without it.
 
@@ -39,7 +42,10 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
-SIGNING_KEY_VARS = ("ICEBERG_LEDGER_ATTESTATION_KEY", "ICEBERG_LEDGER_ATTESTATION_KEY_FILE")
+# The current key, and the older ones a verifier still accepts.
+SIGNING_KEY_VARS = tuple(f"ICEBERG_LEDGER_ATTESTATION_{name}{suffix}"
+                         for name in ("KEY", "KEYS_PREVIOUS", "KEYS_RETIRED")
+                         for suffix in ("", "_FILE"))
 
 # What provisioning can change, read from the catalogs as a set of sentences.
 _STATE = """
@@ -66,6 +72,43 @@ _STATE = """
     UNION ALL
     SELECT 'account ' || rolname FROM pg_roles WHERE rolname IN ('ledger_reader', %s)
 """
+
+# What this step did not create and does not judge: a person should know it.
+_REVIEW = """
+    SELECT 'account ' || r.rolname || ' can act as a superuser' FROM pg_roles r
+     WHERE r.rolname NOT IN (current_user, 'postgres') AND EXISTS (
+           SELECT 1 FROM pg_roles p WHERE p.rolsuper AND (p.oid = r.oid OR (
+                  p.rolname <> r.rolname AND NOT r.rolsuper AND pg_has_role(r.oid, p.oid, 'MEMBER'))))
+    UNION ALL
+    SELECT 'account ' || rolname || ' can create accounts or copy the server' FROM pg_roles
+     WHERE NOT rolsuper AND (rolcreaterole OR rolreplication)
+    UNION ALL
+    SELECT 'trigger ' || tgname || ' on ledger_entries' FROM pg_trigger
+     WHERE tgrelid = to_regclass('public.ledger_entries') AND NOT tgisinternal
+       AND tgname <> ALL (%s)
+    UNION ALL
+    SELECT 'rule ' || rulename || ' on ledger_entries' FROM pg_rewrite
+     WHERE ev_class = to_regclass('public.ledger_entries')
+    UNION ALL
+    SELECT 'event trigger ' || evtname FROM pg_event_trigger
+    UNION ALL
+    SELECT 'function ' || p.oid::regprocedure || ' runs with its owner''s rights'
+      FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+     WHERE p.prosecdef AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+    ORDER BY 1
+"""
+
+
+def _review(target):
+    import psycopg2
+    from governance.ledger_locks import LOCKS
+    conn = psycopg2.connect(options="-c search_path=pg_catalog", **target)
+    try:
+        cur = conn.cursor()
+        cur.execute(_REVIEW, (list(LOCKS),))
+        return [row[0] for row in cur.fetchall()]
+    finally:
+        conn.close()
 
 
 def _state(target, runtime_user):
@@ -108,17 +151,26 @@ def main(argv=None) -> int:
               "server": f"{target['host']}:{target['port']}", "database": target["dbname"],
               "runtime_account": runtime_user,
               "immutability_sql_sha256": hashlib.sha256(IMMUTABILITY_SQL.read_bytes()).hexdigest()}
+    before = None
     try:
         before, (record["run_as"], record["server_version"]) = _state(target, runtime_user)
         PostgreSQLLedger.provision(
             runtime_user=runtime_user,
             runtime_password=os.environ["ICEBERG_LEDGER_RUNTIME_PASSWORD"], **target)
         after, _ = _state(target, runtime_user)
+        review = _review(target)
     except Exception as exc:  # reported, never half-silent: the exit code says it
         record.update(result="refused", reason=f"{type(exc).__name__}: {exc}".strip())
+        if before is not None:  # a refusal can come after a change
+            try:
+                after, _ = _state(target, runtime_user)
+                record.update(added=sorted(after - before), removed=sorted(before - after))
+            except Exception as again:  # noqa: BLE001 -- the first reason stands
+                record["changes"] = f"not known ({type(again).__name__})"
         print(json.dumps(record, indent=1))
         return 1
     record.update(result="ready", added=sorted(after - before), removed=sorted(before - after),
+                  review=review,
                   runtime_password="set to the value given")  # nosec B106 -- a sentence, not a password
     print(json.dumps(record, indent=1))
     return 0

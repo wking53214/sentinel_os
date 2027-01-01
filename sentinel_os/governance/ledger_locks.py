@@ -90,6 +90,11 @@ def lock_problems(cursor: Any, only_installed: bool = False,
     return out
 
 
+# An operator planted there runs as whoever next queries the ledger, the owner
+# included (CVE-2018-1058). PostgreSQL 14 and older give this right to everyone.
+SCHEMA_OPEN = ("allowed to create objects in the schema the ledger is in (its owner can "
+               "REVOKE CREATE ON SCHEMA public FROM PUBLIC)")
+
 # Built-in roles that read or write the server's own files, or run programs on
 # it. PostgreSQL documents each as a way to superuser.
 SERVER_ROLES = ("pg_read_server_files", "pg_write_server_files", "pg_execute_server_program")
@@ -100,7 +105,8 @@ def account_problems(cursor: Any, account: Optional[str] = None) -> List[str]:
     adding rows. Asked of every account it can act as, so a right reached
     through membership counts, whether it is inherited or needs SET ROLE.
     ``account`` names another account to ask about, for the provisioning step,
-    which asks before it gives that account a password."""
+    which asks before it gives that account a password, and before there is
+    a table."""
     cursor.execute("""
         SELECT r.rolname, r.rolname = a.account, r.rolsuper, r.rolcreaterole,
                r.oid = c.relowner, r.oid = n.nspowner,
@@ -113,18 +119,19 @@ def account_problems(cursor: Any, account: Optional[str] = None) -> List[str]:
                has_table_privilege(r.oid, c.oid, 'TRUNCATE'),
                has_table_privilege(r.oid, c.oid, 'TRIGGER'),
                r.rolreplication, r.rolname = ANY(%s::name[]),
-               has_schema_privilege(r.oid, n.oid, 'CREATE')
-        FROM pg_catalog.pg_class c
-        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-        CROSS JOIN (SELECT COALESCE(%s::name, current_user) AS account) a
+               has_schema_privilege(r.oid, n.oid, 'CREATE'),
+               r.oid = d.datdba, has_database_privilege(r.oid, d.oid, 'CREATE')
+        FROM (SELECT COALESCE(%s::name, current_user) AS account) a
         JOIN pg_catalog.pg_roles r ON pg_has_role(a.account, r.oid, 'MEMBER')
-        WHERE c.oid = to_regclass('public.ledger_entries')
+        JOIN pg_catalog.pg_database d ON d.datname = current_database()
+        LEFT JOIN pg_catalog.pg_class c ON c.oid = to_regclass('public.ledger_entries')
+        LEFT JOIN pg_catalog.pg_namespace n ON n.nspname = 'public'
         ORDER BY r.rolname <> a.account, r.rolname
     """, (list(SERVER_ROLES), account))
     out: List[str] = []
     for (name, is_self, superuser, createrole, table_owner, schema_owner, function_owner,
          update, delete, truncate, trigger, replication, server_role,
-         schema_create) in cursor.fetchall():
+         schema_create, database_owner, database_create) in cursor.fetchall():
         if superuser:
             facts = ["a superuser"]  # the rest follows from it
         else:
@@ -135,11 +142,11 @@ def account_problems(cursor: Any, account: Optional[str] = None) -> List[str]:
                 (createrole, "allowed to create and change accounts (CREATEROLE)"),
                 (replication, "allowed to copy the whole server (REPLICATION)"),
                 (server_role, "able to reach the server's files or programs"),
-                # An operator planted there runs as whoever next queries the
-                # ledger, the owner included (CVE-2018-1058). PostgreSQL 14 and
-                # older give this right to everyone by default.
-                (schema_create and not schema_owner,
-                 "allowed to create objects in the schema the ledger is in"),
+                (schema_create and not schema_owner, SCHEMA_OPEN),
+                (database_owner, "the owner of the database, which it can drop"),
+                # a schema named like the owner comes first on the owner's search_path
+                (database_create and not database_owner,
+                 "allowed to create schemas in the database"),
             ) if held]
             rights = [right for held, right in (
                 (update, "UPDATE"), (delete, "DELETE"),

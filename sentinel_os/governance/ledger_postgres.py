@@ -12,6 +12,7 @@ import hashlib
 import logging
 import math
 import os
+import time
 from canonical_fields import (CONTRACT_CANONICAL_FIELDS,
                               CONTRACT_KINDS_WITH_FINDING,
                               apply_optional_hashed_fields,
@@ -45,7 +46,8 @@ from twin_custody import (CustodyError, HEAD_ANCHOR_ENV, SHIPPED_COLUMNS, bindin
 from .human_selection_v1 import HUMAN_SELECTIONS
 from .floor_policy import (KNOWN_FLOORS, LEVEL_REPORT, LEVELS as FLOOR_LEVELS,
                            enforced_since as floor_enforced_since)
-from .ledger_locks import HOW_TO_RESTORE, LOCKS, account_problems, lock_problems
+from .ledger_locks import (HOW_TO_RESTORE, LOCKS, SCHEMA_OPEN, account_problems,
+                           lock_problems)
 from .lens_floor import UNSCREENED as LENS_FLOOR_UNSCREENED, lens_floor_findings
 from .evidence_floor import UNEVIDENCED as EVIDENCE_FLOOR_UNEVIDENCED, evidence_floor_findings
 from .strictness_floor import DOWNGRADED as STRICTNESS_FLOOR_DOWNGRADED, strictness_floor_findings
@@ -537,13 +539,14 @@ class PostgreSQLLedger:
         # variable is refused even unused: whoever takes this process over
         # reads its environment.
         if os.getenv("FORTRESS_ENV") == "production":
-            _held = (os.getenv("POSTGRES_PASSWORD") and not read_only
-                     and os.getenv("POSTGRES_USER", "iceberg") != runtime_user)
+            _held = "" if read_only else " and ".join(
+                name for name in ("POSTGRES_PASSWORD", "PGPASSWORD")
+                if os.getenv(name) and os.getenv(name) != runtime_password)
             if owner_login or _held:
                 raise RuntimeError(
                     "Security Exception: a production profile (FORTRESS_ENV=production) "
                     "does not accept the database owner login in a process that opens "
-                    "the ledger" + ("" if owner_login else " (POSTGRES_PASSWORD is set)")
+                    "the ledger" + ("" if owner_login else f" ({_held} is set)")
                     + f". Remove it and {HOW_TO_PROVISION}. Refusing to start."
                 )
         # Build the verification key set once at startup so a broken
@@ -609,6 +612,10 @@ class PostgreSQLLedger:
             raise RuntimeError(
                 f"Provisioning refused: the runtime account '{runtime_user}' is the owner "
                 f"account. The writer would hold every right this step exists to keep from it.")
+        if password == runtime_password:
+            raise RuntimeError(
+                "Provisioning refused: the runtime password is the owner password. The "
+                "writer would hold the owner login under another name.")
         ledger = cls.__new__(cls)
         ledger._read_only = False
         ledger._provision(host, port, dbname, user, password, runtime_user, runtime_password)
@@ -628,10 +635,25 @@ class PostgreSQLLedger:
             self._close_schema_to_the_runtime_account(runtime_user, dbname)
             self._initialize_schema()
             self._apply_immutability_and_verify()
+            # Again, now that the account and the table surely exist: no
+            # password for an account that holds more than it should.
+            self._refuse_a_privileged_runtime_account(runtime_user, dbname)
             if runtime_password:
                 self._provision_runtime_password(runtime_user, runtime_password)
         finally:
             self.pool.closeall()
+
+    def _refuse_a_privileged_runtime_account(self, runtime_user: str, dbname: str) -> None:
+        conn = self.pool.getconn()
+        try:
+            cursor = conn.cursor()
+            cursor.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (runtime_user,))
+            problems = account_problems(cursor, runtime_user) if cursor.fetchone() else []
+            if problems:
+                self._refuse_privileged(runtime_user, dbname, problems)
+        finally:
+            conn.rollback()
+            self.pool.putconn(conn)
 
     def _close_schema_to_the_runtime_account(self, runtime_user: str, dbname: str) -> None:
         """Before the owner runs anything else here: nobody but the owner may
@@ -657,6 +679,8 @@ class PostgreSQLLedger:
             """)
             if cursor.fetchone():
                 cursor.execute("REVOKE CREATE ON SCHEMA public FROM PUBLIC")
+                conn.commit()  # stays closed even when what follows refuses
+                cursor.execute("SET LOCAL search_path = pg_catalog")
             cursor.execute("""
                 SELECT (SELECT COUNT(*) FROM pg_shdepend d
                         WHERE d.refclassid = 'pg_authid'::regclass AND d.refobjid = r.oid
@@ -757,19 +781,31 @@ class PostgreSQLLedger:
             SELECT needed FROM unnest(%s::text[]) AS needed
             WHERE NOT has_table_privilege('public.ledger_entries', needed)
         """, (rights,))
-        gaps = [f"it may not {row[0]} on ledger_entries" for row in cursor.fetchall()]
+        gaps = [f"it may not {row[0]} on ledger_entries (an account other than "
+                f"ledger_reader needs GRANT ledger_reader TO it first)"
+                for row in cursor.fetchall()]
         if gaps:
             return gaps  # the catalog views below hide what it may not read
-        if not self._read_only:
-            cursor.execute("""
-                SELECT NOT has_sequence_privilege(
-                    pg_get_serial_sequence('public.ledger_entries', 'id'), 'USAGE')
-            """)
-            if cursor.fetchone()[0]:
-                gaps.append("it may not use the sequence that numbers the rows")
+        cursor.execute("SELECT row_security_active('public.ledger_entries')")
+        if cursor.fetchone()[0]:
+            gaps.append("row level security is on, which can hide rows from it")
         absent = sorted(set(SHIPPED_COLUMNS) - self._table_columns(cursor))
         if absent:
             gaps.append(f"ledger_entries has no column {', '.join(absent)}")
+        if self._read_only:
+            return gaps  # the rest is what a writer needs
+        cursor.execute("""
+            SELECT has_sequence_privilege(
+                       pg_get_serial_sequence('public.ledger_entries', 'id'), 'USAGE'),
+                   EXISTS (SELECT 1 FROM pg_attribute
+                           WHERE attrelid = 'public.ledger_entries'::regclass
+                             AND attname = 'id' AND (atthasdef OR attidentity <> ''))
+        """)
+        usable, numbered = cursor.fetchone()
+        if not usable:
+            gaps.append("it may not use the sequence that numbers the rows")
+        if not numbered:
+            gaps.append("column id has lost its default, so a new row gets no number")
         cursor.execute("""
             SELECT column_name FROM information_schema.columns
             WHERE table_schema = 'public' AND table_name = 'ledger_entries'
@@ -778,8 +814,9 @@ class PostgreSQLLedger:
         """)
         gaps += [f"column {row[0]} still has an older type" for row in cursor.fetchall()]
         cursor.execute("""
-            SELECT 1 FROM pg_indexes WHERE schemaname = 'public'
-              AND tablename = 'ledger_entries' AND indexname = 'idx_unique_observed_event_id'
+            SELECT 1 FROM pg_index
+            WHERE indrelid = 'public.ledger_entries'::regclass AND indisunique AND indisvalid
+              AND indexrelid = to_regclass('public.idx_unique_observed_event_id')
         """)
         if cursor.fetchone() is None:
             gaps.append("the index that keeps an observed event from being recorded twice is absent")
@@ -844,17 +881,27 @@ class PostgreSQLLedger:
         try:
             cursor = conn.cursor()
             try:
-                cursor.execute(
-                    "SELECT pg_advisory_xact_lock(hashtext('ledger_runtime_password_' || %s));",
-                    (runtime_user,)
-                )
-                cursor.execute(
-                    sql.SQL("ALTER ROLE {} WITH PASSWORD %s;").format(
-                        sql.Identifier(runtime_user)
-                    ),
-                    (runtime_password,)
-                )
-                conn.commit()
+                for attempt in range(5):
+                    cursor.execute(
+                        "SELECT pg_advisory_xact_lock(hashtext('ledger_runtime_password_' || %s));",
+                        (runtime_user,)
+                    )
+                    try:
+                        cursor.execute(
+                            sql.SQL("ALTER ROLE {} WITH PASSWORD %s;").format(
+                                sql.Identifier(runtime_user)
+                            ),
+                            (runtime_password,)
+                        )
+                        conn.commit()
+                        break
+                    except psycopg2.InternalError as exc:
+                        # The lock is this database's own; the account is the
+                        # server's. Another database's bootstrap got in between.
+                        if attempt == 4 or "concurrently updated" not in str(exc):
+                            raise
+                        conn.rollback()
+                        time.sleep(0.1 * (attempt + 1))
             except Exception as e:
                 conn.rollback()
                 raise RuntimeError(
@@ -885,6 +932,10 @@ class PostgreSQLLedger:
         try:
             problems = account_problems(conn.cursor())
             conn.rollback()  # read-only; release the snapshot
+            if self._read_only:
+                # An audit still runs on a schema left open to everyone:
+                # verify_chain reports it as UNLOCKED, beside what else it finds.
+                problems = [p for p in problems if not p.endswith(SCHEMA_OPEN)]
             if problems:
                 self._refuse_privileged(runtime_user, dbname, problems)
         finally:

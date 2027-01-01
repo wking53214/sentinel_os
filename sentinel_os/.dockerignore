@@ -14,6 +14,11 @@
 # silently flip the service from HTTPS to plain HTTP on next rebuild --
 # a real behavior change, not something a healthcheck fix should cause.
 venv/
+# .env holds every secret docker-compose.yml hands out, the database owner's
+# password included. Copied into the image it would be in the worker's reach.
+.env
+.env.*
+!.env.example
 ledger_data/
 data/
 logs/
