@@ -49,14 +49,16 @@ from __future__ import annotations
 
 import calendar
 import csv
+import logging
 import time
 from dataclasses import asdict, dataclass
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
-import psycopg2.extras
-
 from event_v1 import PROVENANCE_ESTIMATED, PROVENANCE_STAMPS
+from governance.counted_rows import COUNTED, HOLD_A_KEY, NOT_OURS, judge_over, whole_rows
 from outcome_v1 import OUTCOME_OPEN, OUTCOME_RESOLVED, MaturationRule
+
+_log = logging.getLogger(__name__)
 
 STATUS_RESOLVE = "resolve"
 STATUS_ALREADY_RESOLVED = "already_resolved"
@@ -68,6 +70,7 @@ STATUS_NO_OBLIGATION = "no_obligation"
 STATUS_NOT_DERIVED = "obligation_not_derived"
 STATUS_AMBIGUOUS = "several_live_decisions"
 STATUS_CONFLICT = "conflict"
+STATUS_NOT_COUNTED = "decision_not_vouched"
 
 VALUE_FIELDS = ("resolution_type", "resolution_date",
                 "outstanding_balance_at_resolution", "recovery_amount")
@@ -177,6 +180,10 @@ def decide(result: LoanResult, decisions: List[Dict[str, Any]],
 
     if not decisions:
         return outcome(STATUS_UNKNOWN_LOAN, "no governance decision recorded under this id")
+    unsure = next((d["not_counted"] for d in decisions if d.get("not_counted")), None)
+    if unsure:
+        return outcome(STATUS_NOT_COUNTED, f"a decision under this id is not one this job can say the "
+                       f"ledger wrote ({unsure}), and a closed obligation is never reopened")
     superseded = {d.get(key) for d in decisions
                   for key in ("supersedes_hash", "replaces_hash") if d.get(key)}
     live = [d for d in decisions if d["current_hash"] not in superseded]
@@ -228,21 +235,28 @@ def decide(result: LoanResult, decisions: List[Dict[str, Any]],
 
 
 def fetch_decisions(ledger_conn, loan_ids: Iterable[str]) -> Dict[str, List[Dict[str, Any]]]:
-    """Every governance decision recorded under each id, oldest first."""
+    """Every governance decision recorded under each id, oldest first. One
+    the ledger did not write is left out, with a log line; one this job
+    cannot check carries why in `not_counted`."""
     ids = sorted(set(loan_ids))
     found: Dict[str, List[Dict[str, Any]]] = {i: [] for i in ids}
     if not ids:
         return found
-    with ledger_conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-        cur.execute("""
-            SELECT input_data->>'episode_id' AS loan_id, current_hash,
-                   outcome_obligation, supersedes_hash, replaces_hash
-            FROM ledger_entries
-            WHERE record_kind = 'governance_decision'
-              AND input_data->>'episode_id' = ANY(%s)
-            ORDER BY id""", (ids,))
-        for row in cur.fetchall():
-            found[row["loan_id"]].append(dict(row))
+    with ledger_conn.cursor() as cur:
+        rows = whole_rows(cur, "record_kind = 'governance_decision' "
+                               "AND input_data->>'episode_id' = ANY(%s)", (ids,))
+    verdicts = judge_over(ledger_conn, rows)
+    for row in rows:
+        answer, why = verdicts[row["id"]]
+        loan_id = row["input_data"]["episode_id"]
+        if answer == NOT_OURS:
+            _log.error("SECURITY: decision row %s for %s is not counted (%s); run verify_ledger.py",
+                       row["id"], loan_id, why)
+            continue
+        found[loan_id].append({
+            "loan_id": loan_id, **{key: row[key] for key in (
+                "current_hash", "outcome_obligation", "supersedes_hash", "replaces_hash")},
+            "not_counted": None if answer == COUNTED else why or HOLD_A_KEY})
     return found
 
 

@@ -50,12 +50,12 @@ and belongs in the review, not a bucket that silently never appears.
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
 
-import psycopg2.extras
-
+from governance.counted_rows import NOT_OURS, UNKNOWN_KEY, judge_over, whole_rows
 from outcome_v1 import (
     OUTCOME_RESOLVED,
     OutcomeIntegrityError,
@@ -72,6 +72,8 @@ from regulatory_checks import (
     check_geographic_outcome_equity,
     check_statistical_outcome_equity,
 )
+
+_log = logging.getLogger(__name__)
 
 # BISG (Bayesian Improved Surname Geocoding) demographic inference is currently
 # RESEARCH MODE ONLY. IP/privacy attorney review pending before any production use.
@@ -432,20 +434,20 @@ def fetch_decision_materials(ledger_conn, decision_hashes: Set[str],
     """Look up decisions by hash on the primary's own ledger and adapt
     each into DecisionMaterial for dimension 5's input_fields. A hash
     with no matching row (e.g. retention/deletion since the decision
-    was made) is simply absent from the result; the caller reports that
+    was made), or whose row the ledger did not write, is simply absent from the result; the caller reports that
     as a skip, not a fabricated empty input_fields."""
     if not decision_hashes:
         return {}
     result: Dict[str, DecisionMaterial] = {}
-    with ledger_conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-        cur.execute(
-            """SELECT id, current_hash, reason, decision_output, input_data,
-                      cassette_version, record_kind
-               FROM ledger_entries
-               WHERE current_hash = ANY(%s) AND record_kind = 'governance_decision'""",
-            (list(decision_hashes),))
-        for row in cur.fetchall():
-            result[row["current_hash"]] = material_from_ledger_row(dict(row))
+    with ledger_conn.cursor() as cur:
+        rows = whole_rows(cur, "current_hash = ANY(%s) AND record_kind = 'governance_decision'",
+                          (list(decision_hashes),))
+    for row_id, (answer, why) in judge_over(ledger_conn, rows).items():
+        if answer in (NOT_OURS, UNKNOWN_KEY):
+            _log.error("SECURITY: decision row %s is not counted (%s); run verify_ledger.py", row_id, why)
+            rows = [row for row in rows if row["id"] != row_id]
+    for row in rows:
+        result[row["current_hash"]] = material_from_ledger_row(row)
     return result
 
 

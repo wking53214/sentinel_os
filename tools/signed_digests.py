@@ -16,8 +16,10 @@ each come out by name. That is how a ledger that was rebuilt and signed again
 is found: it passes verify_receipts.py and verify_chain, and the first set of
 signatures is still in the log.
 
-The bytes are rebuilt from the row's content, never read from it. This tool
-checks nothing else: run verify_receipts.py on the same export as well. It
+The bytes are rebuilt from the row's content, never read from it. A row whose
+signature does not hold is named on stderr and left out, the rest of the list
+is still written, and the exit code is 1. This tool checks nothing else: run
+verify_receipts.py on the same export as well. It
 opens no database connection and needs no secret.
 """
 
@@ -48,6 +50,16 @@ def digests(rows, label: bytes):
             yield hashlib.sha256(signed).hexdigest(), row["id"]
 
 
+def _signet_signed(row, verifier) -> bool:
+    """The signature holds under a listed key, and the row's hash is the hash of its content. Anybody who may insert
+    can add a row that only says so, or copy a signed one, and `signet match-log` refuses a whole list for one."""
+    try:
+        return (tc.signet_row_key(row, att.KeySet(None, signet=verifier)) is not None
+                and tc.recompute_current_hash(row) == row.get("current_hash"))
+    except Exception:  # a row of any shape
+        return False
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -62,12 +74,19 @@ def main(argv=None) -> int:
         verifier = verifier_from_env()
         if verifier is None:
             raise ValueError("no registry given: --signet-registry and --signet-root-key")
-        lines = [f"{digest} {row_id}\n" for digest, row_id in digests(load_export(args.export), verifier.row_label)]
+        rows = load_export(args.export)
+        held = [row for row in rows if _signet_signed(row, verifier)]
+        lines = [f"{digest} {row_id}\n" for digest, row_id in digests(held, verifier.row_label)]
     except (RuntimeError, ValueError, OSError) as exc:
         print(f"cannot list the signed rows: {exc}", file=sys.stderr)
         return 2
     sys.stdout.writelines(lines)
-    return 0
+    listed = {row["id"] for row in held}
+    left_out = [row["id"] for row in rows
+                if att.signed_by_signet(row.get(att.SIGNATURE_FIELD)) and row["id"] not in listed]
+    for row_id in left_out:
+        print(f"row {row_id} says SIGNET signed it and that does not hold; it is not in the list", file=sys.stderr)
+    return 1 if left_out else 0
 
 
 if __name__ == "__main__":

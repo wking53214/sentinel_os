@@ -135,7 +135,8 @@ from episode import (
 from event_v1 import EventIntegrityError, EventV1, assemble_episode, make_event
 from governance_harness import GovernanceHarness, episode_digest
 from issue_count import count_issues
-from governance.ledger_postgres import DecisionBlockedError, LedgerAnchorError, recording_job
+from governance.ledger_postgres import (DecisionBlockedError, LedgerAnchorError, UnvouchedRowError,
+                                        recording_job)
 from governance.signet_attestation import ENV_SOCKET, SignerUnavailable, signer_answers
 from operational_resilience import setup_logging
 
@@ -518,6 +519,8 @@ def _payload_to_episode(cassette: Cassette, payload: Dict) -> Tuple[Episode, int
 # A resubmission under a recorded episode id whose content differs from what
 # that id's decision sealed (GovernanceHarnessJobAdapter.process_call).
 EPISODE_CONFLICT = "episode_conflict"
+# The only decision under this id is one the ledger cannot say it wrote.
+EPISODE_UNVOUCHED = "episode_not_vouched"
 # A payload carrying this key set to true, under an episode id already
 # recorded with other content, is recorded as a correction: a new decision
 # whose replaces_hash names the newest one recorded under that id.
@@ -583,6 +586,10 @@ class GovernanceHarnessJobAdapter:
         try:
             already_done = (self.harness.ledger is not None
                             and self.harness.ledger.episode_decision_exists(episode.episode_id))
+        except UnvouchedRowError as exc:
+            # Somebody put a decision there under this id. Acked as done, the
+            # real job would vanish; retried, it would wait for ever.
+            return {"error": EPISODE_UNVOUCHED, "detail": str(exc), "sid": episode.episode_id}
         except Exception:
             return {
                 "error": None,

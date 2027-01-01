@@ -232,7 +232,7 @@ def _insert_forged(harness, newest=True, **changed):
         cursor.execute(f"INSERT INTO ledger_entries ({', '.join(row)}) VALUES ({', '.join(['%s'] * len(row))})",
                        [Json(value) if isinstance(value, (dict, list)) else value for value in row.values()])
     conn.close()
-    assert not newest or harness.ledger.latest_episode_decision_hash("L-1") == row["current_hash"]
+    assert not newest or harness.ledger.decision_in_force("L-1")[0]["current_hash"] == row["current_hash"]
 
 
 @pytest.mark.parametrize("change", [
