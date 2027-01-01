@@ -11,6 +11,7 @@ Last checked against the code on 2026-11-10. On 2026-12-10 (at `f7e81e9`) the li
 | [../README.md](../README.md) | What this repo is, how it fits in ≡TACK, status and gaps |
 | [../STACK.md](../STACK.md) | One-page statement of this repo's role in ≡TACK |
 | [action_custody_v1.md](action_custody_v1.md) | The contract for actions handed over by an action gate (observe-perceive), and what it cannot show |
+| [CONNECTIONS.md](CONNECTIONS.md) | The opt-in connections to HERALD, UAI-2 and ZTS: setup and limits |
 | [GLOSSARY_v1.md](GLOSSARY_v1.md) | Plain-English meanings of the terms and codenames |
 | [../sentinel_os/README.md](../sentinel_os/README.md) | Orientation for the kernel package and how to run it |
 | [../sentinel_os/DEPLOYMENT.md](../sentinel_os/DEPLOYMENT.md) | Environment variables, TLS and database setup |

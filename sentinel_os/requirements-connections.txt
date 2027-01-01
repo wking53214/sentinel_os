@@ -1,0 +1,13 @@
+# The optional connections to sibling repositories (docs/CONNECTIONS.md). Each one is off until configured, and nothing
+# else imports these packages. Install after requirements.txt, and with --no-deps:
+#
+#     pip install --no-deps -r requirements-connections.txt
+#
+# --no-deps because UAI-2 names CNS by commit and requirements.txt names the same commit by its tag. pip reads two
+# addresses as a conflict and refuses both. Everything these packages need (cns, cryptography) is in requirements.txt.
+# Each is public and pinned to a commit on its main branch; none of these versions has a tag.
+uai @ git+https://github.com/wking53214/UAI-2.git@2cf9334824c8c85abcafe5ac734fb2e20232d199
+herald @ git+https://github.com/wking53214/HERALD.git@9526075edfeb380e060df8483b18510e62e6f2ee
+zts @ git+https://github.com/wking53214/ZTS.git@0f61f880bbf34a2e93f309a37bb7296d7087cc6a
+# The release authority ZTS asks. This is the commit ZTS itself pins.
+tack-enforcer @ git+https://github.com/wking53214/Enforcer.git@e4d5688e1564d91ded7d5337e93c0b734375d073

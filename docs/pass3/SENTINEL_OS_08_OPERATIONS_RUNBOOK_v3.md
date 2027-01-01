@@ -274,6 +274,10 @@ SENTINEL_PRECEDENT_ROSTER=/etc/sentinel/precedent_roster.json
 
 `FACT` Before any profile may block (the shipped rulebook refuses it): a profile with `on_break` `block` blocks a decision it cannot compare too (`on_not_comparable` defaults to `on_break`, and `block` with an explicit `flag` is refused).
 
+### Connections to HERALD, UAI-2 and ZTS
+
+`FACT` All off until configured. `SENTINEL_HERALD_KEYS` turns on the check of stated figures, and `SENTINEL_AI_REVIEW_FIELDS` the AI reviewer that is shown the fields you list, which sends those values to the provider. Half a configuration, a protected field name or a missing package stops the worker at start. With `SENTINEL_AI_REVIEW_ON_CONCERN=block`, a provider outage withholds every denial it is asked about. Setup, limits and the letter release: [`docs/CONNECTIONS.md`](../CONNECTIONS.md).
+
 ### Cassette deployment
 
 `FACT` Three documented steps: tag and version the cassette (`git tag -a cassettes/mortgage-v1.0.0`); allow the harness to hash-check and refuse a mismatch at deployment time; then confirm binding in the ledger:

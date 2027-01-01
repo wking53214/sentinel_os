@@ -24,14 +24,15 @@ from importlib import metadata
 
 import pytest
 
-REQUIREMENTS = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-    "requirements.txt")
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+REQUIREMENTS = [os.path.join(_ROOT, name)
+                for name in ("requirements.txt", "requirements-connections.txt")]
 _PIN = re.compile(
     r"^(?P<name>[A-Za-z0-9_.-]+)\s*@\s*git\+(?P<url>\S+?)@(?P<ref>\S+)\s*$")
 FIX = (
     "Fix: in a fresh virtual environment run "
-    "`pip install -r sentinel_os/requirements.txt` "
+    "`pip install -r sentinel_os/requirements.txt` and "
+    "`pip install --no-deps -r sentinel_os/requirements-connections.txt` "
     "(see TROUBLESHOOTING.md, 'Wrong cns or dit installed'). "
     "For a deliberate local checkout, set SENTINEL_ALLOW_LOCAL_DEPS=1."
 )
@@ -43,13 +44,14 @@ def _normal(url):
 
 
 def _pins():
-    """name -> (repository address, pinned revision), from requirements.txt."""
+    """name -> (repository address, pinned revision), from both requirements files."""
     pins = {}
-    with open(REQUIREMENTS, encoding="utf-8") as handle:
-        for line in handle:
-            match = _PIN.match(line.strip())
-            if match:
-                pins[match["name"]] = (_normal(match["url"]), match["ref"])
+    for path in REQUIREMENTS:
+        with open(path, encoding="utf-8") as handle:
+            for line in handle:
+                match = _PIN.match(line.strip())
+                if match:
+                    pins[match["name"]] = (_normal(match["url"]), match["ref"])
     return pins
 
 
@@ -59,7 +61,7 @@ PINS = _pins()
 def test_the_name_collision_prone_dependencies_are_pinned_by_address():
     # If this fails, the parser above has stopped seeing the pins and the
     # checks below would pass without checking anything.
-    assert {"cns", "dit"} <= set(PINS), sorted(PINS)
+    assert {"cns", "dit", "uai", "herald", "zts", "tack-enforcer"} <= set(PINS), sorted(PINS)
 
 
 @pytest.mark.parametrize("name", sorted(PINS))

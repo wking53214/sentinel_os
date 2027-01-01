@@ -45,6 +45,7 @@ How to read them:
 | [`APPLY_history_sweep_round_3.md`](APPLY_history_sweep_round_3.md) | History sweep round 3 (sentinel_os) |
 | [`APPLY_ledger_and_worker_hardening.md`](APPLY_ledger_and_worker_hardening.md) | Start-up checks on the locks and the anchor, signed decisions, fingerprint scope 2, and the twin's newer rows (engine 1.2.0) |
 | [`APPLY_ledger_conservation_boundary.md`](APPLY_ledger_conservation_boundary.md) | The conservation boundary at the ledger |
+| [`APPLY_connections.md`](APPLY_connections.md) | HERALD, UAI-2 and ZTS connected, opt-in: a denial the applicant can check |
 | [`APPLY_multi_worker_breaker_test_race.md`](APPLY_multi_worker_breaker_test_race.md) | The multi-worker breaker test offers jobs until both workers have probed |
 | [`APPLY_outcomes_and_blocking.md`](APPLY_outcomes_and_blocking.md) | Outcome results, proof of obligations, blocking prerequisites and linked corrections |
 | [`APPLY_outsider_ready_front_page.md`](APPLY_outsider_ready_front_page.md) | Outsider-ready front page |

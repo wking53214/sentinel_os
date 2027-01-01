@@ -67,6 +67,7 @@ directory:
 
 ```bash
 pip install -r requirements.txt
+pip install --no-deps -r requirements-connections.txt   # optional connections; the suite tests them
 python3 -m pytest . ../tools
 ```
 

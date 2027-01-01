@@ -5582,6 +5582,28 @@ class PostgreSQLLedger:
         finally:
             self.pool.putconn(conn)
 
+    def decision_in_force(self, episode_id: str) -> Optional[Tuple[Dict[str, Any], str]]:
+        """The newest governance_decision for this episode_id, whole, and
+        what its signature says (authorized_by_attestation's statuses; a row
+        whose hash is not the hash of its content is "invalid"), or None when
+        there is no decision. One row is checked, not the chain it sits in:
+        verify_chain answers for that."""
+        conn = self.pool.getconn()
+        try:
+            cursor = conn.cursor()
+            cursor.execute(
+                f"SELECT {', '.join(SHIPPED_COLUMNS)} FROM ledger_entries "  # nosec B608 (fixed names)
+                "WHERE record_kind = 'governance_decision' "
+                "AND input_data->>'episode_id' = %s ORDER BY id DESC LIMIT 1;",
+                (episode_id,))
+            values = cursor.fetchone()
+            if values is None:
+                return None
+            row = dict(zip(SHIPPED_COLUMNS, values))
+            return row, self._checked_here(cursor, row, attestation_keyset())[0]
+        finally:
+            self.pool.putconn(conn)
+
     def episode_decision_exists(self, episode_id: str) -> bool:
         """Check whether a governance_decision for this episode_id has
         already been recorded.

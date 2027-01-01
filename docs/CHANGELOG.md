@@ -8,6 +8,11 @@ full detail; this is the skim version.
 
 ## 2027-01-01
 
+- **A denial the applicant can check (opt-in).** Three sibling repositories can be connected, each off until
+  configured. HERALD: a figure in a denial reason that is nowhere in the applicant's file is flagged. UAI-2:
+  an AI reviewer is shown the fields you list, and can only raise a concern. ZTS: a letter leaves only as
+  written, for the decision in force, with a one-time grant for that text. No cassette's label moved. See
+  `CONNECTIONS.md`. Delivery record: `APPLY_connections.md`.
 - **A ledger can sign through SIGNET and hold no key (opt-in, one way).** SIGNET, a separate program, signs
   each row and each anchor seal and logs every signature. `tools/signed_digests.py` lists what the ledger
   says was signed, and SIGNET's `match-log` compares the two, which finds history that was rewritten and
