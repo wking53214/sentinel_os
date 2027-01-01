@@ -354,6 +354,19 @@ def test_placeholder_code_flags_at_zero():
     assert findings[0].score == 0.0
 
 
+@pytest.mark.parametrize("reason, flagged", [
+    ("Other", True), ("other.", True), (" OTHER ", True), ("Others", True), ("Other reason", True),
+    ("Other reasons:", True), ("Other, specify:", True), ("Other (please specify)", True),
+    ("Other: specify ____", True),
+    ("Other: recent bankruptcy", False), ("Other obligations exceed income", False),
+    ("Other, specify: title defect", False), ("Collateral", False), ("Credit history", False),
+])
+def test_other_with_nothing_after_it_is_a_placeholder(reason, flagged):
+    material = material_from_episode(_lending_episode(reason))
+    findings = check_reason_specificity(material, CFPB_REG_B_PROFILE)
+    assert [f.classification for f in findings] == (["placeholder"] if flagged else [])
+
+
 def test_missing_reason_on_ledger_material_flags():
     """Reachable only for ledger rows: the kernel refuses to validate a
     mismatched episode with no reason, so live material can never
