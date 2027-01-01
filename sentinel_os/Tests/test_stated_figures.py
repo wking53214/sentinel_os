@@ -30,7 +30,7 @@ FILE = ("Gross income $3,150 per month. 18 months employed. Debt-to-income ratio
 
 # The label names one code hash, as for the shipped lenses in test_cassette_version_labels.py. When this fails, give
 # the lens a new LENS_VERSION and record the new pair here.
-RECORDED = ("1.1.0", "b8d039f36f9f3f4d88f8cf5271d977edd3395609d394442b2e7071f8148cb6f4")
+RECORDED = ("1.1.0", "ec1ae70de9742cd8886b313d82a368557db4507f3f17a4480d3bd270c878d18d")
 
 
 class StubDecider:

@@ -45,6 +45,7 @@ import threading
 import unicodedata
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from deadline import within
 from regulatory_cassette_interface import (
     ACTION_BLOCK, ACTION_FLAG, MODE_LIVE, DecisionMaterial, RegulatoryCassette, RegulatoryCassetteConfig,
     RegulatoryFinding,
@@ -62,6 +63,8 @@ STATUS_CONCERN = "concern"
 STATUS_FAILED = "review_failed"
 STATUS_NOT_ASKED = "not_asked"
 REASONS_FIELD = "reasons"
+#: The whole exchange with the model. The connection's own limit starts again with every byte received.
+CALL_LIMIT_S = 60.0
 #: The whole instruction the model is given about this case, beside UAI-2's fixed answer contract.
 QUESTION = ("pass only when the recorded outcome and every recorded reason are consistent with the facts shown, and the "
             "reasons would explain the outcome to the person it is about; otherwise retry, with the reason")
@@ -177,7 +180,10 @@ class CaseFactsReviewLens(RegulatoryCassette):
         log = self._connection.log.records
         try:
             # The subject names no case: an id is not needed to answer, and would let a provider link its requests.
-            answer = self._judge(self._capability, shown, {"document": "one decision"})
+            answer = within(CALL_LIMIT_S, lambda: self._judge(self._capability, shown, {"document": "one decision"}))
+            verdict, reasons = answer.verdict, [*answer.reasons]
+            if not isinstance(verdict, str) or not all(isinstance(r, str) for r in reasons):
+                raise TypeError("not an answer")
         except Exception as exc:  # the class and UAI-2's short code only: a message could quote the case
             code = getattr(exc, "code", "")
             return {**entry, "status": STATUS_FAILED, "sent": True,
@@ -185,10 +191,10 @@ class CaseFactsReviewLens(RegulatoryCassette):
         finally:
             reported = log[-1].model_reported if log else ""
             del log[:]  # one record per call, kept in memory otherwise for as long as the worker runs
-        if not all(map(_prints, (*answer.reasons, str(reported)))):
+        if not all(map(_prints, (*reasons, str(reported)))):
             return {**entry, "status": STATUS_FAILED, "sent": True, "because": "unprintable_answer"}
-        return {**entry, "status": STATUS_NO_CONCERN if answer.verdict == "pass" else STATUS_CONCERN, "sent": True,
-                "verdict": answer.verdict, "reasons": list(answer.reasons), "model_reported": reported}
+        return {**entry, "status": STATUS_NO_CONCERN if verdict == "pass" else STATUS_CONCERN, "sent": True,
+                "verdict": verdict, "reasons": reasons, "model_reported": reported}
 
     @staticmethod
     def _key(material: DecisionMaterial) -> str:

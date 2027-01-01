@@ -94,7 +94,11 @@ class GovernedActionCassette(Cassette):
     def get_config(self) -> CassetteConfig:
         return CassetteConfig(
             name="governed-action-v1",
-            version="1.0.0",
+            # 1.0.0 -> 1.0.1: governance_decider.py changed (the whole governor call has
+            # one time limit, and an answer the ledger cannot store is a refused
+            # answer), so the code hash moved. This cassette's own behaviour is
+            # UNCHANGED.
+            version="1.0.1",
             description="Approved and refused actions held against an effect log",
             domain="governed_action",
         )

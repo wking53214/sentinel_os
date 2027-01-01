@@ -238,3 +238,17 @@ def test_terminal_mode_passes_a_merely_hedged_approval():
     decision = _decider("This might be safe.", mode=MODE_TERMINAL).safety_check("a", {})
     assert decision["safe"] is True
     assert decision["reasoning_integrity"]["status"] == STATUS_FLAGGED
+
+
+def test_a_mode_that_is_no_mode_is_said_out_loud(monkeypatch, caplog):
+    monkeypatch.setenv(dit_gate.MODE_ENV_VAR, "termnal")
+    assert current_mode() == MODE_RECORD
+    assert "termnal" in caplog.text and "refuses nothing" in caplog.text
+
+
+def test_only_true_is_a_pass(monkeypatch):
+    """A verdict object whose `passed` is a word, "false" included, was a pass."""
+    import types
+    monkeypatch.setattr(dit_gate, "evaluate", lambda *_: types.SimpleNamespace(
+        terminal=False, passed="false", failures=[], parity=0, terminal_gate=None))
+    assert gate_reasoning("The amount is within the bound.")["status"] == STATUS_FLAGGED

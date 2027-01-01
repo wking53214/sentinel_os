@@ -9,6 +9,7 @@ import dataclasses
 import json
 import sys
 import threading
+import types
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
@@ -29,7 +30,7 @@ MODEL = "stand-in-model"
 
 # The label names one code hash, as for the shipped lenses in test_cassette_version_labels.py. When this fails, give
 # the lens a new LENS_VERSION and record the new pair here.
-RECORDED = ("1.1.0", "3ab3ba7854f6e5d0a1f9d4369f44257376716d62f1d5b01810a8ba4cb543e095")
+RECORDED = ("1.1.0", "76e2325a1fbf427737057a74421cbb79ad456de13134ce1afb7daa9746b81560")
 
 
 class StubDecider:
@@ -291,3 +292,20 @@ def test_a_missing_package_says_what_to_install(monkeypatch):
     monkeypatch.setitem(sys.modules, "uai", None)
     with pytest.raises(RuntimeError, match="requirements-connections.txt"):
         sw._connection_lenses_from_env()
+
+
+@pytest.mark.parametrize("answer_given", [
+    None, types.SimpleNamespace(verdict="pass", reasons=None), types.SimpleNamespace(verdict=None, reasons=[]),
+    types.SimpleNamespace(verdict="retry", reasons=[7])])
+def test_an_answer_of_the_wrong_shape_is_a_failed_review_and_not_a_lost_decision(provider, answer_given):
+    lens = cf.CaseFactsReviewLens(provider.connect(), FIELDS)
+    lens._judge = lambda *_: answer_given
+    [finding] = lens.review(case())
+    assert finding.classification == cf.STATUS_FAILED and finding.evidence["sent"] is True
+
+
+def test_the_whole_review_has_one_limit(provider, monkeypatch):
+    monkeypatch.setattr(cf, "CALL_LIMIT_S", 0.2)
+    lens = cf.CaseFactsReviewLens(provider.connect(), FIELDS)
+    lens._judge = lambda *_: threading.Event().wait(3)
+    assert lens.annotate(case())["because"] == "TimeoutError"

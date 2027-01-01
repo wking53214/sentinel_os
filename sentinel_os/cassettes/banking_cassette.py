@@ -131,7 +131,11 @@ class BankingCassette(Cassette, RoutingTopology, SelfHealing):
             # 2.0.8 -> 2.0.9: governance_harness.py changed (a refused swap leaves the
             # current cassette governing), so the code hash moved. This
             # cassette's own behaviour is UNCHANGED.
-            version="2.0.9",
+            # 2.0.9 -> 2.0.10: governance_decider.py changed (the whole governor call has
+            # one time limit, and an answer the ledger cannot store is a refused
+            # answer), so the code hash moved. This cassette's own behaviour is
+            # UNCHANGED.
+            version="2.0.10",
             description="Financial services & banking",
             domain="banking"
         )

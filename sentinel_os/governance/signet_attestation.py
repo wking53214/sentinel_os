@@ -46,6 +46,8 @@ import base64
 import os
 from typing import Any, Dict, Optional, Tuple
 
+from deadline import within
+
 ENV_SOCKET = "ICEBERG_LEDGER_SIGNET_SOCKET"
 ENV_UID = "ICEBERG_LEDGER_SIGNET_UID"
 ENV_REGISTRY = "ICEBERG_LEDGER_SIGNET_REGISTRY"
@@ -116,6 +118,30 @@ class SignetVerifier:
             raise RuntimeError("SIGNET's registry names two different ledgers in the row label and the head label")
         self._checks = {p: verifier(registry, p) for p in (row_purpose, head_purpose)}
 
+    def row_key(self, text: str, data: bytes) -> Optional[str]:
+        """The id of the listed key this row signature holds under, a revoked key included. That says the key made it
+        and no more: whether to trust it is `status`."""
+        from cryptography.exceptions import InvalidSignature
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+        envelope = decode_signature(text) or b""
+        key_id, _, raw = envelope.partition(b":")
+        entry = self.registry.entry(key_id.decode("ascii")) if envelope else None
+        if entry is None or entry.purpose != self.row_purpose:
+            return None
+        try:
+            Ed25519PublicKey.from_public_bytes(bytes.fromhex(entry.public_key)).verify(raw, data)
+        except (InvalidSignature, ValueError):
+            return None
+        return entry.key_id
+
+    def row_key_ids(self) -> Tuple[str, ...]:
+        return tuple(e.key_id for e in self.registry.keys.values() if e.purpose == self.row_purpose)
+
+    def signs_now(self, key_id: str) -> bool:
+        """Is this the key SIGNET signs rows with today?"""
+        entry = self.registry.entry(key_id)
+        return entry is not None and entry.status == "current"
+
     def status(self, purpose: str, text: str, data: bytes) -> Tuple[Optional[bool], str]:
         """(True, "") when the signature holds; (False, why) when it does not; (None, why) when its key is not one
         the registry trusts for this purpose, so this checker can say nothing about it."""
@@ -151,7 +177,10 @@ class SignetKey:
     def _ask(self, purpose: str, data: bytes) -> str:
         from signet.client import SignetError, SignetRefused, request
         try:
-            envelope, _seq = request(self.socket_path, purpose, data, timeout=TIMEOUT_S, expected_uid=self.uid)
+            envelope, _seq = within(TIMEOUT_S, lambda: request(
+                self.socket_path, purpose, data, timeout=TIMEOUT_S, expected_uid=self.uid))
+        except TimeoutError as exc:
+            raise SignerUnavailable(f"no signature, so nothing was written: {exc}") from exc
         except SignetError as exc:
             raise SignerUnavailable(
                 f"no signature, so nothing was written: {exc}",
@@ -172,19 +201,24 @@ class SignetKey:
 
 
 def signer_answers(socket_path: str) -> bool:
-    """Is a program listening on the socket? For a caller that was just told no and is waiting: SIGNET logs the
-    connection as one refused request, so this is not for routine health checks."""
-    import socket
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
-        probe.settimeout(1.0)
-        try:
-            probe.connect(socket_path)
-        except OSError:
-            return False
+    """Does SIGNET answer a request, and not with "busy"? A frozen or crowded signer still accepts the connection. For
+    a caller that was just told no and is waiting: it asks for a purpose no registry lists, which SIGNET logs as one
+    refused request, so this is not for routine health checks."""
+    from signet.client import SignetError, SignetRefused, request
+    uid = os.environ.get(ENV_UID, "")
+    try:
+        within(TIMEOUT_S, lambda: request(socket_path, "are-you-there", b"?", timeout=TIMEOUT_S,
+                                          expected_uid=int(uid) if uid.isdigit() else None))
+    except SignetRefused as exc:
+        return exc.code != "busy"
+    except (SignetError, TimeoutError):
+        return False
     return True
 
 
 _cache: Dict[Tuple[Any, ...], SignetVerifier] = {}
+#: The newest registry version this process has read, by file and root key.
+_newest: Dict[Tuple[str, str], int] = {}
 
 
 def verifier_from_env() -> Optional[SignetVerifier]:
@@ -210,6 +244,10 @@ def verifier_from_env() -> Optional[SignetVerifier]:
                 registry = load_registry(handle.read(), root, min_version=oldest)
             made = SignetVerifier(registry, os.environ.get(ENV_ROW_PURPOSE) or "sentinel-ledger-row",
                                   os.environ.get(ENV_HEAD_PURPOSE) or "sentinel-ledger-head")
+            if registry.version < _newest.get((path, root), 0):
+                raise ValueError(f"it is version {registry.version}, and this process has already read version "
+                                 f"{_newest[path, root]}: an older registry was put back")
+            _newest[path, root] = registry.version
             _cache.clear()
             _cache[key] = made
         return _cache[key]

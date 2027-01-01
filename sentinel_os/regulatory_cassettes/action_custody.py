@@ -45,7 +45,11 @@ class ActionCustodyLens(RegulatoryCassette):
     def get_config(self) -> RegulatoryCassetteConfig:
         return RegulatoryCassetteConfig(
             name="action-custody",
-            version="1.0.0",
+            # 1.0.0 -> 1.0.1: governance_decider.py changed (the whole governor call has
+            # one time limit, and an answer the ledger cannot store is a refused
+            # answer), so the code hash moved. This cassette's own behaviour is
+            # UNCHANGED.
+            version="1.0.1",
             description="Records every governed action; refuses one that cannot be checked",
             regulation=_RULE,
             authority="The deploying organization",
