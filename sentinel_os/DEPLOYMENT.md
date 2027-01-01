@@ -14,7 +14,8 @@
 | `FORTRESS_AUDIT_KEY` | unset | Secret that signs the `sage_k` audit log (`FORTRESS_AUDIT_LOG`). Unset → a random key held only by that process, with a warning, so the log cannot be verified after a restart. The literal `development-key` is a published value: warned about everywhere, refused in production. A record that cannot be written to `FORTRESS_AUDIT_LOG` raises `RuntimeError` and stops the cycle; it is never dropped silently. |
 | `FORTRESS_ENV` | unset | Set to exactly `production` to make `sage_k` refuse to import without a unique `FORTRESS_AUDIT_KEY`, `GsaUniversalAdapter` refuse to start without a GSA chain key, `api_key_auth` (imported by the ingress, `api_server_v2.py`) refuse to start without `ICEBERG_API_KEYS` instead of generating a development key, and the ledger (`PostgreSQLLedger`) refuse to start without `ICEBERG_LEDGER_ANCHOR_PATH` and refuse to start with either developer-only override set (`ICEBERG_LEDGER_CONSERVATION_DEV_OVERRIDE`, `ICEBERG_LEDGER_ATTESTATION_DEV_OVERRIDE`). The Docker image sets it to `production`, and the compose file states it for the ingress and the worker. Any other program run from the image (an audit script, say) is a production profile too and needs the anchor path. |
 | `GSA_CHAIN_KEY` | unset | Secret that HMAC-signs the `sage_k` GSA hash chain when no `chain_key` is passed to `GsaUniversalAdapter`. Unset outside production: the chain is unkeyed and a sender can forge it. Required in production. Use a distinct key per environment. |
-| `CLAUDE_API_KEY` | unset | Used by the IVR governor client, which now lives in the **GSA-815** repo (`claude_governance_api.py`). Not read by this kernel directly. |
+| `CLAUDE_API_KEY` | unset | The governor's key, read by `sentinel_worker.py`. Without it the worker runs and every decision that needs a governor is recorded not approved (`No API client configured`). GSA-815's own governor client reads the same name. |
+| `GOVERNOR_TIMEOUT_S` | `20` | The most one governor call may take, in total. Then the decision is recorded not approved. |
 | `TWILIO_ACCOUNT_SID` / `TWILIO_API_KEY` / `TWILIO_API_SECRET` | unset | Twilio call-log ingestion moved to the **GSA-815** repo. |
 | `ICEBERG_API_KEYS` | unset | Keys the ingress (`api_server_v2.py`) accepts, written `key:name,key:name`. Docker-compose refuses to start without it. Run bare with it unset, the ingress starts with authentication and rate limiting off and logs a warning, which is for development only. With `FORTRESS_ENV=production` and it unset, the ingress refuses to start. |
 | `ICEBERG_REQUIRE_API_KEYS` | unset | Set to `true` in production. The ingress then refuses to start without `ICEBERG_API_KEYS` instead of running open. |
@@ -26,7 +27,7 @@
 | `ICEBERG_LEDGER_REQUIRE_ATTESTATION` | (on) | Kept for compatibility. Enforcement is on by default: an unsigned `authorized_by` claim is refused, the ledger refuses to start without a signing key, a `retired_key` row is a `verify_chain` violation. A falsy value is ignored (with a warning); only the override above switches enforcement off. |
 | `ICEBERG_LEDGER_SIGNET_REGISTRY` / `ICEBERG_LEDGER_SIGNET_ROOT_KEY` | unset | SIGNET's signed registry file, and the root public key (64 hex) it is checked with. Enough to check rows SIGNET signed; cannot sign. Get the root key apart from the file. See "Signing through SIGNET". |
 | `ICEBERG_LEDGER_SIGNET_SOCKET` / `ICEBERG_LEDGER_SIGNET_UID` | unset | Writers only. SIGNET's socket, and the account number it runs as. Setting the socket turns signing through SIGNET on, and `ICEBERG_LEDGER_ATTESTATION_KEY` must then be gone. |
-| `ICEBERG_LEDGER_SIGNET_MIN_VERSION` | `1` | Refuse a registry older than this version. Raise it when a key is revoked. |
+| `ICEBERG_LEDGER_SIGNET_MIN_VERSION` | `1` | Refuse a registry older than this version. **Raise it every time a registry is published, in production.** Without it, whoever can replace the file can put back one from before a key was revoked. A running process remembers the newest version it has read; a restarted one does not. |
 | `ICEBERG_LEDGER_SIGNET_ROW_PURPOSE` / `ICEBERG_LEDGER_SIGNET_HEAD_PURPOSE` | `sentinel-ledger-row` / `sentinel-ledger-head` | Only for a registry that serves several ledgers. |
 | `ICEBERG_LEDGER_ANCHOR_PATH` | unset | Where the ledger seals its head hash and row count after every append (TACK Layer 5). Outside the database, on a path the ledger service cannot reach; the compose profile mounts it on the worker only. Verified writable at boot when set. The writer compares the file with the ledger at every start and before every new seal; when they disagree it leaves the file alone and stops (see "When the ledger and its anchor disagree"). One path per ledger: never point two environments at the same file. **Required** when `FORTRESS_ENV=production`: the ledger refuses to start without it, because with no anchor an emptied ledger verifies OK. Deleting the rows and the anchor file together is still not caught; that needs an anchor kept off the host. |
 | `TWIN_CUSTOMER_KEYS_FILE` | unset | Path to a JSON object that maps each twin replica id to its customer's Ed25519 public key (base64). Only ids listed here can register with the twin receiver. Unset, missing, unreadable or malformed means every registration is refused. Reread on every registration, so adding a customer needs no restart. |
@@ -43,6 +44,11 @@
 | `TRANSMISSION_NAMESPACE` | `sq:<queue id>` | Key prefix for the queue. |
 | `SENTINEL_QUEUE_ID` | `v12` | Queue id. The worker also accepts `SENTINEL_QUEUE_NAME` as an explicit override. |
 | `SENTINEL_CASSETTE` | `mortgage` | The rule pack the worker governs with (`cassettes/<name>_cassette.py`). One per worker, each on its own queue. |
+| `SENTINEL_REGULATORY_LENS` | the cassette's own | The lens that checks each decision. `none` turns it off, for mortgage that is the Regulation B checks. The worker refuses `none` for a cassette that must record every case. |
+| `SENTINEL_PRECEDENT_RULEBOOK` / `SENTINEL_PRECEDENT_ROSTER` | unset | The Binding Precedent lens's declared rules and its reviewers. Set both or neither. |
+| `SENTINEL_HERALD_KEYS`, `SENTINEL_HERALD_FACTORS`, `SENTINEL_AI_REVIEW_FIELDS`, `SENTINEL_AI_REVIEW_ON_CONCERN` | unset | The HERALD and UAI-2 connections, each off until set. See [`docs/CONNECTIONS.md`](../docs/CONNECTIONS.md). |
+| `SENTINEL_EPISTEMIC_MODE` | `record` | What a flag on the governor's own reasoning does: `record` only records it, `terminal` and `strict` refuse. Any other value is logged as a warning and means `record`. The mode is sealed on each decision. |
+| `SENTINEL_REPORT_SIGNING_KEY` / `SENTINEL_REPORT_SIGNING_KEY_FILE` | unset | Signs the fair lending report (`fair_lending_test.py`). Unset, the report says it is unsigned. |
 | `SENTINEL_TRANSMISSION_QUEUE_CAPACITY` | `10000` | Queue size at which the ingress delay reaches its 2 second maximum. `0` turns the delay off. |
 | `TWIN_TARGETS_FILE` | `twin_targets.json` (in the shipper's working directory) | Routing table the twin shipper reads: one target per replica site. COMPLIANCE.md describes the twin as off by default. |
 | `SENTINEL_REDIS_URL` | `redis://localhost:6379/0` | Redis used by the twin shipper and sync worker. |
@@ -589,6 +595,13 @@ signature. `governance/signet_attestation.py` is the connection.
 5. Stop every writer. Unset `ICEBERG_LEDGER_ATTESTATION_KEY`. Put the old key in
    `ICEBERG_LEDGER_ATTESTATION_KEYS_PREVIOUS`, so that rows it signed, and the head anchor it sealed last, still check.
    It can no longer sign anything that counts. Set the four `ICEBERG_LEDGER_SIGNET_*` variables and start.
+6. Set SIGNET's `max_connections_per_account` (16 is enough for a worker, an ingress and a command). Without it, any
+   account on the machine can hold all of SIGNET's 64 connections, and nothing is written meanwhile.
+
+**Changing SIGNET's key.** Publish the next registry with `--previous`, naming the new key as the current one. From the
+new key's first row, a row signed with the old key counts nowhere and every check names it. Until that first row exists,
+a row signed with the old key still counts, so write one at once. **Revoking** a key says that none of its signatures
+can be believed, so every honest row it signed is reported as well. There is no "revoked from row N".
 
 **The comparison is the point; schedule it.** Nothing in this repository runs it. Copy SIGNET's log first, export the
 ledger second, then, as the person who looks after SIGNET and not the one who looks after the writer:
@@ -596,20 +609,26 @@ ledger second, then, as the person who looks after SIGNET and not the one who lo
     python3 tools/signed_digests.py --export ledger.json --signet-registry registry.json --signet-root-key <hex> > list.txt
     signet match-log --log signatures.log --purpose sentinel-ledger-row --list list.txt
 
+`signed_digests.py` names on its error output each row whose signature or hash does not hold, leaves it out of the list
+and exits 1. Use the list all the same: one such row must not stop the comparison, and anybody with the restricted login
+can add one. The exit code says that `verify_ledger.py` will have something to report.
+
 `NOT IN LEDGER` means a signature whose row is gone or changed. A writer that stopped between signing and saving leaves
 the same trace, so look, and then name that entry with `--explained`. `signet match-log` needs a SIGNET that has it
 (SIGNET's `claude/sentinel-connection` change or later); the version pinned in `requirements.txt` is the client only.
 
 **When SIGNET is down** nothing is written and nothing else signs. The worker gives back the job it held (one of its few
-attempts is used), takes no more, and looks again every 5 seconds. Each look that succeeds is one refused line in
-SIGNET's log. When SIGNET answers and refuses, the worker stops, since waiting would not help.
+attempts is used), takes no more, and looks again every 5 seconds. A SIGNET that is frozen or has no free connection
+counts as down too: it is back when it answers a request. Each look that succeeds is one refused line in SIGNET's log
+(purpose `are-you-there`). One signature may take 5 seconds in all. When SIGNET answers and refuses, the worker stops, since waiting would not help.
 
 **Cost.** Two signatures for each row, one for the row and one for the anchor, inside the append lock. Measured
 2026-12-31 on one machine, 150 decisions each way: median 10.1 ms for a decision, against 6.7 ms with the shared key.
 
 **What it does not do.** It does not judge rows: a writer that was taken over can still have a false one signed, and it
 will be in both the ledger and the log. It does not know where the chain ends, so it signs any head it is asked to; the
-comparison covers rows, not anchors. Whoever administers the machine controls both programs. Rows with no
+comparison covers rows, not anchors. So a writer and the database owner together can cut unsigned rows off the end and
+seal the shorter chain, and every check passes: keep a copy of each sealed anchor somewhere neither can reach. Whoever administers the machine controls both programs. Rows with no
 `authorized_by` are signed by nobody, as before.
 
 ## Known gaps (see section 4 of the root README for current test numbers)

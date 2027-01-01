@@ -139,6 +139,8 @@ SENTINEL_TWIN_SHIP_TOKEN="<sealed-envelope-keymat>"
 
 ## 4. SYSTEM STARTUP
 
+> **Do not use the commands in this section or in section 5.** They name programs that no longer exist (`api_server_resilient.py`, `scripts/twin_migrate.py`, `scripts/twin_sync_worker.py`, `Tests/test_governance_verification.py`), and the worker takes no `--ledger-dsn`. Start, upgrade and check the system with [`sentinel_os/DEPLOYMENT.md`](../../sentinel_os/DEPLOYMENT.md). The parts of this section on loan results, the cohort sweep and the Binding Precedent lens, and section 12, are newer and current.
+
 ### Production services
 
 `FACT` **Ingestion worker** — processes call records, judges, records outcomes:
@@ -330,11 +332,9 @@ clean, findings = ledger.verify_chain()
 | Error | Documented cause | Documented remedy |
 |---|---|---|
 | `RuntimeError: ICEBERG_LEDGER_RUNTIME_USER not set` | Runtime identity not configured; fail-closed by design | Set the runtime identity to the `ledger_reader` role |
-| `cassette_version_conflict: governance_decision hash mismatch` | Running decision logic does not match the hash bound to stored records | Drop `ledger_entries` and rebuild from the twin. Characterized in the sources as binding enforcement working correctly |
+| `cassette_version_conflict: governance_decision hash mismatch` | Running decision logic does not match the hash bound to stored records | **Never drop `ledger_entries`** (an older version of this table said to). The code changed and its version label did not: give the cassette a new label, or go back to the code that was bound. If nobody changed the code, go to section 12 |
 | `permission denied for ledger_entries` | Runtime role lacks required grants | Verify the role holds SELECT and INSERT — not UPDATE or DELETE |
 | `test_twin_live.py: psycopg2.OperationalError` | Twin identities not provisioned; requires Unix-socket peer authentication | Run `./scripts/twin_ensure_services.sh` |
-
-`INTERPRETATION` The second remedy deserves an operator's full attention before it is ever needed. The documented response to a detected integrity conflict is destruction of the primary record set and reconstruction from the replica. That is a high-consequence operation with no documented pre-checks, no documented verification that the replica is complete first, no documented approval requirement, and no documented rollback.
 
 **Fail-closed conditions** `FACT` The system refuses to operate — rather than degrading — when: the runtime identity is unset; the runtime identity is the table owner or a superuser; a cassette declares a parameter belonging to a disabled capability; or a cassette's code hash does not match its binding.
 
