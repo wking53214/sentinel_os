@@ -46,3 +46,8 @@ cns @ git+https://github.com/wking53214/CNS.git@v5.0.0
 # not the separators. No DIT tag contains it yet; d4761d4 is the merge commit on DIT
 # main, so it stays reachable.
 dit @ git+https://github.com/wking53214/DIT.git@d4761d44495d43a6f96a2b4a71c469f8c90687e6
+# The separate signer. Used only when a ledger is configured to sign, or to check rows that were signed, through
+# SIGNET (governance/signet_attestation.py); nothing else imports it, and it brings no dependency that is not
+# already here (cryptography). This installs the client and the checker. The signer itself runs elsewhere, under
+# its own account. Public; pinned to a commit on SIGNET main (version 0.1.0 has no tag).
+signet @ git+https://github.com/wking53214/SIGNET.git@33bb342d338dd5ecb20619168722d14d63c4d078

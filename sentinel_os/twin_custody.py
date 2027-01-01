@@ -79,6 +79,8 @@ from cns.gate import subject_digest as _cns_subject_digest
 from governance.authorized_by_attestation import (
     SIGNATURE_FIELD as _SIGNATURE_FIELD,
     _ENVELOPE_TAG_V3,
+    SignetKey as _SignetKey,
+    signed_by_signet as _signed_by_signet,
     STATUS_RETIRED_KEY as _ATT_RETIRED_KEY,
     STATUS_UNVERIFIABLE as _ATT_UNVERIFIABLE,
     _as_keyset,
@@ -760,7 +762,8 @@ def unsigned_evidence(row: Dict[str, Any], signed_from: Any) -> Optional[str]:
     missing = [what for what, held in (
         ("name", row.get("authorized_by")), ("signature", signature),
         ("signature over its content",
-         not signature or str(signature).startswith(f"{_ENVELOPE_TAG_V3}."))) if not held]
+         not signature or str(signature).startswith(f"{_ENVELOPE_TAG_V3}.")
+         or _signed_by_signet(signature))) if not held]
     if not missing:
         return None
     return (f"a {row.get('record_kind')} row with no {' and no '.join(missing)}; every one "
@@ -778,6 +781,27 @@ def nameless_row(row: Dict[str, Any], policy_from: Any) -> Optional[str]:
         return None
     return (f"a {row.get('record_kind')} row with no authorized_by; every writer of this "
             f"kind names one, signed since row {policy_from}")
+
+
+def shared_key_after_signet(row: Dict[str, Any], signet_from: Any) -> Optional[str]:
+    """Once a row holds a SIGNET signature that checks out, the service no
+    longer signs with the shared key, and whoever still has that key (an old
+    writer, or anybody who could check a row) could sign with it. So a later
+    row signed the old way was not written by the service, even when the
+    signature is right. None when the row holds or the switch had not come."""
+    if signet_from is None or not row.get(_SIGNATURE_FIELD) or _signed_by_signet(row[_SIGNATURE_FIELD]):
+        return None
+    return (f"signed with the shared key; every row has been signed by SIGNET since "
+            f"row {signet_from}")
+
+
+def signet_switch_row(rows: List[Dict[str, Any]], keys: Any) -> Any:
+    """The id of the first row whose SIGNET signature checks out, or None."""
+    keyset = _as_keyset(keys)
+    if keyset.signet is None:
+        return None
+    return next((row.get("id") for row in rows if _signed_by_signet(row.get(_SIGNATURE_FIELD))
+                 and verify_row_attestation(row, keyset)[0] == _SEED_OK), None)
 
 
 def verify_shuffle_seed_row(row: Dict[str, Any], keys: Any = None) -> Tuple[bool, Optional[str]]:
@@ -809,8 +833,9 @@ def verify_rows(rows: List[Dict[str, Any]], keys: Any = None
     passed, a decision with no identity or signature (UNATTESTED), the same
     for a cassette binding after a binding_attestation row and for a contract
     or disclosure row after an evidence_attestation row, and a
-    row naming no one of a kind that always does (UNATTESTED). Rows
-    before the markers are untouched.
+    row naming no one of a kind that always does (UNATTESTED), and, once a
+    row's SIGNET signature has held, a row signed with the shared key
+    (UNATTESTED). Rows before the markers are untouched.
     """
     prev = "genesis"
     policy_from = None
@@ -818,6 +843,7 @@ def verify_rows(rows: List[Dict[str, Any]], keys: Any = None
     bindings_signed_from = None
     evidence_signed_from = None
     bound_from = None
+    signet_from = None
     for row in rows:
         row_id = row.get("id")
         if row.get("previous_hash") != prev:
@@ -844,12 +870,15 @@ def verify_rows(rows: List[Dict[str, Any]], keys: Any = None
                     f"attestation has been enforced since row {policy_from}")
         unsigned = (unsigned_decision(row, signed_from)
                     or unsigned_binding(row, bindings_signed_from)
-                    or unsigned_evidence(row, evidence_signed_from))
+                    or unsigned_evidence(row, evidence_signed_from)
+                    or shared_key_after_signet(row, signet_from))
         if unsigned:
             return (row_id, VIOLATION_UNATTESTED, unsigned)
         nameless = nameless_row(row, policy_from)
         if nameless:
             return (row_id, VIOLATION_UNATTESTED, nameless)
+        if signet_from is None:
+            signet_from = signet_switch_row([row], keys)
         if row.get("record_kind") == _DECISION_ATTESTATION_RECORD_KIND and signed_from is None:
             signed_from = row_id
         if (row.get("record_kind") == _BINDING_ATTESTATION_RECORD_KIND
@@ -877,6 +906,8 @@ def verify_rows(rows: List[Dict[str, Any]], keys: Any = None
 
 HEAD_ANCHOR_ENV = "ICEBERG_LEDGER_ANCHOR_PATH"
 HEAD_ANCHOR_VERSION = 1
+#: Sealed by SIGNET: the same fields, and `signature` where version 1 has `hmac`.
+HEAD_ANCHOR_VERSION_SIGNET = 2
 _ANCHOR_DOMAIN = b"sentinel_os.head_anchor.v1"
 _ANCHOR_FIELDS = ("head", "entries", "sealed_at", "key_fingerprint")
 
@@ -904,7 +935,13 @@ def head_anchor_payload(head: str, entries: int, sealed_at: str,
     return _ANCHOR_DOMAIN + b"\x00" + canonical_json(fields)
 
 
-def build_head_anchor(head: str, entries: int, key: bytes,
+def _signet_anchor_payload(label: bytes, anchor: Dict[str, Any]) -> bytes:
+    """What SIGNET signs for an anchor: its label, which names the ledger,
+    then every field but the signature."""
+    return label + canonical_json({k: v for k, v in anchor.items() if k != "signature"})
+
+
+def build_head_anchor(head: str, entries: int, key: Any,
                       sealed_at: Optional[str] = None,
                       name: Optional[str] = None) -> Dict[str, Any]:
     """The anchor for a chain whose head is `head` after `entries` rows,
@@ -917,6 +954,14 @@ def build_head_anchor(head: str, entries: int, key: bytes,
     if sealed_at is None:
         from datetime import datetime, timezone
         sealed_at = datetime.now(timezone.utc).isoformat()
+    if isinstance(key, _SignetKey):
+        sealed = {"v": HEAD_ANCHOR_VERSION_SIGNET, "head": head, "entries": int(entries),
+                  "sealed_at": sealed_at}
+        if name:
+            sealed["name"] = name
+        sealed["signature"] = key.sign_head(
+            _signet_anchor_payload(key.verifier.head_label, sealed))
+        return sealed
     fp = _key_fingerprint(bytes(key))
     import hmac as _hmac
     digest = _hmac.new(bytes(key), head_anchor_payload(head, entries, sealed_at, fp, name),
@@ -928,7 +973,7 @@ def build_head_anchor(head: str, entries: int, key: bytes,
     return anchor
 
 
-def write_head_anchor(path: str, head: str, entries: int, key: bytes,
+def write_head_anchor(path: str, head: str, entries: int, key: Any,
                       sealed_at: Optional[str] = None,
                       name: Optional[str] = None) -> Dict[str, Any]:
     """Write the anchor atomically (temp file, then rename) so a reader never
@@ -950,6 +995,9 @@ def read_head_anchor(path: str) -> Dict[str, Any]:
             anchor = json.load(fh)
     except (OSError, ValueError) as exc:
         raise CustodyError(f"anchor {path} cannot be read: {type(exc).__name__}: {exc}") from exc
+    if isinstance(anchor, dict) and anchor.get("v") == HEAD_ANCHOR_VERSION_SIGNET \
+            and {"head", "entries", "sealed_at", "signature"} <= set(anchor):
+        return anchor
     if not isinstance(anchor, dict) or anchor.get("v") != HEAD_ANCHOR_VERSION \
             or any(k not in anchor for k in _ANCHOR_FIELDS + ("hmac",)):
         raise CustodyError(f"anchor {path} is not a v{HEAD_ANCHOR_VERSION} head anchor")
@@ -963,6 +1011,13 @@ def verify_head_anchor(anchor: Dict[str, Any], keys: Any) -> Tuple[str, Optional
     ks = _as_keyset(keys)
     if ks.is_empty():
         return (_ATT_UNVERIFIABLE, "no key held to check the anchor")
+    if anchor.get("v") == HEAD_ANCHOR_VERSION_SIGNET:
+        if ks.signet is None:
+            return (_ATT_UNKNOWN_KEY, "anchor sealed by SIGNET, whose registry this verifier was not given")
+        held, why = ks.signet.status(ks.signet.head_purpose, str(anchor.get("signature")),
+                                     _signet_anchor_payload(ks.signet.head_label, anchor))
+        return ({True: _SEED_OK, False: _ATT_INVALID, None: _ATT_UNKNOWN_KEY}[held],
+                f"anchor {why}" if why else None)
     fp = str(anchor.get("key_fingerprint"))
     if "name" in anchor and not anchor["name"]:
         return (_ATT_INVALID, "anchor carries an empty name field, which nothing signed")
@@ -985,23 +1040,26 @@ def verify_head_anchor(anchor: Dict[str, Any], keys: Any) -> Tuple[str, Optional
 
 
 def check_head_anchor(rows: List[Dict[str, Any]], anchor: Dict[str, Any],
-                      keys: Any) -> Optional[Tuple[Any, str, str]]:
+                      keys: Any, signet_from: Any = None) -> Optional[Tuple[Any, str, str]]:
     """check_anchored_position over a chain held in memory (rows in id order,
     each with id and current_hash)."""
     return check_anchored_position(anchor, keys, len(rows),
-                                   rows[-1] if rows else None, lambda n: rows[n - 1])
+                                   rows[-1] if rows else None, lambda n: rows[n - 1],
+                                   signet_from)
 
 
 def check_anchored_position(anchor: Dict[str, Any], keys: Any, count: int,
                             last: Optional[Dict[str, Any]],
                             row_at: Callable[[int], Dict[str, Any]],
-                            ) -> Optional[Tuple[Any, str, str]]:
+                            signet_from: Any = None) -> Optional[Tuple[Any, str, str]]:
     """Compare a chain of `count` rows, whose newest is `last` and whose n-th
     in id order is row_at(n), to its anchor. None when the anchored head is a prefix of the chain; else
     (row id, TRUNCATED, detail). Rows appended after the anchor was sealed
     are expected; fewer rows than anchored, or a different hash at the
     anchored position, means the chain was cut or rebuilt. An anchor that
     does not verify cannot vouch for a head, so that fails closed too.
+    `signet_from` is the row from which SIGNET signs (signet_switch_row): the
+    service never sealed that row or a later one with the shared key.
     """
     status, detail = verify_head_anchor(anchor, keys)
     if status not in (_SEED_OK, _ATT_RETIRED_KEY):
@@ -1019,6 +1077,11 @@ def check_anchored_position(anchor: Dict[str, Any], keys: Any, count: int,
                 f"the anchored head {str(anchor.get('head'))[:16]}.. is not the hash at "
                 f"row {entries} ({str(at.get('current_hash'))[:16]}..): the chain was "
                 f"rebuilt after it was sealed")
+    if (signet_from is not None and anchor.get("v") == HEAD_ANCHOR_VERSION
+            and at.get("id") >= signet_from):
+        return (at.get("id"), VIOLATION_TRUNCATED,
+                f"anchor cannot be trusted: it is sealed with the shared key, and SIGNET "
+                f"has signed since row {signet_from}")
     return None
 
 

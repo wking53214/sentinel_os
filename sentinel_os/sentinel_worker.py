@@ -136,11 +136,16 @@ from event_v1 import EventIntegrityError, EventV1, assemble_episode, make_event
 from governance_harness import GovernanceHarness, episode_digest
 from issue_count import count_issues
 from governance.ledger_postgres import DecisionBlockedError, LedgerAnchorError, recording_job
+from governance.signet_attestation import ENV_SOCKET, SignerUnavailable, signer_answers
 from operational_resilience import setup_logging
 
 from queue_schema import ClaimedJob, Outcome, Reason, TransmissionQueue
 
 logger = setup_logging("SentinelWorker")
+
+
+#: How long a worker that got no signature waits before it looks for the signer again.
+SIGNER_RETRY_S = 5.0
 
 
 def _harness_config_from_env() -> dict:
@@ -626,9 +631,10 @@ class GovernanceHarnessJobAdapter:
                 "claude_safe": None,
                 "intent": episode.domain,
             }
-        except LedgerAnchorError:
+        except (LedgerAnchorError, SignerUnavailable):
             # Not a write to retry: the ledger no longer matches its head
-            # anchor. handle_one stops this worker on it.
+            # anchor, or SIGNET did not sign. handle_one stops or pauses this
+            # worker on it.
             raise
         except Exception:
             # GovernanceHarness.process() does not catch a ledger-write
@@ -708,6 +714,7 @@ class SentinelWorker:
         self.processed = 0
         self.acked = 0
         self.failed = 0
+        self._signer_silent = False  # handle_one got no signature; take no job until one can be had
 
     # ------------------------------------------------------- lifecycle --
     def start_reaper(self) -> None:
@@ -804,6 +811,21 @@ class SentinelWorker:
                             extra={"extra_data": {**log_ctx, "error": str(exc)}})
             self.queue.fail(job, Reason.DB_CONNECTION_LOSS, f"ledger anchor: {exc}")
             raise
+        except SignerUnavailable as exc:
+            # No signature, no row. Every next job would fail the same way,
+            # and a job has only a few attempts, so give this one back and
+            # take no more until the signer answers (run_forever). When it
+            # answered and refused, waiting changes nothing: stop.
+            self.failed += 1
+            self._signer_silent = True
+            logger.critical("No signature from SIGNET; worker %s",
+                            "stopping" if exc.refused else "pausing",
+                            extra={"extra_data": {**log_ctx, "error": str(exc)}})
+            outcome, _ = self.queue.fail(job, Reason.DB_CONNECTION_LOSS, f"ledger signer: {exc}")
+            if exc.refused:
+                self.stop()
+                raise
+            return outcome
         except Exception as exc:
             reason = TransmissionQueue.classify_exception(exc)
             outcome, backoff = self.queue.fail(
@@ -896,6 +918,11 @@ class SentinelWorker:
             "worker_id": self.worker_id, "queue_prefix": self.queue.prefix}})
         try:
             while not self._stop.is_set():
+                if self._signer_silent:
+                    if self._stop.wait(SIGNER_RETRY_S) or not signer_answers(os.environ.get(ENV_SOCKET, "")):
+                        continue
+                    self._signer_silent = False
+                    logger.warning("SIGNET answers again; worker resuming")
                 job = self.queue.claim(
                     self.worker_id, wait_timeout_s=self.claim_wait_s
                 )

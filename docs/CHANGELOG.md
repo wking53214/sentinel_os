@@ -8,6 +8,11 @@ full detail; this is the skim version.
 
 ## 2027-01-01
 
+- **A ledger can sign through SIGNET and hold no key (opt-in, one way).** SIGNET, a separate program, signs
+  each row and each anchor seal and logs every signature. `tools/signed_digests.py` lists what the ledger
+  says was signed, and SIGNET's `match-log` compares the two, which finds history that was rewritten and
+  signed again. Unset, nothing signs or checks differently; the signature column is widened by the next
+  bootstrap. Delivery record: `APPLY_signet_connection.md`.
 - **CI runs the suite once, and the bar signer no longer repeats finished work.** The signer keeps each
   chain entry's hash tree, and a signature already checked over the same bytes and key is not checked
   again. No check, slip or verdict changes. The `Summarize results` step, which ran every test a second
