@@ -234,7 +234,7 @@ def test_copying_a_real_grant_does_not_undo_its_revocation(world):  # noqa: F811
     assert not _may_leave(ledger)
     with pytest.raises(psycopg2.errors.UniqueViolation):
         _insert_as_the_writer(open_ledger.dbname, granted)
-    _insert_as_the_writer(open_ledger.dbname, {**granted, "current_hash": "f" * 64})
+    _insert_as_the_writer(open_ledger.dbname, {**granted, "current_hash": "f" * 64})  # a false hash
     assert not _may_leave(ledger)
 
 
@@ -258,6 +258,99 @@ def test_an_arrival_that_cannot_be_checked_still_has_to_be_deleted(world):  # no
     _forge(world, "contract_ingest", {"counterparty": WHO, "ingest_id": "ING-1", "data_scope": "records",
                                       "received_at": _ago(200)}, key=OTHER)
     assert _retention(ledger) == "overdue"
+
+
+def test_an_arrival_that_cannot_be_checked_does_not_replace_one_that_can(world):  # noqa: F811
+    """The report reads the last arrival of an id, so a false later one would restart its clock."""
+    ledger = world[0]()
+    ledger.record_contract_ingest("c:1", WHO, "ING-1", "records", _ago(200))
+    later = {"counterparty": WHO, "ingest_id": "ING-1", "data_scope": "records", "received_at": _ago(1)}
+    for _ in range(3):
+        _forge(world, "contract_ingest", later, key=OTHER)
+    assert _retention(ledger) == "overdue"
+    assert len(ledger.get_contract_rows(WHO)) == 1
+
+
+def test_the_limit_is_on_the_rows_that_can_be_checked(world):  # noqa: F811
+    ledger = world[0]()
+    for n in range(3):
+        _forge(world, "contract_ingest", {"counterparty": WHO, "ingest_id": f"FALSE-{n}"}, key=OTHER)
+    ledger.record_contract_ingest("c:1", WHO, "ING-1", "records", _ago(200))
+    assert "ING-1" in [r["data"]["ingest_id"] for r in ledger.get_contract_rows(WHO, limit=1)]
+
+
+@pytest.mark.parametrize("listed", [False, True])
+def test_a_key_dropped_from_the_settings_does_not_bring_a_forged_row_back(world, monkeypatch, listed):  # noqa: F811
+    """The new key writes its own marker. What the old one's marker refused stays refused."""
+    ledger = world[0]()
+    ledger.record_contract_ingest("c:1", WHO, "ING-1", "records", _ago(200))
+    _forge(world, "contract_deletion", DELETION)
+    _forge(world, "contract_ingest", {"counterparty": WHO, "ingest_id": "ING-1", "received_at": _ago(1)})
+    monkeypatch.delenv(tc.HEAD_ANCHOR_ENV)
+    monkeypatch.setenv(att.ENV_KEY, "the-key-after-the-change")
+    if listed:
+        monkeypatch.setenv(att.ENV_KEYS_PREVIOUS, KEY.decode())
+    assert _retention(world[0]()) == "overdue"
+
+
+NOT_ASCII = f"abv3.{att.key_fingerprint(KEY)}.\u00e9"
+
+
+def test_a_signature_that_is_not_ascii_is_a_finding_and_stops_nothing(world):  # noqa: F811
+    open_ledger, run, _ = world
+    ledger = open_ledger()
+    ledger.bind_cassette_version("c:0", "a" * 64)
+    _grant(ledger)
+    ledger.record_contract_ingest("c:1", WHO, "ING-1", "records", _ago(200))
+    odd = {"name": "ops", "authorized_by_sig": NOT_ASCII}
+    first = _forge(world, "contract_deletion", DELETION, **odd)
+    _forge(world, "regulatory_disclosure",
+           {"regulation": "Reg X", "check": "check", "action": "flag", "subject": "S-1"},
+           cassette_version="lens:1", decision_output={"n": 1}, **odd)
+    _forge(world, EVIDENCE_ATTESTATION_RECORD_KIND, {"required_from": "x"}, **odd)
+    _forge(world, "binding_attestation", {"required_from": "x"}, **odd)
+    _forge(world, "cassette_binding", {"cassette_version": "c:1"}, **odd)
+    assert _retention(ledger) == "overdue" and _may_leave(ledger)
+    assert ledger.record_regulatory_disclosure(
+        "lens:1", "Reg X", "check", "flag", "S-1", {"n": 1})["status"] == "created"
+    assert open_ledger().bind_cassette_version("c:1", "a" * 64)["status"] == "created"
+    assert _first_failure(world, ledger) == first
+
+
+@pytest.mark.parametrize("kind", [EVIDENCE_ATTESTATION_RECORD_KIND, "binding_attestation", "cassette_binding"])
+def test_a_body_that_is_not_an_object_is_a_finding_and_stops_nothing(world, kind):  # noqa: F811
+    open_ledger, run, _ = world
+    ledger = open_ledger()
+    ledger.bind_cassette_version("c:0", "a" * 64)
+    last = _rows(run)[-1]
+    row = {**dict.fromkeys(tc.SHIPPED_COLUMNS), "record_kind": kind, "action_type": kind, "node": "n",
+           "reason": "forged", "cassette_version": "c:1", "data": [1], "authorized_by": "ops",
+           "authorized_by_sig": NOT_ASCII, "previous_hash": last["current_hash"], "current_hash": "f" * 64}
+    forged = _insert_as_the_writer(open_ledger.dbname, row)
+    again = open_ledger()
+    assert again.bind_cassette_version("c:1", "a" * 64)["status"] == "created"
+    assert _first_failure(world, ledger) == forged
+
+
+def test_a_row_placed_before_a_real_one_does_not_make_the_real_one_a_copy(world, monkeypatch):  # noqa: F811
+    """A row number is taken before the row is committed, so a forger who waits can land in front
+    of a real revocation and carry its signature. With an anchor the ledger stops instead."""
+    monkeypatch.delenv(tc.HEAD_ANCHOR_ENV)
+    open_ledger, run, _ = world
+    ledger = open_ledger()
+    _grant(ledger)
+    _grant(ledger, "revoked")
+    revoked = _rows(run)[-1]
+    run("ALTER TABLE ledger_entries DISABLE TRIGGER USER")
+    run("UPDATE ledger_entries SET id = id + 100 WHERE id = %s", revoked["id"])
+    run("ALTER TABLE ledger_entries ENABLE TRIGGER USER")
+    run("SELECT setval(pg_get_serial_sequence('ledger_entries', 'id'), %s)", revoked["id"] - 1)
+    early = _insert_as_the_writer(open_ledger.dbname, {
+        **revoked, "data": {**revoked["data"], "state": "granted"}, "current_hash": "f" * 64})
+    assert early < revoked["id"] + 100
+    assert not _may_leave(ledger)
+    assert [r["data"]["state"] for r in ledger.get_contract_rows(WHO)
+            if r["record_kind"] == "contract_approval"] == ["granted", "revoked"]
 
 
 def test_a_forged_row_of_an_odd_shape_does_not_stop_the_report(world):  # noqa: F811

@@ -1020,7 +1020,7 @@ def deep_verify_row(row: Dict[str, Any], keys: Any = None) -> Tuple[bool, Option
     witness holds for the seed check; rows without a seed need none."""
     try:
         recomputed = recompute_current_hash(row)
-    except (KeyError, TypeError) as exc:
+    except Exception as exc:    # a row of any shape is a finding, never a crash
         return False, f"recompute-failed:{type(exc).__name__}:{exc}"
     if recomputed != row.get("current_hash"):
         return False, (f"{VIOLATION_TAMPERED}: hash-mismatch: recomputed {recomputed[:16]}.. "

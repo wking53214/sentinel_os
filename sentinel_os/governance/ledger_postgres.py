@@ -43,7 +43,7 @@ from cns.gate import subject_digest as cns_subject_digest
 import os as _os_for_anchor  # noqa: E402  (aliased below; see _head_anchor_path)
 from twin_custody import (CustodyError, HEAD_ANCHOR_ENV, SHIPPED_COLUMNS, binding_downgrade,
                           check_anchored_position, check_head_anchor,
-                          nameless_row, read_head_anchor, unsigned_binding,
+                          nameless_row, read_head_anchor, recompute_current_hash, unsigned_binding,
                           unsigned_decision, unsigned_evidence, verify_gate_record,
                           verify_row_attestation, write_head_anchor)
 from .human_selection_v1 import HUMAN_SELECTIONS
@@ -108,6 +108,20 @@ BINDING_SERVICE = "sentinel_os:bind_cassette_version"
 #: The same for SIGNED_EVIDENCE_KINDS: "sentinel_os:record_contract_deletion",
 #: say. It names the program that wrote the row and says that no person was named.
 EVIDENCE_SERVICE = "sentinel_os:record_"
+
+
+def _checked_signature(row: Dict[str, Any], keys: Any) -> Tuple[str, Optional[str]]:
+    """verify_row_attestation for a row anybody who may insert could have put
+    there: INVALID as well when its hash is not the hash of its content, or when
+    it cannot be read. With the hash checked, a row with the content, place and
+    signature of a real one has its hash too, and current_hash is unique."""
+    try:
+        if recompute_current_hash(row) != row.get("current_hash"):
+            return _ATT_STATUS_INVALID, "its hash is not the hash of its content"
+        return verify_row_attestation(row, keys)
+    except Exception as exc:
+        return _ATT_STATUS_INVALID, f"it cannot be read ({type(exc).__name__})"
+
 
 #: The one way a governance decision may reach the ledger without the episode
 #: it was judged from. Development machines and the test suite only: the
@@ -1783,7 +1797,7 @@ class PostgreSQLLedger:
         tell, and then every row the marker is about counts as it always did."""
         keys = attestation_keyset()
         return next((row["id"] for row in self._rows_of_kind(cursor, marker_kind)
-                     if verify_row_attestation(row, keys)[0]
+                     if _checked_signature(row, keys)[0]
                      in (_SEED_STATUS_OK, _ATT_STATUS_RETIRED_KEY)), None)
 
     def record_floor_policy(self, floor: str, level: str,
@@ -2722,7 +2736,7 @@ class PostgreSQLLedger:
         signed_from = self._bindings_signed_from(cursor)
         keys = attestation_keyset()
         for row in self._rows_of_kind(cursor, "cassette_binding", cassette_version):
-            status = verify_row_attestation(row, keys)[0]
+            status = _checked_signature(row, keys)[0]
             if (signed_from is not None and row["id"] > signed_from
                     and status in (_ATT_STATUS_ABSENT, _ATT_STATUS_UNATTESTED, _ATT_STATUS_INVALID)):
                 _log.error("SECURITY: cassette binding %s for %s was not written by this ledger "
@@ -4031,57 +4045,84 @@ class PostgreSQLLedger:
             """, (list(kinds), str(counterparty)))
             # The limit comes after, or enough forged rows would push real ones out.
             rows = self._evidence_that_counts(
-                cursor, [dict(zip(SHIPPED_COLUMNS, r)) for r in cursor.fetchall()])
+                cursor, [dict(zip(SHIPPED_COLUMNS, r)) for r in cursor.fetchall()], int(limit))
             return [{key: row[key] for key in (
                 "id", "timestamp", "record_kind", "cassette_version", "data",
                 "decision_output", "cassette_hash", "authorized_by",
-                "previous_hash", "current_hash")} for row in rows[:int(limit)]]
+                "previous_hash", "current_hash")} for row in rows]
         finally:
             self.pool.putconn(conn)
 
-    def _evidence_that_counts(self, cursor, rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    def _evidence_that_counts(self, cursor, rows: List[Dict[str, Any]],
+                              limit: Optional[int] = None) -> List[Dict[str, Any]]:
         """SIGNED_EVIDENCE_KINDS rows, oldest first, less any written after
         signing began that this ledger cannot vouch for. Each one left out is
         logged, stays on the chain, and verify_chain reports it for good.
+        `limit` is on the rows it does vouch for.
 
-        Left out: a row with no name, no signature over its content, or a
-        signature a held key contradicts, and an exact copy of an earlier row
-        (a copied grant would otherwise undo a later revocation).
+        Left out: a row with no name or no signature over its content, one
+        whose signature a held key contradicts, and one whose hash is wrong.
 
         A signature by a key not held here, or retired, proves nothing either
-        way. Such a row may add a duty (data arrived, data left) and never
-        take one away (data was deleted, or may leave); and a revocation like
-        that still takes its approval with it, because leaving out a real one
-        would let data go. A new approval gets past a false one.
+        way: it may be ours, rotated out and not listed. The same goes for an
+        unsigned row after a marker signed by such a key and before one this
+        ledger can check. Such a row never takes a duty away (data was deleted,
+        or may leave) and may add one: data left, or data arrived that no other
+        row says arrived, since a second arrival would replace the first. A
+        revocation like that still takes its approval with it, because leaving
+        out a real one would let data go. A new approval gets past a false one.
         """
-        signed_from = self._signed_from(cursor, EVIDENCE_ATTESTATION_RECORD_KIND)
         keys = attestation_keyset()
-        kept, seen, withdrawn = [], set(), set()
-        for row in rows:
-            signature = row.get(_AUTHORIZED_BY_SIG_FIELD)
-            copied = signature in seen
-            seen.add(signature or object())
-            if signed_from is None or row["id"] <= signed_from:
-                kept.append(row)
-                continue
-            why = ("a copy of an earlier row" if copied else unsigned_evidence(row, signed_from))
-            if not why:
-                status, detail = verify_row_attestation(row, keys)
-                if status == _SEED_STATUS_OK:
-                    kept.append(row)
-                    continue
-                why = detail or status
-                if status != _ATT_STATUS_INVALID:
-                    data = row.get("data") or {}
-                    if row["record_kind"] in ("contract_ingest", "contract_egress"):
-                        kept.append(row)
-                        continue
-                    if row["record_kind"] == "contract_approval" and data.get("state") == "revoked":
-                        withdrawn.add(str(data.get("approval_id")))
+        markers = [(row["id"], _checked_signature(row, keys)[0])
+                   for row in self._rows_of_kind(cursor, EVIDENCE_ATTESTATION_RECORD_KIND)]
+        ours = (_SEED_STATUS_OK, _ATT_STATUS_RETIRED_KEY)
+        certain_from = min((i for i, status in markers if status in ours), default=None)
+        signed_from = min((i for i, status in markers
+                           if status in ours + (_ATT_STATUS_UNKNOWN_KEY,)), default=None)
+        vouched, unproven, withdrawn = [], [], set()
+
+        def named(row, field):
+            data = row.get("data")
+            return str(data.get(field)) if isinstance(data, dict) else ""
+
+        def left_out(row, why):
             _log.error("SECURITY: %s row %s is not counted (%s); run verify_chain",
                        row["record_kind"], row["id"], why)
-        return [row for row in kept if row["record_kind"] != "contract_approval"
-                or str((row.get("data") or {}).get("approval_id")) not in withdrawn]
+
+        for row in rows:
+            if signed_from is None or row["id"] <= signed_from:
+                vouched.append(row)
+                continue
+            why = unsigned_evidence(row, signed_from)
+            open_question = certain_from is None or row["id"] <= certain_from
+            if not why:
+                status, detail = _checked_signature(row, keys)
+                if status == _SEED_STATUS_OK:
+                    vouched.append(row)
+                    continue
+                why, open_question = detail or status, status != _ATT_STATUS_INVALID
+            if open_question and row["record_kind"] in ("contract_ingest", "contract_egress"):
+                unproven.append((row, why))
+                continue
+            if (open_question and row["record_kind"] == "contract_approval"
+                    and named(row, "state") == "revoked"):
+                withdrawn.add(named(row, "approval_id"))
+            left_out(row, why)
+
+        arrived = {named(row, "ingest_id") for row in vouched
+                   if row["record_kind"] == "contract_ingest"}
+        kept = [row for row in vouched if row["record_kind"] != "contract_approval"
+                or named(row, "approval_id") not in withdrawn][:limit]
+        for row, why in unproven:
+            if row["record_kind"] == "contract_ingest":
+                if named(row, "ingest_id") in arrived:
+                    left_out(row, why)
+                    continue
+                arrived.add(named(row, "ingest_id"))
+            _log.error("SECURITY: %s row %s is not proven (%s) and is counted only because it "
+                       "adds a duty; run verify_chain", row["record_kind"], row["id"], why)
+            kept.append(row)
+        return sorted(kept, key=lambda row: row["id"])
 
     def get_regulatory_cassette_history(self,
                                         cassette_version: Optional[str] = None,

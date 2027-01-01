@@ -46,7 +46,8 @@ OTHER = {"id": 3, "record_kind": "threshold_adjust"}
     ([MARKER, _decision(2, ["e1"]), _event(3, "e1"), _event(4, "false")], [4]),
     ([MARKER, _decision(2), _event(3)], [3]),
     ([MARKER, _decision(2, legacy=["e1"]), _event(3)], [3]),      # the sealed list only, from here on
-    ([MARKER, _decision(2, ["e1"]), OTHER, _event(4)], [4]),
+    ([MARKER, _decision(2, ["e1"]), OTHER, _event(4)], []),       # somebody put a row between them
+    ([MARKER, _decision(2), OTHER, _event(4)], [4]),
     ([MARKER, _event(2)], [2]),
     ([_event(1)], [1]),
     ([_decision(1, legacy=["e1"]), _event(2), _event(3, "false")], [3]),
