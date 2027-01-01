@@ -44,6 +44,38 @@ services:
       retries: 10
       start_period: 5s
 
+  # --- one-off setup, run by a person ------------------------------------
+  # The only service besides the database itself that gets the owner login.
+  # It creates the schema, the append-only triggers, the restricted
+  # ledger_reader account and its password, then exits. It has a profile, so
+  # `docker compose up` never starts it. Run it before the first start, and
+  # again before the first start of a new version:
+  #
+  #   docker compose run --rm ledger-bootstrap
+  #
+  # It holds no attestation key and no anchor volume, and refuses to run with
+  # the key: nothing here can both rewrite the ledger and sign the result.
+  ledger-bootstrap:
+    build: .
+    profiles: ["bootstrap"]
+    command: ["python3", "scripts/bootstrap_ledger.py"]
+    environment:
+      PYTHONUNBUFFERED: 1
+      FORTRESS_ENV: production
+      POSTGRES_HOST: ledger
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: iceberg_ledger
+      POSTGRES_USER: iceberg
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD (see .env.example)}
+      ICEBERG_LEDGER_RUNTIME_USER: ledger_reader
+      ICEBERG_LEDGER_RUNTIME_PASSWORD: ${ICEBERG_LEDGER_RUNTIME_PASSWORD:?set ICEBERG_LEDGER_RUNTIME_PASSWORD (see .env.example)}
+    restart: "no"
+    healthcheck:
+      disable: true
+    depends_on:
+      ledger:
+        condition: service_healthy
+
   # --- governed mortgage lane -------------------------------------------
   # ingress (api_server_v2) -> redis queue -> sentinel_worker ->
   # GovernanceHarness(MortgageCassette) + CFPB/ECOA Reg B lens -> ledger.
@@ -131,13 +163,10 @@ services:
       POSTGRES_HOST: ledger
       POSTGRES_PORT: 5432
       POSTGRES_DB: iceberg_ledger
-      POSTGRES_USER: iceberg
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD (see .env.example)}
-      # Required, and easy to miss: these two are read by the ledger
-      # itself, not by sentinel_worker's own config function, so they do
-      # not appear anywhere in the worker's source. The ledger refuses to
-      # boot without a declared non-owner runtime identity (fail-closed,
-      # no privileged fallback) -- same pair the iceberg service sets.
+      # The restricted account, and no other. The owner login is not here on
+      # purpose: the worker does not need it, and the ledger refuses to start
+      # where POSTGRES_PASSWORD is set. On a database that
+      # ledger-bootstrap (above) has not set up, the worker stops and says so.
       ICEBERG_LEDGER_RUNTIME_USER: ledger_reader
       ICEBERG_LEDGER_RUNTIME_PASSWORD: ${ICEBERG_LEDGER_RUNTIME_PASSWORD:?set ICEBERG_LEDGER_RUNTIME_PASSWORD (see .env.example)}
       # The worker constructs the ledger, so the attestation key belongs

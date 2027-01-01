@@ -357,3 +357,11 @@ jobs:
           docker run --rm --env ICEBERG_API_KEYS=ci-key:ci --entrypoint python3 \
             sentinel-os-ci -c "import api_server_v2; print('IMPORT_OK')" | tee import.log
           grep -q IMPORT_OK import.log
+
+      - name: The shipped compose file keeps the owner login out of the writer
+        run: |
+          # Runs docker-compose.yml itself: an unprovisioned database stops
+          # the worker, the bootstrap is run by hand and twice, the worker
+          # then starts with the restricted account only, and the attacks run
+          # from inside its container with everything it holds.
+          sentinel_os/scripts/check_compose_boundary.sh

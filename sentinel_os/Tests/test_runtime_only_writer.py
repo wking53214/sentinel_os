@@ -17,6 +17,7 @@ import uuid
 
 import psycopg2
 import pytest
+import yaml
 
 import twin_custody as tc
 from Tests.conftest import PG_CONFIG
@@ -390,6 +391,33 @@ def test_production_bootstrap_refuses_to_hold_the_signing_key(empty):
 def test_bootstrap_prints_no_password(db):
     done, _ = _bootstrap(db[0], ICEBERG_LEDGER_RUNTIME_PASSWORD=os.environ["ICEBERG_LEDGER_RUNTIME_PASSWORD"])
     assert os.environ["ICEBERG_LEDGER_RUNTIME_PASSWORD"] not in done.stdout + done.stderr
+
+
+# --- the shipped compose file (run for real by scripts/check_compose_boundary.sh) ---
+
+with open(os.path.join(_APP, "docker-compose.yml"), encoding="utf-8") as _compose:
+    _SERVICES = yaml.safe_load(_compose)["services"]
+
+
+def test_only_the_database_and_the_bootstrap_get_the_owner_login():
+    owner = ("POSTGRES_USER", "POSTGRES_PASSWORD", "${POSTGRES_PASSWORD")
+    holders = {name for name, service in _SERVICES.items()
+               if any(mark in f"{key}={value}" for mark in owner
+                      for key, value in service.get("environment", {}).items())}
+    assert holders == {"ledger", "ledger-bootstrap"}
+    assert not any("env_file" in service for service in _SERVICES.values())
+
+
+def test_the_bootstrap_service_is_not_a_standing_one():
+    boot = _SERVICES["ledger-bootstrap"]
+    assert boot["profiles"] == ["bootstrap"] and boot["restart"] == "no"
+    assert not any("ledger-bootstrap" in service.get("depends_on", {}) for service in _SERVICES.values())
+
+
+def test_no_service_holds_the_owner_login_and_the_signing_side():
+    boot = _SERVICES["ledger-bootstrap"]
+    assert not any("ATTESTATION" in key or "ANCHOR" in key for key in boot["environment"])
+    assert "volumes" not in boot
 
 
 # --- operators and readers ----------------------------------------------------
