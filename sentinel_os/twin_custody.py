@@ -59,6 +59,8 @@ from canonical_fields import (
     CONTRACT_CANONICAL_FIELDS as _CONTRACT_CANONICAL_FIELDS,
     CONTRACT_KINDS_WITH_FINDING as _CONTRACT_KINDS_WITH_FINDING,
     BINDING_ATTESTATION_RECORD_KIND as _BINDING_ATTESTATION_RECORD_KIND,
+    EVIDENCE_ATTESTATION_RECORD_KIND as _EVIDENCE_ATTESTATION_RECORD_KIND,
+    SIGNED_EVIDENCE_KINDS as _SIGNED_EVIDENCE_KINDS,
     SUBMISSION_JOB_ID_KEY as _SUBMISSION_JOB_ID_KEY,
     DECISION_ATTESTATION_RECORD_KIND as _DECISION_ATTESTATION_RECORD_KIND,
     apply_optional_hashed_fields,
@@ -73,6 +75,7 @@ from canonical_fields import (
 from cns.gate import subject_digest as _cns_subject_digest
 from governance.authorized_by_attestation import (
     SIGNATURE_FIELD as _SIGNATURE_FIELD,
+    _ENVELOPE_TAG_V3,
     STATUS_RETIRED_KEY as _ATT_RETIRED_KEY,
     STATUS_UNVERIFIABLE as _ATT_UNVERIFIABLE,
     _as_keyset,
@@ -735,6 +738,24 @@ def unsigned_binding(row: Dict[str, Any], signed_from: Any) -> Optional[str]:
             f"signed since row {signed_from}")
 
 
+def unsigned_evidence(row: Dict[str, Any], signed_from: Any) -> Optional[str]:
+    """unsigned_decision's rule for canonical_fields.SIGNED_EVIDENCE_KINDS
+    (contract and disclosure rows), once an evidence_attestation row is on the
+    chain. The signature must also be the form that covers the row's content:
+    the older one covers the name, and the facts here are the content."""
+    if signed_from is None or row.get("record_kind") not in _SIGNED_EVIDENCE_KINDS:
+        return None
+    signature = row.get(_SIGNATURE_FIELD)
+    missing = [what for what, held in (
+        ("name", row.get("authorized_by")), ("signature", signature),
+        ("signature over its content",
+         not signature or str(signature).startswith(f"{_ENVELOPE_TAG_V3}."))) if not held]
+    if not missing:
+        return None
+    return (f"a {row.get('record_kind')} row with no {' and no '.join(missing)}; every one "
+            f"has been signed since row {signed_from}")
+
+
 def nameless_row(row: Dict[str, Any], policy_from: Any) -> Optional[str]:
     """Once attestation is enforced, a row of a kind no writer appends without
     a name (canonical_fields.ALWAYS_NAMED_KINDS) must carry an authorized_by.
@@ -775,7 +796,8 @@ def verify_rows(rows: List[Dict[str, Any]], keys: Any = None
     attestation_policy marker has been passed, an accountable claim with no
     signature (UNATTESTED), and, once a decision_attestation row has been
     passed, a decision with no identity or signature (UNATTESTED), the same
-    for a cassette binding after a binding_attestation row, and a
+    for a cassette binding after a binding_attestation row and for a contract
+    or disclosure row after an evidence_attestation row, and a
     row naming no one of a kind that always does (UNATTESTED). Rows
     before the markers are untouched.
     """
@@ -783,6 +805,7 @@ def verify_rows(rows: List[Dict[str, Any]], keys: Any = None
     policy_from = None
     signed_from = None
     bindings_signed_from = None
+    evidence_signed_from = None
     bound_from = None
     for row in rows:
         row_id = row.get("id")
@@ -809,7 +832,8 @@ def verify_rows(rows: List[Dict[str, Any]], keys: Any = None
                     f"authorized_by {row.get('authorized_by')!r} carries no signature; "
                     f"attestation has been enforced since row {policy_from}")
         unsigned = (unsigned_decision(row, signed_from)
-                    or unsigned_binding(row, bindings_signed_from))
+                    or unsigned_binding(row, bindings_signed_from)
+                    or unsigned_evidence(row, evidence_signed_from))
         if unsigned:
             return (row_id, VIOLATION_UNATTESTED, unsigned)
         nameless = nameless_row(row, policy_from)
@@ -820,6 +844,9 @@ def verify_rows(rows: List[Dict[str, Any]], keys: Any = None
         if (row.get("record_kind") == _BINDING_ATTESTATION_RECORD_KIND
                 and bindings_signed_from is None):
             bindings_signed_from = row_id
+        if (row.get("record_kind") == _EVIDENCE_ATTESTATION_RECORD_KIND
+                and evidence_signed_from is None):
+            evidence_signed_from = row_id
         if (row.get("record_kind") == _ATTESTATION_POLICY_RECORD_KIND
                 and policy_from is None):
             policy_from = row_id

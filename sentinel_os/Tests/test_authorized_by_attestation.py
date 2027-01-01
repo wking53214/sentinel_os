@@ -20,6 +20,7 @@ See governance/authorized_by_attestation.py.
 
 import inspect
 import json
+import os
 
 import pytest
 
@@ -141,10 +142,15 @@ _ATT_ENV_VARS = (ENV_KEY, ENV_KEY_FILE, ENV_KEYS_PREVIOUS, ENV_KEYS_PREVIOUS_FIL
                  att.ENV_DEV_OVERRIDE)
 
 
+# test_ledger starts under this key (conftest.py) and signs its evidence marker with it
+_START_KEY = os.environ[ENV_KEY]
+
+
 @pytest.fixture
 def key_env(monkeypatch):
     for v in _ATT_ENV_VARS:
         monkeypatch.delenv(v, raising=False)
+    monkeypatch.setenv(ENV_KEYS_PREVIOUS, _START_KEY)
     monkeypatch.setenv(ENV_KEY, _KEY_STR)
     return _KEY
 
@@ -455,6 +461,7 @@ def test_key_can_come_from_a_file(tmp_path, monkeypatch, test_ledger):
     keyfile.write_text(_KEY_STR + "\n")  # trailing newline, as `echo` / mounts produce
     monkeypatch.delenv(ENV_KEY, raising=False)
     monkeypatch.setenv(ENV_KEY_FILE, str(keyfile))
+    monkeypatch.setenv(ENV_KEYS_PREVIOUS, _START_KEY)
 
     assert att.attestation_key() == _KEY  # newline stripped -> same bytes as env
 
@@ -668,9 +675,11 @@ def test_upgrade_widens_authorized_by_sig_from_64_to_96(test_ledger, monkeypatch
     import psycopg2
     from governance.ledger_postgres import PostgreSQLLedger
 
-    # simulate a pre-v2 ledger
+    # simulate a pre-v2 ledger, which holds no signature of today's length
     conn = psycopg2.connect(connect_timeout=2, **_PG)
     conn.autocommit = True
+    conn.cursor().execute("ALTER TABLE ledger_entries DISABLE TRIGGER USER; DELETE FROM ledger_entries; "
+                          "ALTER TABLE ledger_entries ENABLE TRIGGER USER;")
     conn.cursor().execute(
         "ALTER TABLE ledger_entries "
         "ALTER COLUMN authorized_by_sig TYPE VARCHAR(64);")
@@ -719,7 +728,7 @@ def test_verify_chain_after_a_rotation_is_clean(test_ledger, monkeypatch):
         governance_params=_governance_params())
     # rotate: A -> previous, B -> current; new row signed under B
     monkeypatch.setenv(ENV_KEY, _KEY_B.decode())
-    monkeypatch.setenv(ENV_KEYS_PREVIOUS, _KEY_A.decode())
+    monkeypatch.setenv(ENV_KEYS_PREVIOUS, f"{_KEY_A.decode()},{_START_KEY}")
     assert test_ledger.append_decision(
         _record(authorized_by="harness:production"),
         governance_params=_governance_params())
@@ -756,6 +765,7 @@ def test_verify_chain_flags_retired_key_only_under_enforcement(
     # key A moved to RETIRED (suspected compromise), B is current
     monkeypatch.setenv(ENV_KEY, _KEY_B.decode())
     monkeypatch.setenv(ENV_KEYS_RETIRED, _KEY_A.decode())
+    monkeypatch.setenv(ENV_KEYS_PREVIOUS, _START_KEY)
 
     # enforcement OFF (the dev override, step 2.7) -> the retired-key row is
     # reported but not a violation

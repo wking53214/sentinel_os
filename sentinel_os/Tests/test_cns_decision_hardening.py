@@ -437,7 +437,7 @@ def test_a_genuine_legacy_chain_verifies_and_names_its_unbound_decisions(test_le
     assert tc.unbound_decisions(rows) == legacy
     gate_row = next(r for r in rows if r["id"] == legacy[1])
     assert tc.deep_verify_row(gate_row) == (True, None)
-    key = b"hardening-test-key-not-a-real-secret"
+    key = os.environ["ICEBERG_LEDGER_ATTESTATION_KEY"].encode()     # the key test_ledger starts under
     anchor = tmp_path / "ledger.anchor"
     tc.write_head_anchor(str(anchor), rows[-1]["current_hash"], len(rows), key)
     key_file = tmp_path / "keys.txt"

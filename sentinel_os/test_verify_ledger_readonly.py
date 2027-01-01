@@ -11,6 +11,7 @@ def _bare_ledger(append_policy_marker):
     ledger._append_policy_marker = append_policy_marker
     calls = []
     ledger.record_attestation_policy = lambda fp, *a, **k: calls.append(fp)
+    ledger._require_signed_evidence = lambda: None
     return ledger, calls
 
 

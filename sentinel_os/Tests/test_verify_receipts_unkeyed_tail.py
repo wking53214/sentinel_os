@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from test_governance_harness_stress import requires_pg  # noqa: E402
 
-KEY = b"unkeyed-tail-test-key-not-a-real-secret"
+KEY = os.environ["ICEBERG_LEDGER_ATTESTATION_KEY"].encode()     # the key test_ledger starts under
 
 
 def _run(test_ledger, tmp_path, tail):

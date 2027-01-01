@@ -252,6 +252,10 @@ def test_j_nothing_on_the_write_path_reads_or_derives_a_seed():
 # Step 2.2: the witness checks the binding; the primary verifier agrees
 # ---------------------------------------------------------------------------
 
+# test_ledger starts under this key (conftest.py) and signs its evidence marker with it
+_START_KEY = os.environ[att.ENV_KEY]
+
+
 def _tamper_last_row(**cols):
     """Edit the newest row past the immutability triggers, the way the
     observed_event tests do: as the table owner, triggers disabled."""
@@ -317,6 +321,7 @@ def test_c_witness_re_derives_the_seed_and_refuses_a_forged_one(test_ledger):
 
 def test_c_primary_verifier_reports_seed_forged(test_ledger, monkeypatch):
     monkeypatch.setenv(att.ENV_KEY, _KEY.decode())
+    monkeypatch.setenv(att.ENV_KEYS_PREVIOUS, _START_KEY)
     _, row = _two_decisions(test_ledger)
     honest = att.derive_shuffle_seed(row["previous_hash"], row["record_kind"], _KEY)
     row["shuffle_seed"] = honest
@@ -330,6 +335,7 @@ def test_c_primary_verifier_reports_seed_forged(test_ledger, monkeypatch):
 
     # and with no key held at all the seed cannot be vouched for
     monkeypatch.delenv(att.ENV_KEY, raising=False)
+    monkeypatch.delenv(att.ENV_KEYS_PREVIOUS, raising=False)
     result = test_ledger.verify_chain(mode="audit")
     assert any("SEED_FORGED" in v for v in result["violations"]), result["violations"]
 
@@ -357,6 +363,7 @@ def _signed_decision(ledger):
 
 def test_decision_signature_is_abv3_and_the_witness_verifies_it(test_ledger, monkeypatch):
     monkeypatch.setenv(att.ENV_KEY, _KEY.decode())
+    monkeypatch.setenv(att.ENV_KEYS_PREVIOUS, _START_KEY)
     row = _signed_decision(test_ledger)
     assert row["authorized_by_sig"].startswith("abv3.")
     assert tc.verify_row_attestation(row, _KEY)[0] == att.STATUS_OK
@@ -439,7 +446,7 @@ def test_marker_is_appended_once_per_key_when_enforcement_is_on(monkeypatch):
     ledger = _fresh_ledger()
     try:
         rows = _rows()
-        assert [r["record_kind"] for r in rows] == ["attestation_policy"]
+        assert [r["record_kind"] for r in rows] == ["attestation_policy", "evidence_attestation"]
         marker = rows[0]
         assert marker["data"]["key_fingerprint"] == att.key_fingerprint(_KEY)
         assert marker["data"]["enforced_at"]
@@ -449,7 +456,7 @@ def test_marker_is_appended_once_per_key_when_enforcement_is_on(monkeypatch):
         assert tc.deep_verify_row(marker)[0]
         # a restart appends nothing
         PostgreSQLLedger(**_PG).close()
-        assert len(_rows()) == 1
+        assert len(_rows()) == 2
         # a key rotation appends one marker naming the new key
         monkeypatch.setenv(att.ENV_KEYS_PREVIOUS, _KEY.decode())
         monkeypatch.setenv(att.ENV_KEY, _OTHER_KEY.decode())
@@ -504,7 +511,8 @@ def test_rows_before_the_marker_are_untouched(monkeypatch):
     _enforcement_on(monkeypatch)
     ledger = PostgreSQLLedger(**_PG)   # appends the marker after the legacy row
     try:
-        assert [r["record_kind"] for r in _rows()] == ["governance_decision", "attestation_policy"]
+        assert [r["record_kind"] for r in _rows()] == [
+            "governance_decision", "attestation_policy", "evidence_attestation"]
         assert ledger.verify_chain()["ok"]
         assert tc.verify_rows(_rows(), keys=_KEY) is None
     finally:
@@ -561,7 +569,7 @@ def test_the_ledger_anchors_its_head_after_every_append(tmp_path, monkeypatch):
     try:
         rows = _rows()
         anchor = tc.read_head_anchor(path)
-        assert anchor["entries"] == len(rows) == 5       # marker + 3 decisions + 1 legacy
+        assert anchor["entries"] == len(rows) == 6       # 2 markers + 3 decisions + 1 legacy
         assert anchor["head"] == rows[-1]["current_hash"]
         assert tc.verify_head_anchor(anchor, _KEY)[0] == att.STATUS_OK
         assert tc.check_head_anchor(rows, anchor, _KEY) is None
@@ -865,7 +873,7 @@ def test_g_200_rows_writer_hash_equals_witness_recompute(tmp_path, monkeypatch):
     finally:
         ledger.close()
     rows = _rows()
-    assert len(rows) == 202
+    assert len(rows) == 203
     seen_with = {f: False for f in ("subject_digest", "authorized_by_sig", "model_identity",
                                     "outcome_obligation", "ai_cost", "cassette_code_hash",
                                     "replaces_hash")}

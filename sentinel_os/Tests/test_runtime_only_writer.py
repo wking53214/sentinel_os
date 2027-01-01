@@ -561,7 +561,7 @@ def test_the_operator_commands_need_no_owner_login(db, tmp_path):
         done = subprocess.run([sys.executable, f"scripts/{argv[0]}", *argv[1:]], cwd=_APP,
                               env=_env(POSTGRES_DB=name), capture_output=True, text=True, timeout=60)
         assert done.returncode == 0, (argv, done.stdout, done.stderr)
-    assert len(json.loads((tmp_path / "export.json").read_text())["rows"]) == 1
+    assert len(json.loads((tmp_path / "export.json").read_text())["rows"]) == 2
 
 
 def test_an_audit_changes_nothing_in_the_database(db):

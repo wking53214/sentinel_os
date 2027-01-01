@@ -29,6 +29,8 @@ from canonical_fields import (CONTRACT_CANONICAL_FIELDS,
                               ANCHOR_RESEAL_RECORD_KIND,
                               DECISION_ATTESTATION_RECORD_KIND,
                               BINDING_ATTESTATION_RECORD_KIND,
+                              EVIDENCE_ATTESTATION_RECORD_KIND,
+                              SIGNED_EVIDENCE_KINDS,
                               attestation_policy_canonical,
                               DECISION_READING_GATE,
                               DECISION_READING_KEY,
@@ -41,7 +43,7 @@ import os as _os_for_anchor  # noqa: E402  (aliased below; see _head_anchor_path
 from twin_custody import (CustodyError, HEAD_ANCHOR_ENV, SHIPPED_COLUMNS, binding_downgrade,
                           check_anchored_position, check_head_anchor,
                           nameless_row, read_head_anchor, unsigned_binding,
-                          unsigned_decision, verify_gate_record,
+                          unsigned_decision, unsigned_evidence, verify_gate_record,
                           verify_row_attestation, write_head_anchor)
 from .human_selection_v1 import HUMAN_SELECTIONS
 from .floor_policy import (KNOWN_FLOORS, LEVEL_REPORT, LEVELS as FLOOR_LEVELS,
@@ -101,6 +103,10 @@ def recording_job(job_id: str):
 #: harness could pass its own service name, but its source is in every
 #: cassette's code hash, so that edit would need a new label for all of them.
 BINDING_SERVICE = "sentinel_os:bind_cassette_version"
+
+#: The same for SIGNED_EVIDENCE_KINDS: "sentinel_os:record_contract_deletion",
+#: say. It names the program that wrote the row and says that no person was named.
+EVIDENCE_SERVICE = "sentinel_os:record_"
 
 #: The one way a governance decision may reach the ledger without the episode
 #: it was judged from. Development machines and the test suite only: the
@@ -1623,7 +1629,8 @@ class PostgreSQLLedger:
         the chain's latest marker does not already name this key. Boot-time
         and idempotent: a normal restart appends nothing; a key rotation
         appends one marker naming the new key. See
-        canonical_fields.attestation_policy_canonical.
+        canonical_fields.attestation_policy_canonical. Then, once per chain,
+        the evidence_attestation row (_require_signed_evidence).
         """
         if not getattr(self, "_append_policy_marker", True):
             return
@@ -1633,6 +1640,7 @@ class PostgreSQLLedger:
         if key is None:
             return
         self.record_attestation_policy(_key_fingerprint(key))
+        self._require_signed_evidence()
 
     def record_attestation_policy(self, key_fingerprint: str,
                                   enforced_at: Optional[str] = None) -> bool:
@@ -1720,6 +1728,16 @@ class PostgreSQLLedger:
             BINDING_ATTESTATION_RECORD_KIND, BINDING_SERVICE, self._bindings_signed_from,
             "every cassette binding from this row on names who made it and is signed")
 
+    def _require_signed_evidence(self) -> bool:
+        """Append the evidence_attestation row, once per chain: the same promise
+        for SIGNED_EVIDENCE_KINDS. At every writer's start, not before the first
+        such row, so a forged one cannot come first."""
+        return self._begin_signing(
+            EVIDENCE_ATTESTATION_RECORD_KIND, EVIDENCE_SERVICE + "evidence_attestation",
+            lambda cursor: self._signed_from(cursor, EVIDENCE_ATTESTATION_RECORD_KIND),
+            "every contract and disclosure row from this row on names who recorded it "
+            "and is signed over its content")
+
     def _begin_signing(self, record_kind: str, service: str,
                        there: Callable[[Any], Any], reason: str) -> bool:
         """Append a signing marker unless `there(cursor)`, asked under the
@@ -1756,11 +1774,14 @@ class PostgreSQLLedger:
         return [dict(zip(SHIPPED_COLUMNS, values)) for values in cursor.fetchall()]
 
     def _bindings_signed_from(self, cursor) -> Optional[int]:
-        """The id of the first binding_attestation row whose signature holds
-        under a key held here, or None: signing has not begun, or this process
-        cannot tell, and then every binding counts as it always did."""
+        return self._signed_from(cursor, BINDING_ATTESTATION_RECORD_KIND)
+
+    def _signed_from(self, cursor, marker_kind: str) -> Optional[int]:
+        """The id of the first marker of a kind whose signature holds under a
+        key held here, or None: signing has not begun, or this process cannot
+        tell, and then every row the marker is about counts as it always did."""
         keys = attestation_keyset()
-        return next((row["id"] for row in self._rows_of_kind(cursor, BINDING_ATTESTATION_RECORD_KIND)
+        return next((row["id"] for row in self._rows_of_kind(cursor, marker_kind)
                      if verify_row_attestation(row, keys)[0]
                      in (_SEED_STATUS_OK, _ATT_STATUS_RETIRED_KEY)), None)
 
@@ -3019,6 +3040,8 @@ class PostgreSQLLedger:
         # Normalize NOW so write-time hash bytes == verify-time hash
         # bytes after the JSONB round-trip (tuples->lists, etc).
         finding = json.loads(json.dumps(finding, sort_keys=True, default=str))
+        if not authorized_by and attestation_key() is not None:
+            authorized_by = EVIDENCE_SERVICE + "regulatory_disclosure"
 
         conn = self.pool.getconn()
         try:
@@ -3026,17 +3049,20 @@ class PostgreSQLLedger:
             cursor.execute("SELECT pg_advisory_xact_lock(hashtext('ledger_entries'))")
             # A job can be delivered more than once and its findings are
             # written before its decision, so the same finding on the same
-            # subject by the same lens is recorded once.
-            cursor.execute("""
-                SELECT current_hash FROM ledger_entries
+            # subject by the same lens is recorded once. A forged one does
+            # not stand in for it, or it could keep the real one off the chain.
+            cursor.execute(
+                f"SELECT {', '.join(SHIPPED_COLUMNS)} FROM ledger_entries "  # nosec B608 (fixed names)
+                """
                 WHERE record_kind = 'regulatory_disclosure'
                   AND data->>'subject' = %s AND data->>'check' = %s
                   AND data->>'action' = %s AND data->>'regulation' = %s
                   AND cassette_version = %s AND decision_output = %s::jsonb
-                ORDER BY id LIMIT 1
+                ORDER BY id
             """, (str(subject_id), str(check), action, str(regulation),
                   cassette_version, json.dumps(finding)))
-            recorded = cursor.fetchone()
+            recorded = self._evidence_that_counts(
+                cursor, [dict(zip(SHIPPED_COLUMNS, r)) for r in cursor.fetchall()])
             if recorded:
                 conn.rollback()
                 return {
@@ -3046,7 +3072,7 @@ class PostgreSQLLedger:
                     "check": str(check),
                     "action": action,
                     "subject": str(subject_id),
-                    "current_hash": recorded[0],
+                    "current_hash": recorded[0]["current_hash"],
                 }
             cursor.execute("""
                 SELECT current_hash FROM ledger_entries ORDER BY id DESC LIMIT 1
@@ -3064,13 +3090,15 @@ class PostgreSQLLedger:
                 "finding": finding,
                 "previous_hash": previous_hash,
             }
-            authorized_by_sig = self._authorized_by_sig(
-                authorized_by, previous_hash, "regulatory_disclosure")
             apply_optional_hashed_fields(canonical_entry, {
                 "cassette_hash": cassette_hash,
                 "authorized_by": authorized_by,
-                _AUTHORIZED_BY_SIG_FIELD: authorized_by_sig,
             })
+            authorized_by_sig = self._authorized_by_sig(
+                authorized_by, previous_hash, "regulatory_disclosure",
+                content_prehash=_content_prehash(canonical_entry))
+            apply_optional_hashed_fields(
+                canonical_entry, {_AUTHORIZED_BY_SIG_FIELD: authorized_by_sig})
             current_hash = hashlib.sha256(
                 json.dumps(canonical_entry, sort_keys=True, default=str).encode()
             ).hexdigest()
@@ -3896,7 +3924,13 @@ class PostgreSQLLedger:
         `precheck`, when given, is called with the cursor once the append
         lock is held and before anything is read or written; raising from it
         refuses the row.
+
+        A SIGNED_EVIDENCE_KINDS row is signed over its content, and names this
+        program when its caller names no one.
         """
+        evidence = record_kind in SIGNED_EVIDENCE_KINDS
+        if evidence and not authorized_by and attestation_key() is not None:
+            authorized_by = EVIDENCE_SERVICE + record_kind
         conn = self.pool.getconn()
         try:
             cursor = conn.cursor()
@@ -3917,13 +3951,15 @@ class PostgreSQLLedger:
             if finding is not None:
                 canonical_entry["finding"] = finding
             canonical_entry["previous_hash"] = previous_hash
-            authorized_by_sig = self._authorized_by_sig(
-                authorized_by, previous_hash, record_kind)
             apply_optional_hashed_fields(canonical_entry, {
                 "cassette_hash": cassette_hash,
                 "authorized_by": authorized_by,
-                _AUTHORIZED_BY_SIG_FIELD: authorized_by_sig,
             })
+            authorized_by_sig = self._authorized_by_sig(
+                authorized_by, previous_hash, record_kind,
+                content_prehash=_content_prehash(canonical_entry) if evidence else None)
+            apply_optional_hashed_fields(
+                canonical_entry, {_AUTHORIZED_BY_SIG_FIELD: authorized_by_sig})
             current_hash = hashlib.sha256(
                 json.dumps(canonical_entry, sort_keys=True, default=str).encode()
             ).hexdigest()
@@ -3971,6 +4007,9 @@ class PostgreSQLLedger:
         a report generator that had to remember to filter is a report
         generator that will eventually forget. See
         contract_attestation.py for what is built on top of this.
+
+        Rows this ledger did not write are left out (_evidence_that_counts):
+        a conclusion must not rest on one. verify_chain reports them.
         """
         if not counterparty or not str(counterparty).strip():
             raise ValueError("get_contract_rows requires a counterparty")
@@ -3981,28 +4020,66 @@ class PostgreSQLLedger:
         conn = self.pool.getconn()
         try:
             cursor = conn.cursor()
-            cursor.execute("""
-                SELECT id, timestamp, record_kind, cassette_version, data,
-                       decision_output, cassette_hash, authorized_by,
-                       previous_hash, current_hash
-                FROM ledger_entries
+            cursor.execute(
+                f"SELECT {', '.join(SHIPPED_COLUMNS)} FROM ledger_entries "  # nosec B608 (fixed names)
+                """
                 WHERE record_kind = ANY(%s)
                   AND data->>'counterparty' = %s
                 ORDER BY id ASC
-                LIMIT %s
-            """, (list(kinds), str(counterparty), int(limit)))
-            rows = []
-            for r in cursor.fetchall():
-                rows.append({
-                    "id": r[0], "timestamp": r[1], "record_kind": r[2],
-                    "cassette_version": r[3], "data": self._as_json(r[4]),
-                    "decision_output": self._as_json(r[5]),
-                    "cassette_hash": r[6], "authorized_by": r[7],
-                    "previous_hash": r[8], "current_hash": r[9],
-                })
-            return rows
+            """, (list(kinds), str(counterparty)))
+            # The limit comes after, or enough forged rows would push real ones out.
+            rows = self._evidence_that_counts(
+                cursor, [dict(zip(SHIPPED_COLUMNS, r)) for r in cursor.fetchall()])
+            return [{key: row[key] for key in (
+                "id", "timestamp", "record_kind", "cassette_version", "data",
+                "decision_output", "cassette_hash", "authorized_by",
+                "previous_hash", "current_hash")} for row in rows[:int(limit)]]
         finally:
             self.pool.putconn(conn)
+
+    def _evidence_that_counts(self, cursor, rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """SIGNED_EVIDENCE_KINDS rows, oldest first, less any written after
+        signing began that this ledger cannot vouch for. Each one left out is
+        logged, stays on the chain, and verify_chain reports it for good.
+
+        Left out: a row with no name, no signature over its content, or a
+        signature a held key contradicts, and an exact copy of an earlier row
+        (a copied grant would otherwise undo a later revocation).
+
+        A signature by a key not held here, or retired, proves nothing either
+        way. Such a row may add a duty (data arrived, data left) and never
+        take one away (data was deleted, or may leave); and a revocation like
+        that still takes its approval with it, because leaving out a real one
+        would let data go. A new approval gets past a false one.
+        """
+        signed_from = self._signed_from(cursor, EVIDENCE_ATTESTATION_RECORD_KIND)
+        keys = attestation_keyset()
+        kept, seen, withdrawn = [], set(), set()
+        for row in rows:
+            signature = row.get(_AUTHORIZED_BY_SIG_FIELD)
+            copied = signature in seen
+            seen.add(signature or object())
+            if signed_from is None or row["id"] <= signed_from:
+                kept.append(row)
+                continue
+            why = ("a copy of an earlier row" if copied else unsigned_evidence(row, signed_from))
+            if not why:
+                status, detail = verify_row_attestation(row, keys)
+                if status == _SEED_STATUS_OK:
+                    kept.append(row)
+                    continue
+                why = detail or status
+                if status != _ATT_STATUS_INVALID:
+                    data = row.get("data") or {}
+                    if row["record_kind"] in ("contract_ingest", "contract_egress"):
+                        kept.append(row)
+                        continue
+                    if row["record_kind"] == "contract_approval" and data.get("state") == "revoked":
+                        withdrawn.add(str(data.get("approval_id")))
+            _log.error("SECURITY: %s row %s is not counted (%s); run verify_chain",
+                       row["record_kind"], row["id"], why)
+        return [row for row in kept if row["record_kind"] != "contract_approval"
+                or str((row.get("data") or {}).get("approval_id")) not in withdrawn]
 
     def get_regulatory_cassette_history(self,
                                         cassette_version: Optional[str] = None,
@@ -4536,6 +4613,8 @@ class PostgreSQLLedger:
             signed_from_row = None
             # binding_attestation row seen: the same for cassette bindings.
             bindings_signed_from_row = None
+            # evidence_attestation row seen: the same for contract and disclosure rows.
+            evidence_signed_from_row = None
             # First governance_decision carrying a subject_digest: from there
             # on an unbound decision is TRANSPLANTED (twin_custody.binding_downgrade).
             bound_from_row = None
@@ -4924,6 +5003,7 @@ class PostgreSQLLedger:
                                      _AUTHORIZED_BY_SIG_FIELD: authorized_by_sig}
                         unsigned = (unsigned_decision(claim_row, signed_from_row)
                                     or unsigned_binding(claim_row, bindings_signed_from_row)
+                                    or unsigned_evidence(claim_row, evidence_signed_from_row)
                                     or nameless_row(claim_row, policy_from_row))
                         if unsigned:
                             violations.append(f"Entry {row_id}: UNATTESTED ({unsigned})")
@@ -4932,6 +5012,9 @@ class PostgreSQLLedger:
                     if (record_kind == BINDING_ATTESTATION_RECORD_KIND
                             and bindings_signed_from_row is None):
                         bindings_signed_from_row = row_id
+                    if (record_kind == EVIDENCE_ATTESTATION_RECORD_KIND
+                            and evidence_signed_from_row is None):
+                        evidence_signed_from_row = row_id
                     if record_kind == ATTESTATION_POLICY_RECORD_KIND and policy_from_row is None:
                         policy_from_row = row_id
 

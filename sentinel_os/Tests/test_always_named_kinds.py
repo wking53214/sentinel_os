@@ -76,7 +76,7 @@ def test_the_list_holds_every_kind_whose_writer_always_names_someone():
         "decision_supersession", "human_selection", "contract_approval",
         "regulatory_cassette_inserted", "regulatory_cassette_removed", "floor_policy",
         "reviewer_revocation", "custodian_checkpoint", "anchor_reseal", "decision_attestation",
-        "binding_attestation", "bar_commitment", "bar_notice", "bar_roster"}
+        "binding_attestation", "evidence_attestation", "bar_commitment", "bar_notice", "bar_roster"}
 
 
 def test_rows_the_writers_append_still_verify(ledger):
@@ -87,7 +87,7 @@ def test_rows_the_writers_append_still_verify(ledger):
     ledger.record_contract_approval("c:1", "acme", "A1", "granted", "role:privacy", "r",
                                     "processor", "s", "2026-12-30")
     ledger.record_regulatory_disclosure("lens:1", "Reg X", "check", "flag", "subject", {"n": 1})
-    assert _rows()[-1]["authorized_by"] is None, "a disclosure may name no one"
+    assert _rows()[-1]["authorized_by"] == "sentinel_os:record_regulatory_disclosure", "its caller named no one"
     assert _unattested(ledger) == ([], None)
 
 
@@ -98,7 +98,7 @@ def test_rows_before_enforcement_are_untouched(monkeypatch):
     _enforcement_on(monkeypatch)
     ledger = PostgreSQLLedger(**_PG)
     try:
-        assert _rows()[-1]["record_kind"] == "attestation_policy"
+        assert _rows()[-1]["record_kind"] == "evidence_attestation"
         assert _unattested(ledger) == ([], None)
         forged = _insert("contract_approval")
         assert _unattested(ledger) == ([forged], forged)
