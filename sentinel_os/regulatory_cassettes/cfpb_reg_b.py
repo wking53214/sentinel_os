@@ -208,6 +208,12 @@ CFPB_REG_B_PROFILE = RegulationCheckProfile(
     # "Other: recent bankruptcy" names one and does not match.
     placeholder_patterns=RegulationCheckProfile.placeholder_patterns + (
         r"^others?(\s+reasons?)?([\s:,(-]*(please\s+)?specify[\s:_)]*)?[\s.:]*$",
+        # No letters at all: a bare code ("9" is HMDA's code for "Other") or
+        # punctuation. Then one letter repeated, and keys typed in a row
+        # ("asdf", "qwerty asdf"): no English word starts with these.
+        r"^[\W\d_]+$",
+        r"^([a-z])\1*\W*$",
+        r"^((asd|sdf|dfg|fgh|ghj|hjk|jkl|qwe|wert|erty|rtyu|tyui|uiop|zxc|xcv|cvb|vbn|bnm)[a-z]*\W*)+$",
     ),
     # Prohibited bases appearing DIRECTLY as input variable names.
     # ECOA 701(a) list; age and public assistance carry limited
@@ -286,7 +292,7 @@ class CFPBRegBLens(RegulatoryCassette):
     def __init__(self, block_on_placeholder: bool = False,
                  enable_input_authorization_tier_screen: bool = False,
                  enable_narrative_legitimacy_screen: bool = False,
-                 version: str = "1.0.3"):
+                 version: str = "1.0.4"):
         # 1.0.0 -> 1.0.1: the shared code-hash surface moved (fingerprint scope
         # 2, see any cassette's version comments), and a ledger that bound this
         # lens as 1.0.0 would refuse it. What the lens screens is UNCHANGED.
@@ -294,6 +300,8 @@ class CFPBRegBLens(RegulatoryCassette):
         # leaves the current cassette governing). What it screens is UNCHANGED.
         # 1.0.2 -> 1.0.3: what it screens CHANGED: "Other" with nothing after
         # it is a placeholder reason.
+        # 1.0.3 -> 1.0.4: what it screens CHANGED: text with no letters, one
+        # letter repeated, and keys typed in a row are placeholder reasons.
         self._block_on_placeholder = bool(block_on_placeholder)
         self._enable_tier_screen = bool(enable_input_authorization_tier_screen)
         self._enable_narrative_screen = bool(enable_narrative_legitimacy_screen)

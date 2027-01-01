@@ -37,6 +37,10 @@ full detail; this is the skim version.
 - **A denial reason of "Other" with nothing after it is flagged.** The Regulation B reason screen
   used to pass it as specific, in the worker and in the fair lending test. Reports over the same
   file can now show more flags. The lens label is 1.0.3. Delivery record: `APPLY_other_reason.md`.
+- **So is a bare number or mashed keys** ("9", "asdf"). The lens label is 1.0.4. **The cohort sweep no
+  longer takes the owner login:** the bootstrap makes its table and its account. A deployment that
+  runs `obligation_sweep.py` must change its settings first; see "Upgrading a cohort sweep that used the
+  owner password" in `DEPLOYMENT.md`. Delivery record: `APPLY_sweep_login_and_reason_codes.md`.
 
 ## 2026-12-31
 

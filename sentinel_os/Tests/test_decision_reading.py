@@ -115,3 +115,53 @@ def test_primary_and_witness_agree_on_a_chain_of_older_and_marked_decisions(test
     witness = witness_checks.floor_findings(_rows())["strictness"]
     assert [row_id for row_id, _ in witness["reported"]] == [old_refusal]
     assert new_refusal not in [row_id for row_id, _ in witness["reported"]]
+
+
+# ---------------------------------------------------------------------------
+# Verifier follow-up: the verifiers hold a marked row to the writer's rule
+# ---------------------------------------------------------------------------
+#
+# The writer refuses a contradictory or non-boolean declaration before it marks
+# a decision. Neither verifier checked it, so a marked row forged with one and
+# rehashed verified as genuine.
+
+def _forge(output, input_data):
+    """A bound decision row written by SQL, correctly hashed, linked, bound
+    and gate-stamped, by someone who can rewrite every byte."""
+    from canonical_fields import gate_record
+    from cns.gate import subject_digest
+    from test_cns_decision_hardening import _insert_raw
+    stamped = dict(output, gate=gate_record(output, "ivr:standard-ivr:2.0.2"))
+    return _insert_raw(stamped, input_data=input_data, subject_digest=subject_digest(input_data))
+
+
+@requires_pg
+@pytest.mark.parametrize("output", [
+    {"approved": True, "safe": False},
+    {"approved": False, "safe": True},
+    {"approved": "false"},
+    {"safe": 1},
+], ids=repr)
+def test_a_forged_marked_row_with_an_ambiguous_declaration_fails_both_verifiers(
+        test_ledger, output):
+    import twin_custody as tc
+    from test_verdict_receipts import _params, _record, _rows
+    assert test_ledger.append_decision(_record(), governance_params=_params())
+    forged = _forge(dict(output, **MARK), {"call_sid": "FORGED-AMBIG", "score": 0.5})
+    result = test_ledger.verify_chain(mode="audit")
+    assert not result["ok"]
+    assert any(v.startswith(f"Entry {forged}: TRANSPLANTED: a decision marked as")
+               for v in result["violations"]), result["violations"]
+    finding = tc.verify_rows(_rows())
+    assert finding is not None and finding[:2] == (forged, "TRANSPLANTED"), finding
+
+
+@requires_pg
+def test_an_unmarked_bound_row_keeps_its_historical_reading(test_ledger):
+    """Bound rows written before the mark may hold both keys. They verify as
+    they always have."""
+    import twin_custody as tc
+    from test_verdict_receipts import _rows
+    _forge({"approved": True, "safe": False}, {"call_sid": "OLD-AMBIG", "score": 0.5})
+    assert test_ledger.verify_chain()["ok"]
+    assert tc.verify_rows(_rows()) is None

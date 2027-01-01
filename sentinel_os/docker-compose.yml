@@ -71,6 +71,9 @@ services:
       ICEBERG_LEDGER_RUNTIME_PASSWORD: ${ICEBERG_LEDGER_RUNTIME_PASSWORD:?set ICEBERG_LEDGER_RUNTIME_PASSWORD (see .env.example)}
       # Optional: makes ledger_readonly, the account the twin shipper reads as.
       ICEBERG_LEDGER_READONLY_PASSWORD: ${ICEBERG_LEDGER_READONLY_PASSWORD:-}
+      # Optional: makes the sealed demographic table and sealed_channel_writer,
+      # the account obligation_sweep.py opens it as.
+      SEALED_CHANNEL_RUNTIME_PASSWORD: ${SEALED_CHANNEL_RUNTIME_PASSWORD:-}
     restart: "no"
     healthcheck:
       disable: true
