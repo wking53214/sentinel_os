@@ -25,10 +25,12 @@ import sentinel_worker
 import twin_custody as tc
 from Tests.conftest import PG_CONFIG
 from Tests.test_anchor_guard import _KEY, _drop_last, _row, world  # noqa: F401  (fixture)
-from Tests.test_signed_decisions import SERVICE, _decide, _insert, _rows, harness, verify_receipts  # noqa: F401
+from Tests.test_governed_action_custody import CASES, CASSETTE
+from Tests.test_signed_decisions import _CONFIG, SERVICE, _decide, _insert, _rows, harness, verify_receipts  # noqa: F401
 from Tests.test_signed_evidence import _grant
 from governance import authorized_by_attestation as att
 from governance import signet_attestation as sa
+from governance_harness import GovernanceHarness
 from governance.ledger_postgres import LedgerAnchorError, PostgreSQLLedger
 from signet.keys import generate
 from signet.log import entries, verify_file
@@ -160,6 +162,26 @@ def test_every_writer_signs_its_rows_through_signet_and_every_checker_accepts(wo
     assert tc.verify_rows(rows, _keys()) is None
     assert signet.signed() == _listed(run, signet) and len(signet.signed()) == len(named)
     assert json.loads(anchor.read_text())["v"] == tc.HEAD_ANCHOR_VERSION_SIGNET
+
+
+def test_actions_handed_over_by_an_action_gate_are_signed_through_signet_too(world, signet):  # noqa: F811
+    """The observe-perceive custody path (cassettes/governed_action_cassette.py) through the worker's own adapter."""
+    open_ledger, run, _ = world
+    started = GovernanceHarness({**_CONFIG, "postgres_db": open_ledger.dbname}, CASSETTE,
+                                service_identity="sentinel_worker:governed_action")
+    try:
+        started.regulatory_deck = sentinel_worker._regulatory_deck_from_env(
+            started.ledger, CASSETTE.DEFAULT_REGULATORY_LENS, "governed_action")
+        adapter = sentinel_worker.GovernanceHarnessJobAdapter(started, require_events=True)
+        for case in CASES.values():
+            assert adapter.process_call(case)["error"] is None
+        decisions = [r for r in _rows(run) if r["record_kind"] == "governance_decision"]
+        assert len(decisions) == len(CASES)
+        assert all(r["authorized_by_sig"].startswith("abv4.") for r in decisions)
+        assert started.ledger.verify_chain()["ok"]
+        assert signet.signed() == _listed(run, signet)
+    finally:
+        started.shutdown()
 
 
 def test_a_restart_signs_nothing_again(world, signet):  # noqa: F811

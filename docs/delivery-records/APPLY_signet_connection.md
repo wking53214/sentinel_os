@@ -27,14 +27,17 @@ a public repository. To turn it on, follow "Signing through SIGNET" in `sentinel
 
 EXECUTED, December 31, 2026, Python 3.12, PostgreSQL 16, Redis:
 
-- The full suite: 2,823 tests (2,781 before, 42 new with the added dependency check), 2,822 passed. The one failure was
+- The full suite: 2,823 tests (2,781 before, 42 new with the added dependency check), 2,822 passed, before main was merged in again. The one failure was
   the pre-existing test below, which asserts the old column width; with it updated, its file passes
-- `Tests/test_signet_connection.py`, 41 tests, each against a real SIGNET process and a real database where it needs
+- `Tests/test_signet_connection.py`, 42 tests, each against a real SIGNET process and a real database where it needs
   one. Each of 26 checks in the new code was removed in turn, and a test failed each time.
 - Both repositories together, SIGNET under its own account: 154 signed rows, log and ledger match. Then, as the
   database's owner and the writer together, one old decision was changed, every later row signed again and the anchor
   sealed again. `verify_chain` said ok, `verify_receipts.py` said VERIFIED, and `signet match-log` reported 150
   signatures without a row.
+
+- After merging main @ `6d40246` (custody of governed actions), one test more: those actions, sent through the worker's
+  adapter, are signed through SIGNET as well.
 
 One pre-existing test was edited (rule 6, step 2): `test_upgrade_widens_authorized_by_sig_from_64_to_96` in
 `Tests/test_authorized_by_attestation.py` now expects the column to end at 160, not 96. Nothing else about it changed.
