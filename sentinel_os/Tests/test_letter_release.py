@@ -4,13 +4,17 @@ Real ledger, real ZTS, real Enforcer. See letter_kit.py for the stand-ins.
 
 Run: pytest Tests/test_letter_release.py -q
 """
+import psycopg2
 import pytest
+from psycopg2.extras import Json
 
 import letter_release as lr
 from cassettes.mortgage_cassette import MortgageCassette
+from governance.authorized_by_attestation import STATUS_OK
 from governance_harness import GovernanceHarness
 from letter_kit import SENDER, build_tower, mint
 from sentinel_worker import _payload_to_episode
+from twin_custody import recompute_current_hash
 
 PG_CONFIG = {"postgres_host": "localhost", "postgres_port": 5432, "postgres_db": "iceberg",
              "postgres_user": "iceberg", "postgres_password": "iceberg", "claude_api_key": None}
@@ -139,25 +143,27 @@ def test_a_decision_corrected_while_the_approver_was_reading_is_not_announced(ha
     assert not result.released and result.reason == lr.DECISION_CHANGED and mailed == []
 
 
-def _forge(harness, **changed):
-    """A newer row for this episode, as whoever may insert a row could write it: real content, its own hash, no key."""
-    from governance.authorized_by_attestation import STATUS_OK
-    from twin_custody import recompute_current_hash
+def _insert_forged(harness, **changed):
+    """A newer row for this episode, written by somebody who can insert but holds no key: real content, a right hash,
+    posing as a correction because the database refuses a second original."""
     row, status = harness.ledger.decision_in_force("L-1")
     assert status == STATUS_OK
-    row = {**row, **changed, "id": row["id"] + 1, "previous_hash": row["current_hash"]}
+    row = {**row, **changed, "id": row["id"] + 1, "previous_hash": row["current_hash"],
+           "replaces_hash": row["current_hash"]}
     row["current_hash"] = recompute_current_hash(row)
-    return row
+    conn = psycopg2.connect(host="localhost", port=5432, dbname="iceberg", user="iceberg", password="iceberg")
+    with conn, conn.cursor() as cursor:
+        cursor.execute(f"INSERT INTO ledger_entries ({', '.join(row)}) VALUES ({', '.join(['%s'] * len(row))})",
+                       [Json(value) if isinstance(value, (dict, list)) else value for value in row.values()])
+    conn.close()
+    assert harness.ledger.latest_episode_decision_hash("L-1") == row["current_hash"]
 
 
 @pytest.mark.parametrize("change", [
     {"authorized_by": "somebody else"}, {"authorized_by_sig": None}, {"reason": "another reason"}])
-def test_a_decision_this_ledger_cannot_vouch_for_is_not_announced(harness, send, mailed, monkeypatch, change):
+def test_a_forged_newer_decision_is_not_announced(harness, send, mailed, change):
     decide(harness)
-    row = _forge(harness, **change)
-    from governance.authorized_by_attestation import attestation_keyset
-    status = harness.ledger._checked_here(None, row, attestation_keyset())[0]
-    monkeypatch.setattr(harness.ledger, "decision_in_force", lambda case: (row, status))
+    _insert_forged(harness, **change)
     refused(lr.NOT_VERIFIED, send)
     assert mailed == []
 

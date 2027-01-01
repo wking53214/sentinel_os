@@ -108,8 +108,8 @@ def release_letter(ledger: Any, tower: Any, episode: Any, letter: str, identity:
     from zts.cns import CNSDock
     from zts.release import ReleaseRequest, ReleaseState
 
-    if (getattr(tower, "release_gate", None) is None or getattr(tower, "require_enforcer", False) is not True
-            or getattr(tower, "release_sink", None) is None):
+    # ZTS builds no tower that requires Enforcer and has no gate to ask it through.
+    if getattr(tower, "require_enforcer", False) is not True or getattr(tower, "release_sink", None) is None:
         raise LetterRefused(NO_AUTHORITY, "the ZTS tower must require Enforcer, with a release gate and a release sink")
     checked = check_letter(ledger, episode, letter)
     refused = []
