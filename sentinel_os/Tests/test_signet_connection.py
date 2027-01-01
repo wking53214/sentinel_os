@@ -1,0 +1,615 @@
+"""
+test_signet_connection -- the ledger signs through SIGNET and holds no key.
+
+With the shared key the writer could do alone what the signature exists to prevent: change
+history, sign it again, seal the anchor again, and verify_chain said OK. Here the key is in
+another program, and every signature it makes is in that program's own log. The tests run a real
+SIGNET (`python -m signet serve`) as its own process, and a real Postgres whose user may create
+databases.
+
+SIGNET runs under the test's own account here, so these tests show the connection, not the
+separation of accounts. SIGNET's CI shows that.
+"""
+
+import hashlib
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+from datetime import datetime, timezone
+
+import pytest
+
+import sentinel_worker
+import twin_custody as tc
+from Tests.conftest import PG_CONFIG
+from Tests.test_anchor_guard import _KEY, _drop_last, _row, world  # noqa: F401  (fixture)
+from Tests.test_signed_decisions import SERVICE, _decide, _insert, _rows, harness, verify_receipts  # noqa: F401
+from Tests.test_signed_evidence import _grant
+from governance import authorized_by_attestation as att
+from governance import signet_attestation as sa
+from governance.ledger_postgres import LedgerAnchorError, PostgreSQLLedger
+from signet.keys import generate
+from signet.log import entries, verify_file
+
+_TOOL = os.path.join(os.path.dirname(verify_receipts.__file__), "signed_digests.py")
+_spec = importlib.util.spec_from_file_location("signed_digests", _TOOL)
+signed_digests = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(signed_digests)
+
+ROW, HEAD = "sentinel-ledger-row", "sentinel-ledger-head"
+NOW = datetime.now(timezone.utc).isoformat()
+H = "ab" * 32
+
+
+class Signet:
+    """A real signer: its keys, its config, its log and its process."""
+
+    def __init__(self, root, ledger="test-ledger", head_ledger=None, uid=None):
+        self.root, self.ledger = root, ledger
+        root.mkdir()
+        self.keys = root / "keys"
+        self.keys.mkdir(mode=0o700)
+        self.public = {k: generate(self.keys, k) for k in ("root.1", "log-1", "row-1", "head-1")}
+        self.socket, self.log = root / "s.sock", root / "signatures.log"
+        self.uid = os.getuid() if uid is None else uid
+        self.version = 0
+        self.proc = None
+        self.configure(head_ledger=head_ledger)
+        self.registry = self.publish()
+
+    def configure(self, row_key="row-1", head_ledger=None, allowed=None):
+        self.config = self.root / "config.json"
+        uids = [self.uid if allowed is None else allowed]
+        self.config.write_text(json.dumps({
+            "schema": "signet-config/1", "socket": str(self.socket), "keys_dir": str(self.keys),
+            "log": str(self.log), "registry_key_id": "root.1", "log_key_id": "log-1", "purposes": {
+                ROW: {"key_id": row_key, "label": f"{ROW}/1 {self.ledger}\n", "allowed_uids": uids},
+                HEAD: {"key_id": "head-1", "label": f"{HEAD}/1 {head_ledger or self.ledger}\n",
+                       "allowed_uids": uids}}}))
+
+    def publish(self, *extra):
+        self.version += 1
+        out = self.root / f"registry-{self.version}.json"
+        subprocess.run([sys.executable, "-m", "signet", "registry", "--config", str(self.config), "--out",
+                        str(out), *extra], check=True, capture_output=True, timeout=60)
+        return out
+
+    def start(self):
+        self.proc = subprocess.Popen([sys.executable, "-m", "signet", "serve", "--config", str(self.config)],
+                                     stderr=subprocess.PIPE, text=True)
+        assert "signet: serving" in self.proc.stderr.readline()
+        return self
+
+    def stop(self):
+        if self.proc is not None:
+            self.proc.terminate()
+            self.proc.communicate(timeout=10)
+            self.proc = None
+
+    def signed(self, purpose=ROW):
+        verify_file(self.log)
+        return [e["data_sha256"] for e in entries(self.log)
+                if e["outcome"] == "signed" and e["purpose"] == purpose]
+
+
+def _use(monkeypatch, signet, sign=True):
+    monkeypatch.setenv(sa.ENV_REGISTRY, str(signet.registry))
+    monkeypatch.setenv(sa.ENV_ROOT_KEY, signet.public["root.1"])
+    if sign:
+        monkeypatch.delenv(att.ENV_KEY, raising=False)
+        monkeypatch.setenv(sa.ENV_SOCKET, str(signet.socket))
+        monkeypatch.setenv(sa.ENV_UID, str(signet.uid))
+
+
+@pytest.fixture
+def signet(tmp_path, world, monkeypatch):  # noqa: F811
+    """A running SIGNET, and a ledger environment that signs through it."""
+    box = Signet(tmp_path / "signet").start()
+    _use(monkeypatch, box)
+    yield box
+    box.stop()
+
+
+def _listed(run, signet):  # noqa: F811
+    label = f"{ROW}/1 {signet.ledger}\n".encode()
+    return [digest for digest, _ in signed_digests.digests(_rows(run), label)]
+
+
+def _as_runtime(dbname, **more):
+    """A ledger opened with the restricted login alone, as a deployed process opens it."""
+    return PostgreSQLLedger(host=PG_CONFIG["host"], port=PG_CONFIG["port"], dbname=dbname,
+                            user="ledger_reader", password="", **more)
+
+
+def _keys():
+    return att.attestation_keyset()
+
+
+# -- signing -------------------------------------------------------------------------------------
+
+def test_every_writer_signs_its_rows_through_signet_and_every_checker_accepts(world, harness, signet):  # noqa: F811
+    open_ledger, run, anchor = world
+    started = harness()
+    ledger = started.ledger
+    _decide(started, "S-1")
+    decision = _rows(run)[-1]
+    ledger.bind_cassette_version("d:n:1", H, H)
+    ledger.record_regulatory_cassette_event("regulatory_cassette_inserted", "r:l:1", H, H, "observer", "Reg B", "ann")
+    ledger.record_regulatory_disclosure("r:l:1", "Reg B", "c", "flag", "S-1", {"a": 1})
+    shadow = ledger.record_recommendation_shadow_run("k", "s", "d:n:1", {"a": 1}, {"b": 2}, "ann")
+    ledger.record_recommendation_shadow_score(shadow["current_hash"], {"a": 1}, {"error": 0}, "ann")
+    ledger.record_human_selection(decision["current_hash"], "concur", "ann", "looks right")
+    ledger.record_outcome_harm_event("d:n:1", decision["current_hash"], "reversed", "S-1", {"a": 1}, NOW, "ann")
+    ledger.record_contract_ingest("c:1", "acme", "I-1", "records", NOW)
+    ledger.record_floor_policy("lens", "report", "ann")
+    ledger.record_reviewer_revocation("r:l:1", "bob", "ann")
+    ledger.supersede_decision(decision["id"], "ann", "appeal", {"approved": True})
+
+    rows = _rows(run)
+    named = [r for r in rows if r["authorized_by"]]
+    assert {r["record_kind"] for r in named} >= {
+        "governance_decision", "cassette_binding", "regulatory_cassette_inserted", "regulatory_disclosure",
+        "recommendation_shadow_run", "recommendation_shadow_score", "human_selection", "outcome_harm_event",
+        "contract_ingest", "reviewer_revocation", "decision_supersession"}
+    assert all(r["authorized_by_sig"].startswith("abv4.row-1.") for r in named)
+    assert all(tc.verify_row_attestation(r, _keys())[0] == att.STATUS_OK for r in named)
+    result = ledger.verify_chain()
+    assert result["ok"], result
+    assert tc.verify_rows(rows, _keys()) is None
+    assert signet.signed() == _listed(run, signet) and len(signet.signed()) == len(named)
+    assert json.loads(anchor.read_text())["v"] == tc.HEAD_ANCHOR_VERSION_SIGNET
+
+
+def test_a_restart_signs_nothing_again(world, signet):  # noqa: F811
+    open_ledger, _, _ = world
+    _row(open_ledger())
+    before = len(signet.signed()), len(signet.signed(HEAD))
+    open_ledger()
+    assert (len(signet.signed()), len(signet.signed(HEAD))) == before
+
+
+@pytest.mark.parametrize("column, value", [("reason", "changed"), ("authorized_by", "somebody else")])
+def test_a_changed_row_fails_even_with_the_chain_recomputed(world, harness, signet, column, value):  # noqa: F811
+    _, run, _ = world
+    started = harness()
+    _decide(started, "S-1")
+    row = {**_rows(run)[-1], column: value}
+    row["current_hash"] = tc.recompute_current_hash(row)
+    ok, why = tc.deep_verify_row(row, _keys())
+    assert not ok and "does not hold" in why
+
+
+# -- the attack the shared key could not show ----------------------------------------------------
+
+def _rewrite_and_sign_again(run, key):
+    """As the database's owner and the writer together: change one decision, recompute every later
+    hash, and have every later row signed again."""
+    run("ALTER TABLE ledger_entries DISABLE TRIGGER USER")
+    prev, changed = None, False
+    for row in _rows(run):
+        if row["record_kind"] == "governance_decision" and not changed:
+            row["reason"], changed = "rewritten", True
+        if prev is not None:
+            row["previous_hash"] = prev
+        if changed and row["authorized_by"]:
+            row["authorized_by_sig"] = att.sign_authorized_by(
+                row["authorized_by"], row["previous_hash"], row["record_kind"], key, tc.content_prehash_of(row))
+        prev = row["current_hash"] = tc.recompute_current_hash(row)
+        run("UPDATE ledger_entries SET reason=%s, previous_hash=%s, current_hash=%s, authorized_by_sig=%s "
+            "WHERE id=%s", row["reason"], row["previous_hash"], row["current_hash"], row["authorized_by_sig"],
+            row["id"])
+    run("ALTER TABLE ledger_entries ENABLE TRIGGER USER")
+
+
+def test_history_rewritten_by_the_owner_and_the_writer_together_is_in_signets_log(world, harness, signet):  # noqa: F811
+    _, run, anchor = world
+    started = harness()
+    for n in range(3):
+        _decide(started, f"S-{n}")
+    honest = _listed(run, signet)
+    assert signet.signed() == honest
+
+    key = att.attestation_key()
+    _rewrite_and_sign_again(run, key)
+    rows = _rows(run)
+    tc.write_head_anchor(str(anchor), rows[-1]["current_hash"], len(rows), key)
+
+    assert started.ledger.verify_chain()["ok"]  # everything on the primary still passes
+    assert tc.verify_rows(rows, _keys()) is None
+    rewritten = _listed(run, signet)
+    left_over = [digest for digest in signet.signed() if digest not in rewritten]
+    assert len(left_over) == 3 and set(left_over) <= set(honest)
+
+
+def test_decisions_cut_off_the_end_are_in_signets_log(world, harness, signet):  # noqa: F811
+    _, run, anchor = world
+    started = harness()
+    for n in range(3):
+        _decide(started, f"S-{n}")
+    _drop_last(run, 1)
+    rows = _rows(run)
+    tc.write_head_anchor(str(anchor), rows[-1]["current_hash"], len(rows), att.attestation_key())
+    assert started.ledger.verify_chain()["ok"]
+    assert len(set(signet.signed()) - set(_listed(run, signet))) == 1
+
+
+# -- no signature, no row ------------------------------------------------------------------------
+
+def test_with_signet_down_nothing_is_written_and_nothing_signs_instead(world, harness, signet):  # noqa: F811
+    _, run, _ = world
+    started = harness()
+    _decide(started, "S-1")
+    before = _rows(run)
+    signet.stop()
+    with pytest.raises(sa.SignerUnavailable) as caught:
+        _decide(started, "S-2")
+    assert not caught.value.refused
+    assert _rows(run) == before
+    signet.start()
+    _decide(started, "S-2")
+    assert started.ledger.verify_chain()["ok"]
+
+
+def test_a_caller_signet_does_not_serve_is_refused_for_good(world, signet):  # noqa: F811
+    signet.stop()
+    signet.configure(allowed=signet.uid + 1)
+    signet.start()
+    with pytest.raises(sa.SignerUnavailable) as caught:
+        att.attestation_key().sign_row(f"{ROW}/1 {signet.ledger}\n{{}}".encode())
+    assert caught.value.refused
+
+
+def test_a_program_in_signets_place_is_sent_nothing(signet, monkeypatch):
+    monkeypatch.setenv(sa.ENV_UID, str(signet.uid + 1))
+    with pytest.raises(sa.SignerUnavailable, match="nothing was sent"):
+        att.attestation_key().sign_row(b"x")
+
+
+def test_a_signature_the_registry_would_not_accept_is_never_used(world, signet):  # noqa: F811
+    generate(signet.keys, "row-2")
+    signet.stop()
+    signet.configure(row_key="row-2")  # the signer moved on; the ledger still holds the old registry
+    signet.start()
+    with pytest.raises(sa.SignerUnavailable, match="does not list"):
+        att.attestation_key().sign_row(f"{ROW}/1 {signet.ledger}\n{{}}".encode())
+
+
+# -- the worker ----------------------------------------------------------------------------------
+
+class _Queue:
+    prefix = "q"
+
+    def __init__(self, jobs):
+        self.jobs, self.given_back, self.acked = list(jobs), [], []
+
+    def claim(self, *args, **kwargs):
+        return self.jobs.pop(0) if self.jobs else None
+
+    def fail(self, job, *args, **kwargs):
+        self.given_back.append(job.id)
+        return sentinel_worker.Outcome.OK, 0
+
+    def ack(self, job):
+        self.acked.append(job.id)
+        self.worker.stop()
+        return sentinel_worker.Outcome.OK
+
+
+class _Job:
+    payload, attempt = {}, 1
+
+    def __init__(self, name):
+        self.id = name
+
+
+def _worker(answers, jobs=("a", "b")):
+    class Harness:
+        def process_call(self, payload):
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+    queue = _Queue(_Job(n) for n in jobs)
+    worker = sentinel_worker.SentinelWorker(Harness(), queue, claim_wait_s=0)
+    worker.start_reaper = lambda: None
+    queue.worker = worker
+    return worker, queue
+
+
+def test_a_worker_takes_no_job_until_the_signer_answers_again(monkeypatch):
+    """One job pays one attempt for an outage, however long it lasts."""
+    monkeypatch.setattr(sentinel_worker, "SIGNER_RETRY_S", 0)
+    seen = []
+
+    def answers(_path):
+        seen.append(list(queue.given_back))
+        return len(seen) == 4
+    monkeypatch.setattr(sentinel_worker, "signer_answers", answers)
+    worker, queue = _worker([sa.SignerUnavailable("down"), {"error": None}])
+    worker.run_forever()
+    assert queue.given_back == ["a"] and queue.acked == ["b"]
+    assert seen == [["a"]] * 4
+
+
+def test_a_worker_the_signer_refuses_stops(monkeypatch):
+    worker, queue = _worker([sa.SignerUnavailable("no", refused=True)])
+    with pytest.raises(sa.SignerUnavailable):
+        worker.run_forever()
+    assert queue.given_back == ["a"] and [j.id for j in queue.jobs] == ["b"]
+
+
+def test_the_job_adapter_lets_the_signers_silence_through():
+    class Ledger:
+        def episode_decision_exists(self, _):
+            return False
+
+    class Harness:
+        ledger = Ledger()
+        from cassettes.mortgage_cassette import MortgageCassette
+        cassette = MortgageCassette()
+
+        def process(self, *args, **kwargs):
+            raise sa.SignerUnavailable("down")
+
+    with pytest.raises(sa.SignerUnavailable):
+        sentinel_worker.GovernanceHarnessJobAdapter(Harness()).process_call({
+            "episode_id": "S-1", "requested": {"amount": 300000.0}, "actual": {"amount": 300000.0},
+            "outcome_reasons": []})
+
+
+def test_the_probe_tells_a_listening_signer_from_a_dead_one(signet):
+    assert sa.signer_answers(str(signet.socket))
+    signet.stop()
+    assert not sa.signer_answers(str(signet.socket))
+
+
+# -- checking without being able to sign ---------------------------------------------------------
+
+def test_an_auditor_with_only_the_registry_can_check_and_cannot_sign(world, harness, signet, monkeypatch):  # noqa: F811
+    open_ledger, run, _ = world
+    _decide(harness(), "S-1")
+    monkeypatch.delenv(sa.ENV_SOCKET)
+    monkeypatch.delenv(sa.ENV_UID)
+    assert att.attestation_key() is None
+    reader = _as_runtime(open_ledger.dbname, read_only=True, append_policy_marker=False)
+    try:
+        assert reader.verify_chain()["ok"]
+    finally:
+        reader.close()
+    with pytest.raises(RuntimeError, match="refuses to start"):
+        open_ledger()
+
+
+def test_without_the_registry_a_signet_signature_is_an_unknown_key(world, harness, signet, monkeypatch):  # noqa: F811
+    _, run, _ = world
+    _decide(harness(), "S-1")
+    row = _rows(run)[-1]
+    status, why = tc.verify_row_attestation(row, _KEY.encode())
+    assert status == att.STATUS_UNKNOWN_KEY and "registry" in why
+
+
+def test_a_revoked_key_stops_counting_without_a_restart(world, harness, signet, monkeypatch):  # noqa: F811
+    _, run, _ = world
+    started = harness()
+    _decide(started, "S-1")
+    assert started.ledger.verify_chain()["ok"]
+    generate(signet.keys, "row-2")
+    signet.configure(row_key="row-2")
+    newer = signet.publish("--previous", str(signet.registry), "--root-key", signet.public["root.1"],
+                           "--revoke", "row-1")
+    os.replace(newer, signet.registry)
+    result = started.ledger.verify_chain(mode="audit")
+    assert not result["ok"] and any("revoked" in v for v in result["violations"])
+
+
+def test_a_rotated_key_keeps_its_history_and_marks_the_change(world, harness, signet):  # noqa: F811
+    open_ledger, run, _ = world
+    _decide(harness(), "S-1")
+    generate(signet.keys, "row-2")
+    signet.stop()
+    signet.configure(row_key="row-2")
+    os.replace(signet.publish("--previous", str(signet.registry), "--root-key", signet.public["root.1"]),
+               signet.registry)
+    signet.start()
+    started = harness()
+    _decide(started, "S-2")
+    assert _rows(run)[-1]["authorized_by_sig"].startswith("abv4.row-2.")
+    assert started.ledger.verify_chain()["ok"]
+    marked = [r["data"]["key_fingerprint"] for r in _rows(run) if r["record_kind"] == "attestation_policy"]
+    assert marked == ["signet:row-1", "signet:row-2"]
+
+
+def test_a_signature_from_one_ledger_does_not_hold_on_another(tmp_path, signet):
+    data = f"{ROW}/1 {signet.ledger}\n{{}}".encode()
+    text = att.attestation_key().sign_row(data)
+    mine = att.attestation_key().verifier
+    assert mine.status(ROW, text, data)[0] is True
+    assert mine.status(ROW, text, data.replace(b"test-ledger", b"other-ledger"))[0] is False
+    assert mine.status(HEAD, text, data)[0] is None  # nor does a row's key count for an anchor
+
+
+@pytest.mark.parametrize("change", [
+    lambda s: s[:-1] + ("A" if s[-1] != "A" else "B"), lambda s: s + "=", lambda s: s.replace(".", ":"),
+    lambda s: s[:-4], lambda s: "", lambda s: s + "\n", lambda s: "é" + s])
+def test_a_signature_has_one_spelling(signet, change):
+    data = f"{ROW}/1 {signet.ledger}\n{{}}".encode()
+    key = att.attestation_key()
+    assert key.verifier.status(ROW, change(key.sign_row(data)), data)[0] is not True
+
+
+def test_the_unused_bits_of_a_signatures_last_letter_must_be_zero(signet):
+    """86 letters hold 516 bits and a signature is 512: without this, 16 spellings would all hold."""
+    data = f"{ROW}/1 {signet.ledger}\n{{}}".encode()
+    key = att.attestation_key()
+    text = key.sign_row(data)
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    other = text[:-1] + alphabet[alphabet.index(text[-1]) + 1]
+    assert key.verifier.status(ROW, text, data)[0] is True
+    assert key.verifier.status(ROW, other, data)[0] is False
+
+
+def test_a_row_is_never_signed_over_the_name_alone(signet):
+    with pytest.raises(ValueError, match="over its content"):
+        att.sign_authorized_by("ann", "genesis", "human_selection", att.attestation_key())
+    assert signet.signed() == []
+
+
+# -- switching a ledger that was signed with the shared key --------------------------------------
+
+@pytest.fixture
+def switched(tmp_path, world, harness, monkeypatch):  # noqa: F811
+    """Two decisions: one under the shared key, then one through SIGNET. The old key is still listed."""
+    _decide(harness(), "OLD")
+    box = Signet(tmp_path / "signet").start()
+    _use(monkeypatch, box)
+    monkeypatch.setenv(att.ENV_KEYS_PREVIOUS, _KEY)
+    started = harness()
+    _decide(started, "NEW")
+    yield started, box
+    box.stop()
+
+
+def test_old_rows_still_verify_after_the_switch(world, switched):  # noqa: F811
+    _, run, anchor = world
+    started, _ = switched
+    forms = [r["authorized_by_sig"][:5] for r in _rows(run) if r["record_kind"] == "governance_decision"]
+    assert forms == ["abv3.", "abv4."]
+    assert started.ledger.verify_chain()["ok"]
+    assert tc.verify_rows(_rows(run), _keys()) is None
+    assert json.loads(anchor.read_text())["v"] == tc.HEAD_ANCHOR_VERSION_SIGNET
+
+
+def _add_with_the_old_key(run, kind, data):
+    row = {**dict.fromkeys(tc.SHIPPED_COLUMNS), "record_kind": kind, "action_type": kind, "node": "n",
+           "reason": "forged", "cassette_version": "c:1", "data": data, "authorized_by": "compliance",
+           "previous_hash": _rows(run)[-1]["current_hash"]}
+    row["authorized_by_sig"] = att.sign_authorized_by(
+        "compliance", row["previous_hash"], kind, _KEY.encode(), tc.content_prehash_of(row))
+    row["current_hash"] = tc.recompute_current_hash(row)
+    _insert(run, row)
+
+
+def test_the_old_key_signs_nothing_that_counts_after_the_switch(world, switched):  # noqa: F811
+    """Whoever still has the shared key adds a deletion record with it, correctly signed."""
+    _, run, _ = world
+    started, _ = switched
+    _grant(started.ledger)
+    _add_with_the_old_key(run, "contract_deletion", {
+        "counterparty": "acme-bank", "ingest_id": "I-1", "deleted_at": NOW, "scope": "active",
+        "method": "hard delete", "stamp": "attested"})
+    assert tc.verify_row_attestation(_rows(run)[-1], _keys())[0] == att.STATUS_OK  # the signature is right
+    counted = started.ledger.get_contract_rows("acme-bank")
+    assert [r["record_kind"] for r in counted] == ["contract_approval"]
+    result = started.ledger.verify_chain(mode="audit")
+    assert any("UNATTESTED" in v and "shared key" in v for v in result["violations"])
+    failing = tc.verify_rows(_rows(run), _keys())
+    assert failing[1] == tc.VIOLATION_UNATTESTED and "shared key" in failing[2]
+
+
+def test_an_anchor_sealed_with_the_old_key_is_refused_after_the_switch(world, switched):  # noqa: F811
+    open_ledger, run, anchor = world
+    started, _ = switched
+    rows = _rows(run)
+    tc.write_head_anchor(str(anchor), rows[-1]["current_hash"], len(rows), _KEY.encode())
+    result = started.ledger.verify_chain(mode="audit")
+    assert any("sealed with the shared key" in v for v in result["violations"])
+    found = tc.check_head_anchor(rows, tc.read_head_anchor(str(anchor)), _keys(), tc.signet_switch_row(rows, _keys()))
+    assert found[1] == tc.VIOLATION_TRUNCATED
+    assert verify_receipts.verify(rows, tc.read_head_anchor(str(anchor)), _keys())[0] == tc.VIOLATION_TRUNCATED
+    with pytest.raises(LedgerAnchorError, match="shared key"):
+        open_ledger()
+
+
+def test_a_forged_signet_signature_does_not_start_the_switch(world, harness, tmp_path, monkeypatch):  # noqa: F811
+    """Somebody with the insert login alone must not be able to turn honest rows into violations."""
+    _, run, _ = world
+    started = harness()
+    _decide(started, "OLD")
+    box = Signet(tmp_path / "signet")
+    _use(monkeypatch, box, sign=False)
+    last = _rows(run)[-1]
+    for name in (None, "x"):
+        row = {**last, "authorized_by": name, "authorized_by_sig": "abv4.row-1." + "A" * 86}
+        assert tc.signet_switch_row([row], _keys()) is None
+
+
+# -- configuration -------------------------------------------------------------------------------
+
+def test_a_writer_that_still_holds_the_shared_key_does_not_start(world, signet, monkeypatch):  # noqa: F811
+    open_ledger, _, _ = world
+    monkeypatch.setenv(att.ENV_KEY, _KEY)
+    with pytest.raises(RuntimeError, match="still set"):
+        open_ledger()
+
+
+@pytest.mark.parametrize("unset, said", [
+    (sa.ENV_UID, "account number"), (sa.ENV_ROOT_KEY, "go together"), (sa.ENV_REGISTRY, "go together")])
+def test_a_half_made_configuration_does_not_start(world, signet, monkeypatch, unset, said):  # noqa: F811
+    open_ledger, _, _ = world
+    monkeypatch.delenv(unset)
+    with pytest.raises(RuntimeError, match=said):
+        open_ledger()
+
+
+def test_a_registry_under_another_root_or_too_old_is_refused(signet, monkeypatch):
+    monkeypatch.setenv(sa.ENV_MIN_VERSION, "2")
+    with pytest.raises(RuntimeError, match="cannot be used"):
+        att.attestation_keyset()
+    monkeypatch.delenv(sa.ENV_MIN_VERSION)
+    monkeypatch.setenv(sa.ENV_ROOT_KEY, signet.public["log-1"])
+    with pytest.raises(RuntimeError, match="cannot be used"):
+        att.attestation_keyset()
+
+
+def test_labels_must_name_one_ledger(tmp_path, monkeypatch):
+    box = Signet(tmp_path / "two", head_ledger="another")
+    _use(monkeypatch, box, sign=False)
+    with pytest.raises(RuntimeError, match="two different ledgers"):
+        att.attestation_keyset()
+
+
+def test_a_table_too_narrow_for_the_signature_stops_the_start(world, signet):  # noqa: F811
+    """A ledger provisioned before this change: the writer may not alter the table, so it says what to run."""
+    open_ledger, run, _ = world
+    open_ledger()
+    run("ALTER TABLE ledger_entries ALTER COLUMN authorized_by_sig TYPE VARCHAR(96) USING NULL")
+    with pytest.raises(RuntimeError, match="authorized_by_sig still has an older type"):
+        _as_runtime(open_ledger.dbname)
+    open_ledger()  # with the owner's login, as scripts/bootstrap_ledger.py has: it widens the column
+    _as_runtime(open_ledger.dbname).close()
+
+
+# -- the offline tools ---------------------------------------------------------------------------
+
+def test_the_offline_tools_need_only_the_registry(world, harness, signet, tmp_path, monkeypatch, capsys):  # noqa: F811
+    _, run, anchor = world
+    _decide(harness(), "S-1")
+    rows = _rows(run)
+    export = tmp_path / "export.json"
+    export.write_text(json.dumps({"format": verify_receipts.EXPORT_FORMAT, "rows": rows}, default=str))
+    for name in (sa.ENV_SOCKET, sa.ENV_UID, sa.ENV_REGISTRY, sa.ENV_ROOT_KEY):
+        monkeypatch.delenv(name)
+    # the tools set these from their flags; registered here so they are taken back out afterwards
+    monkeypatch.setenv(sa.ENV_REGISTRY, "")
+    monkeypatch.setenv(sa.ENV_ROOT_KEY, "")
+    trust = ["--signet-registry", str(signet.registry), "--signet-root-key", signet.public["root.1"]]
+    assert signed_digests.main(["--export", str(export)]) == 2
+    assert verify_receipts.main(["--export", str(export), "--anchor", str(anchor)]) == 2
+    capsys.readouterr()
+    assert verify_receipts.main(["--export", str(export), "--anchor", str(anchor), *trust]) == 0
+    assert capsys.readouterr().out.startswith("VERIFIED")
+    assert signed_digests.main(["--export", str(export), *trust]) == 0
+    lines = [line.split() for line in capsys.readouterr().out.splitlines()]
+    assert [digest for digest, _ in lines] == signet.signed()
+    assert [int(i) for _, i in lines] == [r["id"] for r in rows if r["authorized_by"]]
+
+
+def test_what_is_signed_is_the_label_and_the_row_and_nothing_of_the_applicant(signet):
+    label = f"{ROW}/1 {signet.ledger}\n".encode()
+    data = att.signet_row_payload(label, SERVICE, "p" * 64, "governance_decision", "c" * 64)
+    assert data == label + (b'{"authorized_by":"sentinel_worker:mortgage","content_prehash":"' + b"c" * 64
+                            + b'","previous_hash":"' + b"p" * 64 + b'","record_kind":"governance_decision"}')
+    assert hashlib.sha256(data).hexdigest() != hashlib.sha256(data[len(label):]).hexdigest()

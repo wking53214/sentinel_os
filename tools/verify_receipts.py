@@ -33,6 +33,10 @@ not only its fingerprint. Keys come from --key-file (one per line) and from
 the same ICEBERG_LEDGER_ATTESTATION_KEY* environment the ledger reads. A key
 counts only if its fingerprint (governance/authorized_by_attestation
 .key_fingerprint) is in --trusted-fingerprints; every other key is ignored.
+Rows signed by SIGNET need no secret: --signet-registry names its signed
+registry file and --signet-root-key the root public key it is checked with (or
+the ICEBERG_LEDGER_SIGNET_REGISTRY and _ROOT_KEY environment). A ledger that
+switched to SIGNET part way needs both kinds.
 With no trusted key material the tool refuses to run rather than print a
 verdict it could not have checked.
 
@@ -60,6 +64,7 @@ if _KERNEL not in sys.path:
 
 import twin_custody as tc  # noqa: E402
 from governance import authorized_by_attestation as att  # noqa: E402
+from governance.signet_attestation import ENV_REGISTRY, ENV_ROOT_KEY  # noqa: E402
 
 EXPORT_FORMAT = "sentinel_os.ledger_export.v1"
 UNKEYED_TAIL = "rows_after_last_anchor_unkeyed"
@@ -96,14 +101,15 @@ def trusted_keys(key_file: str | None, fingerprints: List[str]) -> att.KeySet:
     held.extend(env.trusted)
     held.extend(env.retired)
     wanted = {fp.strip() for fp in fingerprints if fp.strip()}
-    return att.KeySet(None, previous=[k for k in held if att.key_fingerprint(k) in wanted])
+    return att.KeySet(None, previous=[k for k in held if att.key_fingerprint(k) in wanted],
+                      signet=env.signet)
 
 
 def verify(rows: List[Dict[str, Any]], anchor: Dict[str, Any], keys: att.KeySet):
     """(verdict, row_id, reason, note). note is a second finding worth
     printing beside the verdict (the anchor, when a row failed first)."""
     failing = tc.verify_rows(rows, keys)
-    anchored = tc.check_head_anchor(rows, anchor, keys)
+    anchored = tc.check_head_anchor(rows, anchor, keys, tc.signet_switch_row(rows, keys))
     if failing is not None:
         row_id, kind, detail = failing
         note = None
@@ -121,10 +127,16 @@ def main(argv=None) -> int:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--export", required=True, help="ledger export JSON (scripts/export_ledger.py)")
     ap.add_argument("--anchor", required=True, help="head anchor file (ICEBERG_LEDGER_ANCHOR_PATH)")
-    ap.add_argument("--trusted-fingerprints", required=True,
-                    help="comma-separated key fingerprints the auditor trusts")
+    ap.add_argument("--trusted-fingerprints", default="",
+                    help="comma-separated key fingerprints the auditor trusts; needed unless "
+                         "every row was signed by SIGNET")
     ap.add_argument("--key-file", help="attestation keys, one per line; the environment is read too")
+    ap.add_argument("--signet-registry", help="SIGNET's signed registry file")
+    ap.add_argument("--signet-root-key", help="SIGNET's root public key, 64 hex, from outside that file")
     args = ap.parse_args(argv)
+    for name, given in ((ENV_REGISTRY, args.signet_registry), (ENV_ROOT_KEY, args.signet_root_key)):
+        if given:
+            os.environ[name] = given
 
     keys = trusted_keys(args.key_file, args.trusted_fingerprints.split(","))
     if keys.is_empty():
