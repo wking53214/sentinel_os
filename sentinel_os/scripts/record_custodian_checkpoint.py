@@ -26,9 +26,8 @@ runs it on its own.
         --custodian-url https://custodian.example --replica-id site-a \\
         --custodian-log-key KEY --by "sentinel-ops:checkpoint-job"
 
-Ledger connection: POSTGRES_HOST/PORT/DB/USER (defaults localhost:5432
-iceberg/iceberg) and POSTGRES_PASSWORD (required, no default); the ledger
-opens as the restricted runtime role ICEBERG_LEDGER_RUNTIME_USER /
+Ledger connection: POSTGRES_HOST/PORT/DB (defaults localhost:5432 iceberg). No
+owner login is read; the ledger opens as the restricted runtime role ICEBERG_LEDGER_RUNTIME_USER /
 ICEBERG_LEDGER_RUNTIME_PASSWORD (both required, no default: this writes).
 """
 import argparse
@@ -67,7 +66,7 @@ def main(argv=None) -> int:
     else:
         if not (args.by and args.by.strip()):
             ap.error("--by is required: a copy kept by no one names no one to ask")
-        for var in ("POSTGRES_PASSWORD", "ICEBERG_LEDGER_RUNTIME_USER",
+        for var in ("ICEBERG_LEDGER_RUNTIME_USER",
                     "ICEBERG_LEDGER_RUNTIME_PASSWORD"):
             if not os.environ.get(var):
                 ap.error(f"{var} is not set")
@@ -95,9 +94,7 @@ def main(argv=None) -> int:
     ledger = PostgreSQLLedger(
         host=os.environ.get("POSTGRES_HOST", "localhost"),
         port=int(os.environ.get("POSTGRES_PORT", "5432")),
-        dbname=args.db or os.environ.get("POSTGRES_DB", "iceberg"),
-        user=os.environ.get("POSTGRES_USER", "iceberg"),
-        password=os.environ["POSTGRES_PASSWORD"])
+        dbname=args.db or os.environ.get("POSTGRES_DB", "iceberg"))
     try:
         result = ledger.record_custodian_checkpoint(checkpoint, args.custodian_log_key,
                                                     args.by.strip())

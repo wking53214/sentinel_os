@@ -56,15 +56,16 @@ def load_targets(path: str) -> List[Dict[str, Any]]:
 
 
 def _ledger_conn():
-    # Runs as the Sentinel service identity. Peer-auth socket by default;
-    # falls back to the app's env-var credentials when set.
+    # Runs as the Sentinel service identity. Peer-auth socket by default, or
+    # the restricted runtime account when a host is set: it only reads, so it
+    # never takes the owner login (POSTGRES_USER / POSTGRES_PASSWORD).
     if os.environ.get("POSTGRES_HOST"):
         return psycopg2.connect(
             host=os.environ["POSTGRES_HOST"],
             port=int(os.environ.get("POSTGRES_PORT", "5432")),
             dbname=os.environ.get("POSTGRES_DB", "iceberg"),
-            user=os.environ.get("POSTGRES_USER", "iceberg"),
-            password=os.environ.get("POSTGRES_PASSWORD", ""),
+            user=os.environ.get("ICEBERG_LEDGER_RUNTIME_USER") or "ledger_reader",
+            password=os.environ.get("ICEBERG_LEDGER_RUNTIME_PASSWORD", ""),
         )
     return psycopg2.connect(dbname=os.environ.get("POSTGRES_DB", "iceberg"))
 

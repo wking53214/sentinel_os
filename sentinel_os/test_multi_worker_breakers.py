@@ -25,6 +25,7 @@ import uuid
 import psycopg2
 import pytest
 
+from governance.ledger_postgres import PostgreSQLLedger
 from queue_schema import TransmissionQueue
 
 BUILD_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -71,11 +72,14 @@ def test_two_workers_trip_independently_lose_nothing_and_recover():
         cur.execute(f"CREATE ROLE {ROLE} LOGIN PASSWORD '{PW}'")
     cur.execute(f"ALTER ROLE {ROLE} RESET default_transaction_read_only")
     cur.execute(f"GRANT ledger_reader TO {ROLE}")
+    # The workers take no owner login and set nothing up; this does, first.
+    PostgreSQLLedger.provision(**OWNER,
+                               runtime_user=ROLE, runtime_password=PW)
 
     q = TransmissionQueue(name=QNAME, redis_url=REDIS_URL)
     env = os.environ.copy()
     env.update({"SENTINEL_REDIS_URL": REDIS_URL, "PYTHONPATH": BUILD_DIR,
-                "POSTGRES_PASSWORD": "iceberg", "SENTINEL_QUEUE_NAME": QNAME,
+                "SENTINEL_QUEUE_NAME": QNAME,
                 "ICEBERG_LEDGER_RUNTIME_USER": ROLE, "ICEBERG_LEDGER_RUNTIME_PASSWORD": PW,
                 "LEDGER_STATEMENT_TIMEOUT_S": "5"})
     env.pop("CLAUDE_API_KEY", None)

@@ -144,17 +144,20 @@ logger = setup_logging("SentinelWorker")
 
 
 def _harness_config_from_env() -> dict:
-    password = os.getenv("POSTGRES_PASSWORD")
-    if not password:
-        # No default: a guessable fallback would let a misconfigured
-        # deployment connect with a well-known credential.
-        raise RuntimeError("POSTGRES_PASSWORD is not set")
+    # The restricted runtime account, and no other: the worker neither needs
+    # nor reads the owner login (POSTGRES_USER / POSTGRES_PASSWORD), and
+    # scripts/bootstrap_ledger.py does what needs it. No default: a guessable
+    # fallback would let a misconfigured deployment connect with a well-known
+    # credential.
+    for name in ("ICEBERG_LEDGER_RUNTIME_USER", "ICEBERG_LEDGER_RUNTIME_PASSWORD"):
+        if not os.getenv(name):
+            raise RuntimeError(f"{name} is not set")
     return {
         "postgres_host": os.getenv("POSTGRES_HOST", "localhost"),
         "postgres_port": int(os.getenv("POSTGRES_PORT", 5432)),
         "postgres_db": os.getenv("POSTGRES_DB", "iceberg"),
-        "postgres_user": os.getenv("POSTGRES_USER", "iceberg"),
-        "postgres_password": password,
+        "postgres_user": os.environ["ICEBERG_LEDGER_RUNTIME_USER"],
+        "postgres_password": os.environ["ICEBERG_LEDGER_RUNTIME_PASSWORD"],
         "claude_api_key": os.getenv("CLAUDE_API_KEY"),
         # No cassette_domain here (IcebergProductionHarness's old config-
         # driven cassette lookup) -- GovernanceHarness takes a cassette

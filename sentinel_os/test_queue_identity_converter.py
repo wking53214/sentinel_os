@@ -38,6 +38,8 @@ import uuid
 import httpx
 import redis
 
+from governance.ledger_postgres import PostgreSQLLedger
+
 BUILD_DIR = os.path.dirname(os.path.abspath(__file__))
 REDIS_URL = "redis://localhost:6379/0"
 INGRESS_PORT = 8220
@@ -76,19 +78,26 @@ def _spawn(cmd, env_extra, logname):
                             stderr=subprocess.STDOUT, text=True)
 
 
+def _provision_ledger():
+    """The worker takes no owner login and sets nothing up; this does, first.
+    CI's test Postgres role, and the dev containers', use the password "iceberg"."""
+    PostgreSQLLedger.provision(
+        host="localhost", port=5432, dbname="iceberg", user="iceberg",
+        password=os.environ.get("POSTGRES_PASSWORD") or "iceberg",
+        runtime_user=os.environ["ICEBERG_LEDGER_RUNTIME_USER"],
+        runtime_password=os.environ["ICEBERG_LEDGER_RUNTIME_PASSWORD"])
+
+
 def _run_pair_and_submit(ingress_env: dict, worker_env: dict, port: int,
                           timeout_s: float = 8.0) -> str:
     """Spawn a real ingress + real worker with the given env, submit one
     real governed call, and return its final polled status."""
     ingress_env = {**{"TRANSMISSION_REDIS_URL": REDIS_URL, "PYTHONPATH": BUILD_DIR}, **ingress_env}
-    # The worker now refuses to start without POSTGRES_PASSWORD (no built-in default).
-    # CI's test Postgres role, and the dev containers', use the password "iceberg";
-    # an explicit POSTGRES_PASSWORD in the environment still wins.
+    _provision_ledger()
     worker_env = {
         **{
             "SENTINEL_REDIS_URL": REDIS_URL,
             "PYTHONPATH": BUILD_DIR,
-            "POSTGRES_PASSWORD": os.environ.get("POSTGRES_PASSWORD") or "iceberg",
         },
         **worker_env,
     }
@@ -220,9 +229,8 @@ def _run_pair_probe(ingress_env: dict, worker_env: dict, port: int,
     1s on the ingress so the test does not have to wait a real minute."""
     ingress_env = {"NO_WORKER_WARN_AFTER_S": "1", **ingress_env}
     ingress_env = {**{"TRANSMISSION_REDIS_URL": REDIS_URL, "PYTHONPATH": BUILD_DIR}, **ingress_env}
-    worker_env = {**{"SENTINEL_REDIS_URL": REDIS_URL, "PYTHONPATH": BUILD_DIR,
-                     "POSTGRES_PASSWORD": os.environ.get("POSTGRES_PASSWORD") or "iceberg"},
-                  **worker_env}
+    _provision_ledger()
+    worker_env = {**{"SENTINEL_REDIS_URL": REDIS_URL, "PYTHONPATH": BUILD_DIR}, **worker_env}
     ingress_proc = _spawn([sys.executable, "-m", "uvicorn", "api_server_v2:app", "--host", "127.0.0.1",
                            "--port", str(port), "--log-level", "warning"], ingress_env, f"qic_ingress_{port}.log")
     worker_proc = _spawn([sys.executable, "sentinel_worker.py", "--worker-id", f"qic-{port}"],
