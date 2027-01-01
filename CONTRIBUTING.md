@@ -62,6 +62,7 @@ here and that file disagree, that file is right; copy from it.
 # from the repo root
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r sentinel_os/requirements.txt
+pip install --no-deps -r sentinel_os/requirements-connections.txt
 
 # PostgreSQL role + database the tests expect (password `iceberg`, matching the
 # fixture in conftest.py; the twin live suite uses peer auth on the socket)

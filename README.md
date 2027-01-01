@@ -59,6 +59,7 @@ That is an order, not an import chain. The orchestrator path is [`observe-percei
 | [`Conservation_Kernel`](https://github.com/wking53214/Conservation_Kernel) `@cc42d3f` | Repo 3 of 5 in the evidence spine; checks that a transformation did not silently change protected distinctions | Hard dependency. A decision written by `PostgreSQLLedger.append_decision` with its episode goes through it, and is not written unless it returns ACCEPTED. Two exceptions (INSPECTED 2026-12-10 at `f7e81e9`, `sentinel_os/governance/ledger_postgres.py`): with `ICEBERG_LEDGER_CONSERVATION_DEV_OVERRIDE` set, a decision that arrives without its episode is written with no conservation check, and the older `PostgreSQLLedger.append` path never calls it. |
 | [`CNS`](https://github.com/wking53214/CNS) `@v5.0.0` | Shared contracts that the repos plug into | Dependency: `cns.gate` (the types behind verdict receipts) and `cns.graph` (graph types used by `sage_k`). |
 | [`DIT`](https://github.com/wking53214/DIT) `@d4761d4` | Output-integrity gate for generated text | Dependency: `epistemic/dit_gate.py` evaluates the governor's free-text reasoning. |
+| [`HERALD`](https://github.com/wking53214/HERALD), [`UAI-2`](https://github.com/wking53214/UAI-2), [`ZTS`](https://github.com/wking53214/ZTS), [`Enforcer`](https://github.com/wking53214/Enforcer) | Evidence reader, AI connection, release gate, grant checker | Optional dependencies, pinned by commit in `sentinel_os/requirements-connections.txt` and off until configured. See [`docs/CONNECTIONS.md`](docs/CONNECTIONS.md). |
 | [`GSA-815`](https://github.com/wking53214/GSA-815) | IVR execution and learning application | Consumes this kernel and vendors it as the submodule `vendor/sentinel_os`. The IVR code was extracted out so this kernel stays domain-blind. On 2026-12-10 the submodule pointed at `c9e75c3`, an ancestor of this repo's main `f7e81e9` and 205 commits (merges included) behind it; check the current pin with `gh api repos/wking53214/GSA-815/contents/vendor`. |
 | [`STACK-Kernel`](https://github.com/wking53214/STACK-Kernel) | Reference implementation of the ≡TACK governance kernel (Rust and C++) | Its CI job `crosscheck` checks out this repo at `413a194` and runs `tools/verify_receipts.py` beside its Rust verifier on the same inputs (`.github/workflows/ci.yml`, read 2026-12-10 at `f61de4e`). A change to the verifier's output can fail that job once its pin moves. |
 
@@ -94,6 +95,7 @@ Thesis: decouple governance from the systems being governed so both can evolve w
 | `cassettes/` | `ivr_cassette`, `banking_cassette`, `mortgage_cassette`, `governed_action_cassette` (actions handed over by an action gate; see [`docs/action_custody_v1.md`](docs/action_custody_v1.md)). The kernel's `GovernanceHarness` deliberately refuses a cassette that declares telephony, so IVR does not run through it |
 | `regulatory_cassettes/cfpb_reg_b.py`, `regulatory_deck.py` | Regulatory overlay (CFPB Reg B) and the deck lenses are inserted into |
 | `regulatory_cassettes/binding_precedent.py`, `equal_footing.py`, `tools/verify_precedent.py` | Binding Precedent: a lens that holds each decision to earlier decisions under a declared factor list, a signed per-person statement, and an offline replay that prints `CONSISTENT` or `INCONSISTENT`. Off by default. `sentinel_worker.py` wires it in only when `SENTINEL_PRECEDENT_RULEBOOK` and `SENTINEL_PRECEDENT_ROSTER` are both set |
+| `regulatory_cassettes/stated_figures.py`, `regulatory_cassettes/case_facts_review.py`, `letter_release.py` | Opt-in connections to HERALD, UAI-2 and ZTS: figures in a denial reason held to the applicant's file, an AI reviewer shown only the fields you list, and a letter that leaves only as written with a grant for that text. All off by default. See [`docs/CONNECTIONS.md`](docs/CONNECTIONS.md) |
 | `governance/lens_floor.py`, `governance/floor_policy.py` | Lens floor: a decision that lost its lens with no recorded removal is reported by `verify_chain`, and is a violation after a recorded `floor_policy` row |
 | `contract_cassettes/`, `contract_attestation.py` | Contract compliance attestation: each counterparty can check that their own data-use contract is honored |
 | `obligation_sweep.py`, `human_review_ledger.py` | Cohort assembly for the fairness screens (a deployer must schedule it); recording of a human's concur, override or escalate |
@@ -203,14 +205,15 @@ Status: product candidate, not a shipped product. Last checked 2026-11-19 at com
 
 Not clone-and-run: the full suite and the ledger need **PostgreSQL** (a role and database named `iceberg` for the tests; CI installs the runner's default `postgresql` package, which was PostgreSQL 18 in CI job `test` as of 2026-12-10 (read from the job log); the repo's reports record runs on 15 and 16; no older version is tested, and no CI job pins 15 or 16), **Redis 7+** (the `redis-server` binary on `PATH`; as of 2026-12-10 CI job `test` used a `redis:7` service container plus the apt `redis-server` binary, 8.0.5) and `openssl` (a local certificate for the TLS tests). CI uses Python 3.12. The authoritative setup is `.github/workflows/tests.yml`; [`CONTRIBUTING.md`](CONTRIBUTING.md) copies it in prose, and every environment variable is in [`sentinel_os/DEPLOYMENT.md`](sentinel_os/DEPLOYMENT.md).
 
-A check that needs no service (EXECUTED 2026-12-09 at `134587f`, Python 3.13, in a fresh virtual environment):
+A check that needs no service (EXECUTED 2027-01-01 at `571ca36`, Python 3.13, in a fresh virtual environment):
 
 ```bash
 python3 -m venv .venv && . .venv/bin/activate
 pip install -r sentinel_os/requirements.txt pytest
+pip install --no-deps -r sentinel_os/requirements-connections.txt
 cd sentinel_os
 python3 -m pytest Tests/test_dependency_provenance.py Tests/test_api_key_production_refusal.py \
-    Tests/test_conservation_boundary.py Tests/test_cns_pin_docs.py -q    # 23 passed
+    Tests/test_conservation_boundary.py Tests/test_cns_pin_docs.py -q    # 28 passed
 ```
 
 The whole suite, the way CI runs it, is `python3 -m pytest . ../tools` from `sentinel_os/` with the services running. It was not run for this section. As of 2026-12-10, CI job `test` ran it: 2137 passed, 22 skipped (see section 4). The 23 passed on the four-file command above were re-run on 2026-12-10 for this change, with no Postgres or Redis; `python -m pytest ../tools` also passed (32 passed) there. The CI command does not collect the root `Tests/` directory (`Tests/test_backpressure.py`), so CI does not run that file.

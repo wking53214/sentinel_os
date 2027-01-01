@@ -25,6 +25,8 @@ produced a decision.
 | `cfpb_reg_b.py` | The reference lens: CFPB / ECOA / Regulation B. |
 | `binding_precedent.py` | Binding Precedent: a lens that holds each decision to earlier decisions recorded under the same lens identity, and records each break or exception as unexplained unless it carries a reason from the profile's list and a named reviewer (and, when the profile declares reviewers, that reviewer's signature). `../sentinel_worker.py` inserts it watch-only when `SENTINEL_PRECEDENT_RULEBOOK` and `SENTINEL_PRECEDENT_ROSTER` are both set; `../../tools/verify_precedent.py` replays it offline. |
 | `action_custody.py` | Not a regulation. Records every governed action, clean ones included, and blocks one that states no usable expectation or offers only the acting system's word. Default lens of `../cassettes/governed_action_cassette.py`. |
+| `stated_figures.py` | Not a regulation. Holds the figures in each recorded reason, and the factors you list, to the applicant's file as read by HERALD. Flags only. Off until `SENTINEL_HERALD_KEYS` is set ([`docs/CONNECTIONS.md`](../../docs/CONNECTIONS.md)). |
+| `case_facts_review.py` | Not a regulation. Shows an AI reviewer, through UAI-2, the fields you list for a case with an adverse outcome. It can only raise a concern. Off until `SENTINEL_AI_REVIEW_FIELDS` is set. |
 
 ## Two modes
 
