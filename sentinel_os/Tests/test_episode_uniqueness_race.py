@@ -147,8 +147,9 @@ def test_refusals_do_not_count_against_the_ledger_circuit_breaker(test_ledger):
 def _raw_insert_original(cur, eid, current_hash):
     cur.execute(
         "INSERT INTO ledger_entries (action_type, node, previous_hash, current_hash, "
-        "record_kind, input_data) VALUES (%s, %s, %s, %s, %s, %s)",
-        ("governance_decision", "mortgage", "x" * 64, current_hash,
+        "record_kind, input_data) VALUES (%s, %s, "
+        "(SELECT current_hash FROM ledger_entries ORDER BY id DESC LIMIT 1), %s, %s, %s)",
+        ("governance_decision", "mortgage", current_hash,
          "governance_decision", json.dumps({"episode_id": eid})))
 
 

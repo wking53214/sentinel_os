@@ -20,7 +20,7 @@ import pytest
 import bar_proofs as bpf
 import readable_json
 import twin_custody as tc
-from Tests.conftest import PG_CONFIG
+from Tests.conftest import PG_CONFIG, before_the_link_check
 from Tests.test_anchor_guard import _KEY, world  # noqa: F401  (fixture)
 from Tests.test_bar_ledger_rows import PINNED, SIGNER, _entry
 from Tests.test_signed_decisions import _decide, _insert, _rows, harness, verify_receipts  # noqa: F401  (fixture)
@@ -139,7 +139,8 @@ def test_a_name_only_signature_does_not_fit_other_content(world, decided):  # no
     copy = {**first, "reason": "other content", "input_data": {**first["input_data"], "episode_id": "COPY"}}
     copy["subject_digest"] = subject_digest(copy["input_data"])
     copy["current_hash"] = tc.recompute_current_hash(copy)
-    _insert_as_the_writer(world[0].dbname, copy)
+    with before_the_link_check(run):
+        _insert_as_the_writer(world[0].dbname, copy)
     episodes = [d["input_data"]["episode_id"] for d in decided.ledger.get_decisions()]
     assert episodes == ["OLD", "S-1"]
 
@@ -164,7 +165,8 @@ def test_a_signature_that_does_not_hold_counts_no_row(world, decided):  # noqa: 
 def test_a_real_row_copied_under_another_hash_is_not_counted_twice(world, decided):  # noqa: F811
     ledger = decided.ledger
     ledger.record_human_selection(ledger.latest_episode_decision_hash("S-1"), "concur", "ann", "fine")
-    _insert_as_the_writer(world[0].dbname, {**_rows(world[1])[-1], "current_hash": "c" * 64})
+    with before_the_link_check(world[1]):
+        _insert_as_the_writer(world[0].dbname, {**_rows(world[1])[-1], "current_hash": "c" * 64})
     assert len(ledger.get_human_selections()) == 1
 
 
@@ -334,6 +336,7 @@ def test_a_finding_nobody_can_read_does_not_hide_the_others(world, decided, odd)
     decision = ledger.latest_episode_decision_hash("S-1")
     override = _insert_as_the_writer(world[0].dbname, {
         **row, "record_kind": "human_selection", "current_hash": "d" * 64, "decision_hash": decision,
+        "previous_hash": "e" * 64,
         "data": '{"human_selection": "override", "x": ' + odd + "}"})
     said = ledger.said_about_decision(decision, "S-1")
     assert [r["id"] for r in said["disclosed"]][-1] == bad
@@ -415,7 +418,8 @@ def test_a_binding_with_a_copied_name_only_signature_takes_no_label(world, decid
     _insert(run, old)
     copy = {**old, "cassette_version": "new:label:2", "cassette_hash": "0" * 64}
     copy["current_hash"] = tc.recompute_current_hash(copy)
-    _insert_as_the_writer(world[0].dbname, copy)
+    with before_the_link_check(run):
+        _insert_as_the_writer(world[0].dbname, copy)
     assert decided.ledger.bind_cassette_version("new:label:2", "ef" * 32, authorized_by="svc")["status"] == "created"
     assert decided.ledger.bind_cassette_version("old:label:1", old["cassette_hash"], old["cassette_code_hash"],
                                                 authorized_by="svc")["status"] == "exists"
@@ -502,8 +506,9 @@ def test_a_job_reads_past_a_marker_nobody_can_read(world, decided):  # noqa: F81
     """These jobs do not load the ledger, so nothing had told them how to read such a row."""
     conn = psycopg2.connect(**{**PG_CONFIG, "dbname": world[0].dbname})
     with conn, conn.cursor() as cur:
-        cur.execute("INSERT INTO ledger_entries (record_kind, action_type, current_hash, data) "
-                    "VALUES ('evidence_attestation', 'x', 'x', %s)", ('{"n": ' + "1" * 5000 + "}",))
+        cur.execute("INSERT INTO ledger_entries (record_kind, action_type, current_hash, data, previous_hash) "
+                    "VALUES ('evidence_attestation', 'x', 'x', %s, %s)",
+                    ('{"n": ' + "1" * 5000 + "}", _rows(world[1])[-1]["current_hash"]))
     conn.close()
     code = ("import json, sys, psycopg2; from loan_results import fetch_decisions; "
             "c = psycopg2.connect(**json.loads(sys.argv[1])); print(len(fetch_decisions(c, [sys.argv[2]])))")

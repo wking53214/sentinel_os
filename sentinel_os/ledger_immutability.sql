@@ -1,7 +1,7 @@
 -- ============================================================================
 -- Ledger Immutability Protection: Append-Only, Tamper-Evident Ledger
 -- ============================================================================
--- Start-up compares the three function bodies below, character for character,
+-- Start-up compares the four function bodies below, character for character,
 -- with what the database holds, and refuses to start on a difference. To change
 -- one, apply this file to each database as the table owner before the new code
 -- starts.
@@ -61,6 +61,46 @@ CREATE TRIGGER prevent_ledger_truncate
 BEFORE TRUNCATE ON ledger_entries
 FOR EACH STATEMENT
 EXECUTE FUNCTION block_ledger_truncate();
+
+
+-- Refuse a row that does not link to the newest row
+-- Rationale: an account that may add rows could leave one uncommitted, or with
+-- any link it liked, and the honest row after it was then out of place for good.
+-- The lock is the one every writer takes, so a writer waits for an open insert
+-- and then links to it. The number is compared because it is drawn before the
+-- lock is held. Any isolation level but the default would compare with the
+-- newest row of some time ago. A row with no hash could not be linked to.
+-- Whether current_hash is the hash of the content is not checked here:
+-- verify_chain reports a row where it is not.
+CREATE OR REPLACE FUNCTION check_ledger_link()
+RETURNS TRIGGER AS $$
+DECLARE
+    newest_id BIGINT := 0;
+    newest_hash TEXT := 'genesis';
+    newest RECORD;
+BEGIN
+    PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('ledger_entries'));
+    IF pg_catalog.current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'ledger_entries takes rows at isolation level read committed only';
+    END IF;
+    SELECT id, current_hash INTO newest FROM public.ledger_entries ORDER BY id DESC LIMIT 1;
+    IF FOUND THEN
+        newest_id := newest.id;
+        newest_hash := newest.current_hash;
+    END IF;
+    IF NEW.current_hash IS NULL OR NEW.id <= newest_id
+            OR NEW.previous_hash IS DISTINCT FROM newest_hash THEN
+        RAISE EXCEPTION 'ledger_entries: the row does not link to the newest row (id=%)', newest_id;
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS check_ledger_link ON ledger_entries;
+CREATE TRIGGER check_ledger_link
+BEFORE INSERT ON ledger_entries
+FOR EACH ROW
+EXECUTE FUNCTION check_ledger_link();
 
 
 -- ============================================================================

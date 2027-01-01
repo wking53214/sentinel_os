@@ -24,7 +24,8 @@ import pytest
 
 import sentinel_worker
 import twin_custody as tc
-from Tests.conftest import PG_CONFIG
+from cns.gate import subject_digest
+from Tests.conftest import PG_CONFIG, before_the_link_check
 from Tests.test_anchor_guard import _KEY, _drop_last, _row, world  # noqa: F401  (fixture)
 from Tests.test_governed_action_custody import CASES, CASSETTE
 from Tests.test_signed_decisions import _CONFIG, SERVICE, _decide, _insert, _rows, harness, verify_receipts  # noqa: F401
@@ -869,11 +870,12 @@ def test_no_row_added_with_the_login_alone_stops_the_export_or_the_list(
     open_ledger, run, anchor = world
     _decide(harness(), "S-1")
     real = _rows(run)[-1]
-    _insert(run, {**real, "current_hash": "c" * 64, "call_sid": None,
-                  "input_data": {**real["input_data"], "episode_id": "copy"}})
-    for body in ("1" * 5000, '{"a":' * 3000 + "1" + "}" * 3000, "[1]"):
-        run("INSERT INTO ledger_entries (record_kind, action_type, data, authorized_by, authorized_by_sig, previous_hash,"
-            " current_hash) VALUES ('contract_deletion', 'x', %s::jsonb, 'x', 'abv4.x', 'x', md5(%s))", body, body)
+    with before_the_link_check(run):
+        _insert(run, {**real, "current_hash": "c" * 64, "call_sid": None,
+                      "input_data": {**real["input_data"], "episode_id": "copy"}})
+        for body in ("1" * 5000, '{"a":' * 3000 + "1" + "}" * 3000, "[1]"):
+            run("INSERT INTO ledger_entries (record_kind, action_type, data, authorized_by, authorized_by_sig, previous_hash,"
+                " current_hash) VALUES ('contract_deletion', 'x', %s::jsonb, 'x', 'abv4.x', 'x', md5(%s))", body, body)
     monkeypatch.setenv("POSTGRES_DB", open_ledger.dbname)
     export = tmp_path / "export.json"
     monkeypatch.setattr(sys, "argv", ["export_ledger.py", "--out", str(export)])

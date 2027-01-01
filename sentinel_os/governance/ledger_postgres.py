@@ -1448,7 +1448,7 @@ class PostgreSQLLedger:
         against a production-constructed ledger (confirmed live). This
         runs on the same privileged connection that creates the schema,
         applies the same file the test fixture used, then proves
-        from the catalogs that the three protective triggers are there, on
+        from the catalogs that the protective triggers are there, on
         and unaltered (ledger_locks.lock_problems) -- refusing to construct
         the ledger otherwise. No fallback: a
         ledger that cannot prove its own immutability does not start.
