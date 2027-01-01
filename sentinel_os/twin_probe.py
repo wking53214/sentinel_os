@@ -53,6 +53,7 @@ from typing import Any, Dict, Optional
 
 import httpx
 
+from startup_settings import check_profile
 from twin_custodian import check_checkpoints, verify_audit_log, verify_checkpoint
 from twin_custody import canonical_json, fingerprint, sign, signing_pub_of, verify_signature
 from twin_detector import OptionADecryptor, OptionDDecryptor, detect, read_headers
@@ -447,6 +448,7 @@ def is_production(flag: bool = False) -> bool:
     """A production run: asked for on the command line (--production, for
     someone running the probe on their own machine) or under the repo's
     production switch, FORTRESS_ENV=production, which the image sets."""
+    check_profile()
     return bool(flag) or os.getenv(PRODUCTION_ENV) == "production"
 
 

@@ -494,11 +494,14 @@ def signet_key_id(sig: Any) -> Optional[str]:
     return sig[len(_ENVELOPE_TAG_V4) + 1:].rpartition(".")[0] if signed_by_signet(sig) else None
 
 
-def signet_key_of_row(row: Dict[str, Any], verifier: SignetVerifier, content_prehash: str) -> Optional[str]:
-    """The listed SIGNET key this row's signature holds under, revoked or not."""
+def signet_key_of_row(row: Dict[str, Any], verifier: SignetVerifier, content_prehash: str,
+                      purpose: Optional[str] = None) -> Optional[str]:
+    """The listed SIGNET key this row's signature holds under, revoked or not. `purpose`: as if its kind were signed
+    for that one."""
+    purpose = purpose or verifier.purpose_of(row.get("record_kind"))
     return verifier.row_key(str(row.get(SIGNATURE_FIELD))[len(_ENVELOPE_TAG_V4) + 1:], signet_row_payload(
-        verifier.label_of(row.get("record_kind")), row.get("authorized_by"), row.get("previous_hash"),
-        row.get("record_kind"), content_prehash), row.get("record_kind"))
+        verifier.registry.purposes[purpose], row.get("authorized_by"), row.get("previous_hash"),
+        row.get("record_kind"), content_prehash), purpose)
 
 
 def signed_by_signet(sig: Any) -> bool:

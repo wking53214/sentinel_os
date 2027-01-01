@@ -834,15 +834,15 @@ def shared_key_after_signet(row: Dict[str, Any], signet_from: Any) -> Optional[s
             f"row {signet_from}")
 
 
-def signet_row_key(row: Dict[str, Any], keys: Any) -> Optional[str]:
+def signet_row_key(row: Dict[str, Any], keys: Any, purpose: Optional[str] = None) -> Optional[str]:
     """The id of the listed SIGNET key this row's signature holds under, or
     None. A revoked key counts: what it signed is not trusted, but SIGNET was
-    signing by then."""
+    signing by then. `purpose`: as if its kind were signed for that one."""
     keyset = _as_keyset(keys)
     if keyset.signet is None or not _signed_by_signet(row.get(_SIGNATURE_FIELD)):
         return None
     try:
-        return _signet_key_of_row(row, keyset.signet, content_prehash_of(row))
+        return _signet_key_of_row(row, keyset.signet, content_prehash_of(row), purpose)
     except Exception:    # a row of any shape
         return None
 

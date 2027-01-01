@@ -33,19 +33,20 @@ To sign, in addition (the writer only):
 Optional, for a registry that serves several ledgers:
   ICEBERG_LEDGER_SIGNET_ROW_PURPOSE   default sentinel-ledger-row
   ICEBERG_LEDGER_SIGNET_HEAD_PURPOSE  default sentinel-ledger-head
-  ICEBERG_LEDGER_SIGNET_PERSON_PURPOSE  default sentinel-ledger-person
 
 Each purpose's label names the ledger, `sentinel-ledger-row/1 <ledger name>` and `sentinel-ledger-head/1 <ledger
 name>`, and the label is at the front of everything signed, so one ledger's signature never holds on another.
 
 WHAT A PERSON DID
 
-When the registry lists the person purpose (label `sentinel-ledger-person/1 <ledger name>`), a row that records a
-person's act (canonical_fields.PERSON_RECORD_KINDS) holds only under a key of that purpose, and no other row does. In
+When the registry lists a purpose with the label `sentinel-ledger-person/1 <ledger name>`, whatever it is called, a row
+that records a person's act (canonical_fields.PERSON_RECORD_KINDS) holds only under a key of that purpose, and no other row does. In
 SIGNET's config `allowed_uids` then gives that purpose to the accounts the web entrance and the operator's commands run
 under, and not to the worker's, so the worker cannot record an approval in a reviewer's name. It counts for the whole
-ledger, so list the purpose before the first such row: an earlier one, signed as an ordinary row, no longer holds. A
-production writer that signs through SIGNET does not start without it.
+ledger, so list the purpose before the first such row: an earlier one, signed as an ordinary row, no longer holds, and a
+reviewer it struck off counts again. The worker does not start on such a ledger until a person has recorded something
+under the new purpose (PostgreSQLLedger.require_signed_decisions). A production writer that signs through SIGNET does
+not start without the purpose.
 
 The registry is read again whenever the file changes, so a revocation takes effect without a restart.
 """
@@ -58,6 +59,7 @@ from typing import Any, Dict, Optional, Tuple
 
 from canonical_fields import PERSON_RECORD_KINDS
 from deadline import within
+from startup_settings import check_profile
 
 ENV_SOCKET = "ICEBERG_LEDGER_SIGNET_SOCKET"
 ENV_UID = "ICEBERG_LEDGER_SIGNET_UID"
@@ -66,7 +68,6 @@ ENV_ROOT_KEY = "ICEBERG_LEDGER_SIGNET_ROOT_KEY"
 ENV_MIN_VERSION = "ICEBERG_LEDGER_SIGNET_MIN_VERSION"
 ENV_ROW_PURPOSE = "ICEBERG_LEDGER_SIGNET_ROW_PURPOSE"
 ENV_HEAD_PURPOSE = "ICEBERG_LEDGER_SIGNET_HEAD_PURPOSE"
-ENV_PERSON_PURPOSE = "ICEBERG_LEDGER_SIGNET_PERSON_PURPOSE"
 
 ROW_LABEL = b"sentinel-ledger-row/1 "
 HEAD_LABEL = b"sentinel-ledger-head/1 "
@@ -119,24 +120,33 @@ def _ledger_named(label: bytes, prefix: bytes, purpose: str) -> bytes:
 class SignetVerifier:
     """Checks row and head signatures against one registry. Holds nothing that can sign."""
 
-    def __init__(self, registry: Any, row_purpose: str, head_purpose: str,
-                 person_purpose: Optional[str] = None) -> None:
-        """`person_purpose` is None for a ledger that does not sign a person's acts apart."""
+    def __init__(self, registry: Any, row_purpose: str, head_purpose: str) -> None:
         from signet.verify import verifier  # lazy: only a configured ledger needs the package
-        for purpose in filter(None, (row_purpose, head_purpose, person_purpose)):
+        for purpose in (row_purpose, head_purpose):
             if purpose not in registry.purposes:
                 raise RuntimeError(f"SIGNET's registry does not list the purpose {purpose!r}")
         self.registry = registry
-        self.row_purpose, self.head_purpose, self.person_purpose = row_purpose, head_purpose, person_purpose
+        self.row_purpose, self.head_purpose = row_purpose, head_purpose
         self.row_label = registry.purposes[row_purpose]
         self.head_label = registry.purposes[head_purpose]
         self.ledger = _ledger_named(self.row_label, ROW_LABEL, row_purpose)
         if _ledger_named(self.head_label, HEAD_LABEL, head_purpose) != self.ledger:
             raise RuntimeError("SIGNET's registry names two different ledgers in the row label and the head label")
-        if person_purpose and _ledger_named(
-                registry.purposes[person_purpose], PERSON_LABEL, person_purpose) != self.ledger:
-            raise RuntimeError("SIGNET's registry names two different ledgers in the row label and the person label")
-        self._checks = {p: verifier(registry, p) for p in filter(None, (row_purpose, head_purpose, person_purpose))}
+        self.person_purpose = self._person_purpose()
+        self._checks = {p: verifier(registry, p)
+                        for p in filter(None, (row_purpose, head_purpose, self.person_purpose))}
+
+    def _person_purpose(self) -> Optional[str]:
+        """None for a ledger that does not sign a person's acts apart. Found by its label, which the root key signed:
+        a name taken from the environment let a checker that lacked it call the worker's forgery good."""
+        found = [p for p, label in self.registry.purposes.items() if label[:-1] == PERSON_LABEL + self.ledger]
+        if len(found) > 1:
+            raise RuntimeError(f"SIGNET's registry gives one label to several purposes: {sorted(found)}")
+        usual = "sentinel-ledger-person"
+        if not found and self.row_purpose == "sentinel-ledger-row" and usual in self.registry.purposes:
+            raise RuntimeError(f"SIGNET's registry gives purpose {usual!r} the label {self.registry.purposes[usual]!r}, "
+                               f"which does not name the ledger the row label names")
+        return found[0] if found else None
 
     def purpose_of(self, record_kind: Any) -> str:
         """The purpose a row of this kind is signed for."""
@@ -150,15 +160,15 @@ class SignetVerifier:
         entry = self.registry.entry(key_id) if isinstance(key_id, str) else None
         return entry.purpose if entry is not None else None
 
-    def row_key(self, text: str, data: bytes, record_kind: Any) -> Optional[str]:
-        """The id of the listed key this row signature holds under, a revoked key included. That says the key made it
-        and no more: whether to trust it is `status`."""
+    def row_key(self, text: str, data: bytes, purpose: str) -> Optional[str]:
+        """The id of the listed key of this purpose that the row signature holds under, a revoked key included. That
+        says the key made it and no more: whether to trust it is `status`."""
         from cryptography.exceptions import InvalidSignature
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
         envelope = decode_signature(text) or b""
         key_id, _, raw = envelope.partition(b":")
         entry = self.registry.entry(key_id.decode("ascii")) if envelope else None
-        if entry is None or entry.purpose != self.purpose_of(record_kind):
+        if entry is None or entry.purpose != purpose:
             return None
         try:
             Ed25519PublicKey.from_public_bytes(bytes.fromhex(entry.public_key)).verify(raw, data)
@@ -263,6 +273,7 @@ def verifier_from_env() -> Optional[SignetVerifier]:
     if not path or not root:
         raise RuntimeError(f"{ENV_REGISTRY} and {ENV_ROOT_KEY} go together: a registry is checked with a root key "
                            f"that did not come from it")
+    check_profile()
     try:
         from signet.registry import load_registry
     except ImportError as exc:
@@ -277,15 +288,12 @@ def verifier_from_env() -> Optional[SignetVerifier]:
                              f"can be put back")
         found = os.stat(path)
         key = (path, found.st_mtime_ns, found.st_size, found.st_ino, root, oldest,
-               os.environ.get(ENV_ROW_PURPOSE), os.environ.get(ENV_HEAD_PURPOSE), os.environ.get(ENV_PERSON_PURPOSE))
+               os.environ.get(ENV_ROW_PURPOSE), os.environ.get(ENV_HEAD_PURPOSE))
         if key not in _cache:
             with open(path, "rb") as handle:
                 registry = load_registry(handle.read(), root, min_version=oldest)
-            person = os.environ.get(ENV_PERSON_PURPOSE)
-            if not person and "sentinel-ledger-person" in registry.purposes:
-                person = "sentinel-ledger-person"
             made = SignetVerifier(registry, os.environ.get(ENV_ROW_PURPOSE) or "sentinel-ledger-row",
-                                  os.environ.get(ENV_HEAD_PURPOSE) or "sentinel-ledger-head", person)
+                                  os.environ.get(ENV_HEAD_PURPOSE) or "sentinel-ledger-head")
             if registry.version < _newest.get((path, root), 0):
                 raise ValueError(f"it is version {registry.version}, and this process has already read version "
                                  f"{_newest[path, root]}: an older registry was put back")

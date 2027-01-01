@@ -217,11 +217,13 @@ ALWAYS_NAMED_KINDS: tuple = (
 
 #: What a named person did, and no automated writer records: a reviewer's
 #: answer, a correction, a reviewer struck off, a floor moved, leave for data
-#: to go out, a broken chain accepted. Where SIGNET's registry lists a purpose
+#: to go out, a broken chain accepted, a lens taken out (it lifts an enforced
+#: floor). A harm event and a deletion may come from a program, so they are
+#: not here although a person may be named. Where SIGNET's registry lists a purpose
 #: for them, each is signed for that purpose alone (governance/signet_attestation.py).
 PERSON_RECORD_KINDS: tuple = (
     "human_selection", "decision_supersession", REVIEWER_REVOCATION_RECORD_KIND, FLOOR_POLICY_RECORD_KIND,
-    "contract_approval", ANCHOR_RESEAL_RECORD_KIND,
+    "contract_approval", ANCHOR_RESEAL_RECORD_KIND, "regulatory_cassette_removed",
 )
 
 CONTRACT_CANONICAL_FIELDS: Dict[str, tuple] = {

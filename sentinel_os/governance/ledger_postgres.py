@@ -31,6 +31,7 @@ from canonical_fields import (CONTRACT_CANONICAL_FIELDS,
                               DECISION_ATTESTATION_RECORD_KIND,
                               BINDING_ATTESTATION_RECORD_KIND,
                               EVIDENCE_ATTESTATION_RECORD_KIND,
+                              PERSON_RECORD_KINDS,
                               SIGNED_EVIDENCE_KINDS,
                               attestation_policy_canonical,
                               DECISION_READING_GATE,
@@ -46,7 +47,8 @@ from startup_settings import check_profile, check_settings
 import os as _os_for_anchor  # noqa: E402  (aliased below; see _head_anchor_path)
 from twin_custody import (CustodyError, HEAD_ANCHOR_ENV, MAX_NESTING, SHIPPED_COLUMNS, binding_downgrade,
                           canonical_form, check_anchored_position, check_head_anchor,
-                          nameless_row, read_head_anchor, outdated_signature, note_signet_key, unsigned_binding,
+                          nameless_row, read_head_anchor, outdated_signature, note_signet_key, signet_row_key,
+                          unsigned_binding,
                           no_writer_leaves, too_deep, unsigned_decision, unsigned_evidence,
                           verify_gate_record, verify_subject_binding, write_head_anchor)
 from .human_selection_v1 import HUMAN_SELECTIONS
@@ -446,6 +448,10 @@ BAR_PINNED_KEYS_ENV = "ICEBERG_BAR_PINNED_KEYS"
 # How long a start waits for other starts and appends to finish before it says so and stops.
 BOOT_LOCK_WAIT_S = 60.0
 
+# Said on every connection, because the runtime account may change its own defaults. At another isolation level the
+# database takes no row, and with fewer digits an honest number reads back as another.
+SESSION_OPTIONS = r"-c default_transaction_isolation=read\ committed -c extra_float_digits=1"
+
 
 def bar_pinned_keys(counterparty: str) -> Dict[str, Any]:
     """The signer and twin public keys, the genesis reviewer roster and the
@@ -635,13 +641,12 @@ class PostgreSQLLedger:
         _limits: Dict[str, Any] = {}
         if connect_timeout_s:
             _limits["connect_timeout"] = max(1, int(round(connect_timeout_s)))
-        _options = []
+        _options = [SESSION_OPTIONS]
         if statement_timeout_s:
             _options.append(f"-c statement_timeout={int(statement_timeout_s * 1000)}")
         if read_only:
             _options.append("-c default_transaction_read_only=on")
-        if _options:
-            _limits["options"] = " ".join(_options)
+        _limits["options"] = " ".join(_options)
         # Start-up checks run as the runtime account too, on one connection of
         # its own: without the query limit, so a boot may wait its turn, but
         # not for ever. Any session of the runtime account can hold the append
@@ -680,6 +685,7 @@ class PostgreSQLLedger:
         signs nothing and touches no head anchor. scripts/bootstrap_ledger.py
         is the command; no writer calls this.
         """
+        check_profile()
         missing = [name for name, value in (
             ("the owner account", user), ("the owner password", password),
             ("the runtime account", runtime_user),
@@ -780,10 +786,10 @@ class PostgreSQLLedger:
 
     # ---- start-up, as the runtime account ----
 
-    def _open_as_runtime(self, host, port, dbname, runtime_user, runtime_password, **limits):
+    def _open_as_runtime(self, host, port, dbname, runtime_user, runtime_password, options="", **limits):
         try:
             self.pool = SimpleConnectionPool(
-                1, 1, host=host, port=port, database=dbname,
+                1, 1, host=host, port=port, database=dbname, options=f"{SESSION_OPTIONS} {options}",
                 user=runtime_user, password=runtime_password, **limits)
         except psycopg2.OperationalError as exc:
             raise RuntimeError(
@@ -1821,11 +1827,46 @@ class PostgreSQLLedger:
         verifier. Rows before it are untouched. `service` is the program
         that signs its decisions; a program's name, never a person's.
         Returns True when the row was written. Nothing is written when rows
-        are not signed (no key, or the dev-only override)."""
+        are not signed (no key, or the dev-only override).
+
+        Raises while people's acts from before SIGNET's purpose for them
+        would silently stop counting."""
+        self._refuse_lost_acts()
         return self._begin_signing(
             DECISION_ATTESTATION_RECORD_KIND, service,
             lambda cursor: self._signed_from(cursor, DECISION_ATTESTATION_RECORD_KIND),
             "every decision from this row on names its service and is signed")
+
+    def _refuse_lost_acts(self) -> None:
+        """A registry that now lists a purpose for what a person did makes
+        every such act signed as an ordinary row worthless: a reviewer struck
+        off counts again, an enforced floor is off. Raise and name them, until
+        a person has recorded something under the purpose."""
+        key = attestation_key() if enforcement_required() else None
+        if not isinstance(key, SignetKey) or key.verifier.person_purpose is None:
+            return
+        keys, ordinary, lost = attestation_keyset(), key.verifier.row_purpose, []
+        conn = self.pool.getconn()
+        try:
+            cursor = conn.cursor()
+            cursor.execute(f"SELECT {', '.join(SHIPPED_COLUMNS)} FROM ledger_entries "
+                           f"WHERE record_kind = ANY(%s) AND authorized_by_sig LIKE 'abv4.%%' ORDER BY id",
+                           (list(PERSON_RECORD_KINDS),))
+            for found in cursor:
+                row = dict(zip(SHIPPED_COLUMNS, found))
+                if signet_row_key(row, keys):
+                    return
+                if signet_row_key(row, keys, ordinary):
+                    lost.append(f"row {row['id']} ({row['record_kind']} by {row['authorized_by']})")
+        finally:
+            conn.rollback()
+            self.pool.putconn(conn)
+        if lost:
+            raise RuntimeError(
+                f"SIGNET's registry now lists {key.verifier.person_purpose} for what a person did, and this ledger holds "
+                f"such acts signed for {ordinary}, so they no longer count: {'; '.join(lost[:20])}"
+                f"{f' and {len(lost) - 20} more' if len(lost) > 20 else ''}. Refusing to start the worker. Have the "
+                f"people record again those that should still hold; the first one lets it start.")
 
     def _require_signed_bindings(self) -> bool:
         """Append the binding_attestation row, once per chain: the same promise

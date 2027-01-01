@@ -1,10 +1,17 @@
 """test_startup_settings -- a safety setting that is misspelt stops the start, and is not read as "off"."""
+import os
+import subprocess
+import sys
+
 import pytest
 
 import api_key_auth
 import startup_settings
+import twin_probe
 from Tests.conftest import PG_CONFIG
 from governance.ledger_postgres import PostgreSQLLedger
+from governance.signet_attestation import ENV_REGISTRY, ENV_ROOT_KEY, verifier_from_env
+from sage_k.gsa_adapter import GsaUniversalAdapter
 
 
 @pytest.mark.parametrize("name", ["Production", "production ", "produciton", "prod", "PRODUCTION", "live", "1"])
@@ -12,8 +19,22 @@ def test_a_misspelt_production_switch_starts_nothing(monkeypatch, name):
     monkeypatch.setenv("FORTRESS_ENV", name)
     with pytest.raises(RuntimeError, match="FORTRESS_ENV is"):
         PostgreSQLLedger(host=PG_CONFIG["host"], port=1, dbname="none", user="u", password="p")
+    for start in (
+            api_key_auth.APIKeyManager, twin_probe.is_production, lambda: GsaUniversalAdapter(object()),
+            lambda: PostgreSQLLedger.provision(host="", port=1, dbname="", user="", password="",
+                                               runtime_user="", runtime_password="")):
+        with pytest.raises(RuntimeError, match="FORTRESS_ENV is"):
+            start()
+    monkeypatch.setenv(ENV_REGISTRY, "r")
+    monkeypatch.setenv(ENV_ROOT_KEY, "k")
     with pytest.raises(RuntimeError, match="FORTRESS_ENV is"):
-        api_key_auth.APIKeyManager()
+        verifier_from_env()
+
+
+def test_the_audit_log_does_not_load_under_a_misspelt_switch():
+    done = subprocess.run([sys.executable, "-c", "import sage_k.kernel"], capture_output=True, text=True, timeout=60,
+                          cwd=os.path.dirname(startup_settings.__file__), env={**os.environ, "FORTRESS_ENV": "Production"})
+    assert done.returncode and "FORTRESS_ENV is 'Production'" in done.stderr
 
 
 @pytest.mark.parametrize("name", [None, "", *startup_settings.PROFILES])

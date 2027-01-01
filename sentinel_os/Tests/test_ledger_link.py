@@ -13,6 +13,7 @@ import twin_custody as tc
 from Tests.conftest import PG_CONFIG
 from Tests.test_anchor_guard import world  # noqa: F401  (fixture)
 from Tests.test_signed_decisions import _decide, _rows, harness  # noqa: F401  (fixture)
+from governance.ledger_postgres import PostgreSQLLedger
 
 COLUMNS = ("action_type", "node", "reason", "data", "previous_hash", "current_hash")
 
@@ -161,7 +162,6 @@ def test_the_worker_cannot_switch_it_off(world, decided, attacker):  # noqa: F81
 def test_a_ledger_without_it_does_not_start(world, decided):  # noqa: F811
     world[1]("DROP TRIGGER check_ledger_link ON ledger_entries")
     with pytest.raises(RuntimeError, match="check_ledger_link is missing"):
-        from governance.ledger_postgres import PostgreSQLLedger
         PostgreSQLLedger(host=PG_CONFIG["host"], port=PG_CONFIG["port"], dbname=world[0].dbname,
                          user=os.environ["ICEBERG_LEDGER_RUNTIME_USER"],
                          password=os.environ["ICEBERG_LEDGER_RUNTIME_PASSWORD"])
@@ -200,3 +200,19 @@ def test_its_fixed_search_path_is_part_of_the_proof(world, decided):  # noqa: F8
         [problem] = lock_problems(conn.cursor())
     conn.close()
     assert "fixed search path" in problem
+
+
+@pytest.mark.parametrize("setting, value", [
+    ("default_transaction_isolation", "'repeatable read'"), ("extra_float_digits", "'-15'")])
+def test_the_logins_own_defaults_do_not_stop_the_next_writer(world, decided, attacker, setting, value):  # noqa: F811
+    """An account may change its own defaults, and they outlast the attacker's connection."""
+    user = os.environ["ICEBERG_LEDGER_RUNTIME_USER"]
+    attacker.cursor().execute(f"ALTER ROLE {user} SET {setting} = {value}")
+    attacker.commit()
+    try:
+        ledger = PostgreSQLLedger(host=PG_CONFIG["host"], port=PG_CONFIG["port"], dbname=world[0].dbname, user=user,
+                                  password=os.environ["ICEBERG_LEDGER_RUNTIME_PASSWORD"])
+        assert ledger.append("threshold_adjust", "n", 0.123456789, 0.2, "r", {})
+        assert ledger.verify_chain(mode="audit")["violations"] == []
+    finally:
+        world[1](f"ALTER ROLE {user} RESET {setting}")

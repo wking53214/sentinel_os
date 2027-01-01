@@ -911,6 +911,7 @@ class _Apart(Signet):
 
     def __init__(self, root, person=True):
         self.person, self.person_key, self.worker = person, "person-1", True
+        self.purpose, self.person_label = PERSON, f"{PERSON}/1 test-ledger\n"
         super().__init__(root)
 
     def configure(self, **kwargs):
@@ -918,8 +919,8 @@ class _Apart(Signet):
         if not (self.keys / f"{self.person_key}.key").exists():
             generate(self.keys, self.person_key)
         config = json.loads(self.config.read_text())
-        config["purposes"][PERSON] = {
-            "key_id": self.person_key, "label": f"{PERSON}/1 {self.ledger}\n",
+        config["purposes"][self.purpose] = {
+            "key_id": self.person_key, "label": self.person_label,
             "allowed_uids": [self.uid if self.person else self.uid + 1]}
         config["purposes"][ROW]["allowed_uids"] = [self.uid if self.worker else self.uid + 1]
         self.config.write_text(json.dumps(config))
@@ -948,6 +949,8 @@ def _acts(ledger, row, anchor=None):
             "decision_supersession": lambda: ledger.supersede_decision(
                 row["id"], "Dana", "wrong income", {"outcome": "approved"}),
             "contract_approval": lambda: _grant(ledger),
+            "regulatory_cassette_removed": lambda: ledger.record_regulatory_cassette_event(
+                "regulatory_cassette_removed", "lens:1", "ab" * 32, "cd" * 32, "live", "Reg B", "Dana"),
             "anchor_reseal": lambda: _accept_without_an_anchor(ledger, anchor)}
 
 
@@ -1008,7 +1011,7 @@ def test_a_persons_acts_hold_and_every_checker_agrees(world, harness, apart):  #
     assert started.ledger.verify_chain(mode="audit")["violations"] == []
     assert tc.verify_rows(rows, _keys()) is None
     assert verify_receipts.verify(rows, tc.read_head_anchor(str(anchor)), _keys())[1:3] == (None, None)
-    assert len(apart.signed(PERSON)) == 6
+    assert len(apart.signed(PERSON)) == 7
     cursor = started.ledger.pool.getconn().cursor()
     assert {answer for answer, _ in RowJudge(_keys()).judge(cursor, rows).values()} == {COUNTED}
 
@@ -1103,3 +1106,61 @@ def test_production_needs_the_purpose_for_people(signet, apart, monkeypatch):
     assert sa.verifier_from_env().person_purpose is None        # whoever only checks is not stopped
     with pytest.raises(RuntimeError, match="what a person did"):
         sa.signer_from_env()
+
+
+def _list(box, monkeypatch, **changed):
+    """Publish a registry after changing the signer's config."""
+    box.stop()
+    vars(box).update(changed)
+    box.configure()
+    box.registry = box.publish("--previous", str(box.registry), "--root-key", box.public["root.1"])
+    box.start()
+    _use(monkeypatch, box)
+
+
+def test_the_label_says_which_purpose_is_for_people_and_no_checker_has_to_be_told(
+        world, harness, tmp_path, monkeypatch):  # noqa: F811
+    """A checker that was not told the name of the purpose once called a worker's forgery good."""
+    box = _Apart(tmp_path / "apart")
+    box.purpose = "acts"
+    box.configure()
+    box.registry = box.publish()
+    box.start()
+    try:
+        _use(monkeypatch, box)
+        started = harness()
+        _decide(started, "S-1")
+        assert sa.verifier_from_env().person_purpose == "acts"
+        box.account_of(worker=True, person=False)
+        with pytest.raises(sa.SignerUnavailable):
+            started.ledger.record_human_selection(_rows(world[1])[-1]["current_hash"], "concur", "Dana", "why")
+    finally:
+        box.stop()
+
+
+def test_a_purpose_for_people_that_names_another_ledger_is_refused(apart, monkeypatch):
+    _list(apart, monkeypatch, person_label=f"{PERSON}/1 tset-ledger\n")
+    with pytest.raises(RuntimeError, match="does not name the ledger"):
+        sa.verifier_from_env()
+
+
+def test_listing_the_purpose_late_does_not_silently_undo_what_people_did(world, harness, tmp_path, monkeypatch):  # noqa: F811
+    """A reviewer who was struck off counted again after the upgrade, and the worker started."""
+    box = _Apart(tmp_path / "apart")
+    real = sa.SignetVerifier._person_purpose
+    monkeypatch.setattr(sa.SignetVerifier, "_person_purpose", lambda self: None)   # before this version
+    box.start()
+    try:
+        _use(monkeypatch, box)
+        started = harness()
+        _decide(started, "S-1")
+        for who in ("ab", "cd"):
+            started.ledger.record_reviewer_revocation("lens", who * 32, "Dana")
+        monkeypatch.setattr(sa.SignetVerifier, "_person_purpose", real)
+        sa._cache.clear()
+        with pytest.raises(RuntimeError, match="reviewer_revocation by Dana.*reviewer_revocation by Dana.*record again"):
+            harness()
+        world[0]().record_reviewer_revocation("lens", "ab" * 32, "Dana")             # an operator's command does start
+        harness()
+    finally:
+        box.stop()
