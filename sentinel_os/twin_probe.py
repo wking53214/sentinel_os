@@ -308,6 +308,13 @@ def assess_custodian_log(body: Dict[str, Any], pinned_log_sign_pub: Optional[str
             continue
         (grants if ev.get("granted") else refusals)[ev.get("requester", "unknown")] += 1
 
+    # refused requests past the custodian's hourly number, kept as a count:
+    # anyone can cause them, so they are reported and are not a finding
+    not_logged: Counter = Counter()
+    for ev in events:
+        if ev.get("event") == "requests_not_logged" and isinstance(ev.get("count"), int):
+            not_logged[str(ev.get("request_event"))] += ev["count"]
+
     registrations = [ev for ev in events
                      if ev.get("event") == "register_replica" and ev.get("granted")]
     foreign = None
@@ -340,6 +347,7 @@ def assess_custodian_log(body: Dict[str, Any], pinned_log_sign_pub: Optional[str
             "checkpoints": checkpoints,
             "decrypt_grants_by_requester": dict(grants),
             "decrypt_refusals_by_requester": dict(refusals),
+            "requests_not_logged": dict(not_logged),
             "foreign_registrations": foreign,
             "key_declaration": declared,
             "registrations_without_key": [ev.get("seq") for ev in registrations

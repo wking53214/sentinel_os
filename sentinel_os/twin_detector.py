@@ -211,7 +211,14 @@ class OptionDDecryptor:
         body = {"replica_id": self.replica_id, "primary_id": aad["primary_id"],
                 "envelope": envelope, "aad": aad, "requester": self.requester,
                 "nonce": nonce, "auth_sig": sign(auth_payload, self.sign_priv)}
-        r = httpx.post(f"{self.url}/decrypt", json=body, timeout=10.0)
+        for _ in range(5):
+            r = httpx.post(f"{self.url}/decrypt", json=body, timeout=10.0)
+            if r.status_code != 429:
+                break
+            # over the replica's minute: the nonce was not spent, so the same
+            # request is good once the wait the custodian names is over
+            wait = r.headers.get("retry-after", "")
+            time.sleep(min(int(wait), 60) if wait.isdigit() else 1)
         if r.status_code != 200:
             raise CustodyError(f"custodian refused decrypt: {r.status_code} {r.text[:120]}")
         return base64.b64decode(r.json()["plaintext_b64"])

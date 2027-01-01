@@ -3,7 +3,8 @@
 Runs under its OWN credentials (third OS user, key material 0700 in its home).
 Neither Sentinel nor the customer holds the recipient private key; decryption
 happens only here, and every attempt -- granted or refused -- lands in a
-hash-chained audit log where each entry is Ed25519-signed by the custodian.
+hash-chained audit log where each entry is Ed25519-signed by the custodian
+(past an hourly number, refused ones land there as a count: "Limits" below).
 
 That log is the attribution layer: "Sentinel requested zero decrypts in the
 audit window" is a signed, independently verifiable statement rather than a
@@ -65,9 +66,30 @@ Sentinel's operator, the party custody model D guards against:
     each retirement is also a signed record in the audit log; at startup
     any retirement the log has and the file lacks is restored, so deleting
     or rolling back the file does not bring a retired key back.
-  * Every registration and revocation, granted or refused, is logged with
-    the full public key it concerns, so the customer's probe can see a key
-    that is not its own.
+  * Every registration and revocation is logged with the full public key it
+    concerns, so the customer's probe can see a key that is not its own
+    (refused ones up to the limit below).
+
+Limits. Anyone who can reach the custodian can send it requests, and its log
+is kept for good, so both are bounded (the TWIN_CUSTODIAN_* settings below):
+
+  * A request body over the size limit is refused before it is parsed, and so
+    is one that would take the bodies being received at one time past four of
+    the largest.
+  * A record nobody had to be authorized to cause (a refused request, or a
+    repeat that changed nothing) is written in full up to an hourly number
+    for each registered replica and kind of request; every replica id that
+    is not registered shares one number. Past it the requests are answered as
+    before and counted, and the count is logged (requests_not_logged): at
+    once when the number is reached, then once an hour. A request the
+    customer's signature authorized is always logged, as is every grant.
+  * Requests a customer did sign for are limited for each replica by the
+    minute (429, Retry-After). It is counted after the signature and the
+    nonce are checked, so nobody else can use up a customer's allowance, and
+    the nonce is not spent, so the same request can be sent again.
+
+Connections, and reads of the log, are not limited here: that is for the proxy
+in front of it.
 
 What this does not cover: the custodian's own operator can still list a key
 of its choosing. That operator already holds the decryption key, so this
@@ -82,6 +104,7 @@ wire contract and log format are the normative parts (spec §7).
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import hmac
 import json
@@ -95,6 +118,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import uvicorn
 from fastapi import Body, FastAPI, Header, HTTPException, Response
+from starlette.concurrency import run_in_threadpool
 
 from twin_custody import (
     CustodyError,
@@ -111,6 +135,22 @@ from twin_custody import (
 
 ENROLLMENT_FILE_ENV = "TWIN_CUSTODIAN_ENROLLMENT_FILE"
 OPERATOR_SECRET_ENV = "TWIN_CUSTODIAN_OPERATOR_SECRET"
+
+#: The limits and their defaults (module docstring, "Limits"). A statement
+#: request carries every row of the customer's chain, so it has its own size.
+LIMITS = {"TWIN_CUSTODIAN_MAX_BODY_BYTES": 8 * 1024 * 1024,
+          "TWIN_CUSTODIAN_MAX_STATEMENT_BYTES": 64 * 1024 * 1024,
+          "TWIN_CUSTODIAN_REQUESTS_PER_MINUTE": 12_000,
+          "TWIN_CUSTODIAN_REFUSALS_LOGGED_PER_HOUR": 200}
+
+
+def _limit(name: str) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return LIMITS[name]
+    if not (raw.isascii() and raw.isdigit() and int(raw) > 0):
+        raise ValueError(f"{name} must be a whole number above 0, not {raw!r}")
+    return int(raw)
 
 #: The audit log keeps one hash chain per replica, so one customer's records,
 #: or a request naming a replica that does not exist, can never break the
@@ -257,6 +297,16 @@ class CustodianState:
         self.home = home
         os.makedirs(home, mode=0o700, exist_ok=True)
         self._lock = threading.Lock()
+        self.max_body = _limit("TWIN_CUSTODIAN_MAX_BODY_BYTES")
+        self.max_statement = _limit("TWIN_CUSTODIAN_MAX_STATEMENT_BYTES")
+        self.per_minute = _limit("TWIN_CUSTODIAN_REQUESTS_PER_MINUTE")
+        self.refusals_logged = _limit("TWIN_CUSTODIAN_REFUSALS_LOGGED_PER_HOUR")
+        # replica -> [minute started, requests its customer signed for]
+        self._signed_for: Dict[str, List[float]] = {}
+        # (registered replica or CUSTODIAN_CHAIN, kind of request) ->
+        # [hour started, records written, requests counted and not yet
+        # logged, when the first of those came, when the last did]
+        self._refusals: Dict[Tuple[str, str], List[Any]] = {}
         self.keys_path = os.path.join(home, "keys.json")
         self.replicas_path = os.path.join(home, "replicas.json")
         self.log_path = os.path.join(home, "audit_log.jsonl")
@@ -332,30 +382,30 @@ class CustodianState:
             self._save(self.replicas_path, self.replicas)
 
     def enroll(self, replica_id: str, new_pub: str, reg_sig: Any,
-               prev_sig: Any) -> Tuple[int, Optional[str], Optional[str]]:
+               prev_sig: Any) -> Tuple[int, Optional[str], Optional[str], bool]:
         """Register new_pub for replica_id if every check passes. Returns
-        (status, refusal or None, the key it replaced or None). Decided and
-        applied under the lock, so two registrations cannot both change the
-        same replica on a stale view."""
+        (status, refusal or None, the key it replaced or None, whether this
+        call changed anything). Decided and applied under the lock, so two
+        registrations cannot both change the same replica on a stale view."""
         with self._lock:
             try:
                 listed = load_enrollment(self.enrollment_path)
             except EnrollmentError as exc:
-                return 503, f"registration disabled: {exc}", None
+                return 503, f"registration disabled: {exc}", None, False
             if listed.get(replica_id) != new_pub:
                 return 403, ("key is not the one the custodian's operator listed for this "
-                             "replica"), None
+                             "replica"), None, False
             if new_pub in self.retired:
-                return 403, "key was retired and can never be registered again", None
+                return 403, "key was retired and can never be registered again", None, False
             if not _signed(registration_payload(replica_id, new_pub), reg_sig, new_pub):
-                return 403, "registration not signed by the key being registered", None
+                return 403, "registration not signed by the key being registered", None, False
             old = self.replicas.get(replica_id)
             if old == new_pub:
-                return 200, None, None
+                return 200, None, None, False
             if old is not None and old not in self.retired:
                 if not _signed(rotation_payload(replica_id, old, new_pub), prev_sig, old):
                     return 403, ("key change not signed by the replica's current key; if that "
-                                 "key is lost or stolen, revoke it first"), None
+                                 "key is lost or stolen, revoke it first"), None, False
                 # retired before the new key is stored: a crash between the
                 # two leaves the replica with no usable key, never two
                 self.retired[old] = {"replica_id": replica_id, "by": "rotation",
@@ -363,7 +413,7 @@ class CustodianState:
                 self._save(self.retired_path, self.retired)
             self.replicas[replica_id] = new_pub
             self._save(self.replicas_path, self.replicas)
-            return 200, None, old
+            return 200, None, old, True
 
     def revoke(self, replica_id: str, pub: str, by: str) -> Tuple[int, Optional[str], bool]:
         """Retire the replica's registered key. Returns (status, refusal or
@@ -393,25 +443,68 @@ class CustodianState:
     def log(self, event: Dict[str, Any]) -> Dict[str, Any]:
         """Append one hash-chained, custodian-signed audit record to the
         chain of the replica the event names (log_chain_of)."""
+        with self._lock:
+            return self._append(event)
+
+    def _append(self, event: Dict[str, Any]) -> Dict[str, Any]:
+        """log(), for a caller that holds the lock."""
         named = event.get("replica_id")
         event = {key: _loggable(value) for key, value in event.items()}
+        # an id that had to be rewritten names no replica
+        chain = log_chain_of(named if event.get("replica_id") == named else None)
+        seq, prev_hash = self.heads.get(chain, (0, "genesis"))
+        seq += 1
+        core = {"seq": seq, "ts": time.time(), "prev_hash": prev_hash, **event,
+                "chain": chain}
+        curr_hash = hashlib.sha256(canonical_json(core)).hexdigest()
+        record = {**core, "curr_hash": curr_hash,
+                  "sig": sign({**core, "curr_hash": curr_hash}, self.keys["log_sign_priv"])}
+        # Created owner-only, and refuses a symlink at the path, so the
+        # custody audit trail cannot be read by other users or redirected.
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+        with os.fdopen(os.open(self.log_path, flags, 0o600), "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record) + "\n")
+        self.heads[chain] = (seq, curr_hash)
+        return record
+
+    def log_unauthorized(self, event: Dict[str, Any]) -> None:
+        """log(), for a record nobody had to be authorized to cause: written
+        in full up to the hourly number, counted past it."""
         with self._lock:
-            # an id that had to be rewritten names no replica
-            chain = log_chain_of(named if event.get("replica_id") == named else None)
-            seq, prev_hash = self.heads.get(chain, (0, "genesis"))
-            seq += 1
-            core = {"seq": seq, "ts": time.time(), "prev_hash": prev_hash, **event,
-                    "chain": chain}
-            curr_hash = hashlib.sha256(canonical_json(core)).hexdigest()
-            record = {**core, "curr_hash": curr_hash,
-                      "sig": sign({**core, "curr_hash": curr_hash}, self.keys["log_sign_priv"])}
-            # Created owner-only, and refuses a symlink at the path, so the
-            # custody audit trail cannot be read by other users or redirected.
-            flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
-            with os.fdopen(os.open(self.log_path, flags, 0o600), "a", encoding="utf-8") as fh:
-                fh.write(json.dumps(record) + "\n")
-            self.heads[chain] = (seq, curr_hash)
-            return record
+            named, now = event.get("replica_id"), time.time()
+            replica = named if isinstance(named, str) and named in self.replicas else CUSTODIAN_CHAIN
+            key = (replica, event["event"])
+            self._log_count(key, now)
+            hour = self._refusals.setdefault(key, [now, 0, 0, now, now])
+            if hour[1] < self.refusals_logged:
+                hour[1] += 1
+                self._append(event)
+                return
+            hour[3] = hour[3] if hour[2] else now
+            hour[2], hour[4] = hour[2] + 1, now
+            if hour[1] == self.refusals_logged:    # the first one: say so now
+                hour[1] += 1
+                self._append_count(key, hour)
+
+    def _append_count(self, key: Tuple[str, str], hour: List[Any]) -> None:
+        self._append({"event": "requests_not_logged", "replica_id": key[0] or None,
+                      "request_event": key[1], "count": hour[2],
+                      "from_ts": hour[3], "to_ts": hour[4]})
+        hour[2] = 0
+
+    def _log_count(self, key: Tuple[str, str], now: float, hour_over: bool = False) -> None:
+        """Once its hour is over, log what was counted and start afresh."""
+        hour = self._refusals.get(key)
+        if hour and (hour_over or not 0 <= now - hour[0] < 3600):
+            if hour[2]:
+                self._append_count(key, hour)
+            del self._refusals[key]
+
+    def log_counts(self, hour_over: bool = False) -> None:
+        """Log every count whose hour is over, or all of them (at shutdown)."""
+        with self._lock:
+            for key in list(self._refusals):
+                self._log_count(key, time.time(), hour_over)
 
     def checkpoint(self, replica_id: Any) -> Dict[str, Any]:
         """A signed checkpoint of the chain of `replica_id`, as it stands
@@ -422,13 +515,25 @@ class CustodianState:
             payload = checkpoint_payload(chain, seq, head_hash, time.time())
             return {**payload, "sig": sign(payload, self.keys["log_sign_priv"])}
 
-    def consume_nonce(self, nonce: str) -> bool:
+    def admit(self, replica_id: str, nonce: str) -> Tuple[Optional[str], int]:
+        """Take a request the customer's signature authorized: spend its nonce
+        and count it against the replica's minute. Returns (refusal or None,
+        seconds to wait when it is the minute that refused it, else 0). A
+        replay is refused first, so replaying uses up nothing."""
         with self._lock:
             if nonce in self.nonces:
-                return False
+                return "nonce replay", 0
+            now = time.monotonic()
+            minute = self._signed_for.get(replica_id)
+            if minute is None or now - minute[0] >= 60:
+                minute = self._signed_for[replica_id] = [now, 0]
+            if minute[1] >= self.per_minute:
+                return ("too many requests for this replica",
+                        max(1, math.ceil(60 - (now - minute[0]))))
+            minute[1] += 1
             self.nonces.add(nonce)
             self._save(self.nonces_path, sorted(self.nonces))
-            return True
+            return None, 0
 
 
 STATEMENT_REQUEST_FIELDS = ("decision_hash", "lens", "entries", "nonce", "reply_pub", "auth_sig")
@@ -512,8 +617,57 @@ def statement_from_replica(replica_id: str, entries: list, decision_hash: str,
                               content_hash, statement_priv, statement_pub)
 
 
+class BodyLimit:
+    """Refuses a request body that is too large before anything parses it: by
+    its declared length, and by what really arrives. Also bounds the bodies
+    being received at one time, by bytes that came, so a connection that
+    sends nothing holds nothing."""
+
+    def __init__(self, app: Any, state: CustodianState):
+        self.app, self.state = app, state
+        self.in_flight = 0
+        self.max_in_flight = 4 * max(state.max_body, state.max_statement)
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        limit = (self.state.max_statement if scope["path"] == "/sign-statement"
+                 else self.state.max_body)
+        declared = dict(scope["headers"]).get(b"content-length", b"")
+        declared = int(declared) if declared.isdigit() else 0
+        came = 0
+
+        async def limited():
+            nonlocal came
+            message = {} if declared > limit else await receive()
+            size = len(message.get("body", b""))
+            came += size
+            self.in_flight += size
+            if declared > limit or came > limit:
+                await run_in_threadpool(self.state.log_unauthorized, {
+                    "event": "request_too_large", "replica_id": None, "path": scope["path"],
+                    "granted": False, "reason": f"request body over {limit} bytes"})
+                raise HTTPException(status_code=413, detail=f"request body over {limit} bytes")
+            if self.in_flight > self.max_in_flight:
+                raise HTTPException(status_code=503, detail="too much being received at once",
+                                    headers={"Retry-After": "1"})
+            return message
+
+        try:
+            await self.app(scope, limited, send)
+        finally:
+            self.in_flight -= came
+
+
 def build_app(state: CustodianState) -> FastAPI:
-    app = FastAPI(title="twin-custodian", version="1.0")
+    @contextlib.asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        yield
+        state.log_counts(hour_over=True)
+
+    app = FastAPI(title="twin-custodian", version="1.0", lifespan=lifespan)
+    app.add_middleware(BodyLimit, state=state)
 
     @app.get("/health")
     def health():
@@ -532,8 +686,8 @@ def build_app(state: CustodianState) -> FastAPI:
             if not body.get(f) or not isinstance(body.get(f), str):
                 raise HTTPException(status_code=422, detail=f"missing '{f}'")
         replica_id, new_pub = body["replica_id"], body["customer_sign_pub"]
-        status, why, replaced = state.enroll(replica_id, new_pub, body.get("reg_sig"),
-                                             body.get("prev_sig"))
+        status, why, replaced, changed = state.enroll(replica_id, new_pub, body.get("reg_sig"),
+                                                      body.get("prev_sig"))
         entry = {"event": "register_replica", "replica_id": replica_id,
                  "requester": str(body.get("requester", "customer")),
                  "customer_sign_pub": new_pub, "key_fp": _key_fp(new_pub),
@@ -542,7 +696,10 @@ def build_app(state: CustodianState) -> FastAPI:
             entry.update(previous_customer_sign_pub=replaced, previous_key_fp=_key_fp(replaced))
         if why:
             entry["reason"] = why
-        state.log(entry)
+        if why or not changed:
+            state.log_unauthorized(entry)
+        else:
+            state.log(entry)
         if why:
             raise HTTPException(status_code=status, detail=why)
         return {"registered": replica_id, "key_fp": _key_fp(new_pub)}
@@ -556,7 +713,7 @@ def build_app(state: CustodianState) -> FastAPI:
                   "customer_sign_pub": pub, "key_fp": _key_fp(pub)}
 
         def refuse(status_code: int, why: str, by: str):
-            state.log({**logged, "by": by, "granted": False, "reason": why})
+            state.log_unauthorized({**logged, "by": by, "granted": False, "reason": why})
             raise HTTPException(status_code=status_code, detail=why)
 
         if body.get("revoke_sig") is not None:
@@ -574,7 +731,8 @@ def build_app(state: CustodianState) -> FastAPI:
         status_code, why, retired_now = state.revoke(replica_id, pub, by)
         if why:
             refuse(status_code, why, by)
-        state.log({**logged, "by": by, "granted": True, "already_retired": not retired_now})
+        (state.log if retired_now else state.log_unauthorized)(
+            {**logged, "by": by, "granted": True, "already_retired": not retired_now})
         return {"revoked": _key_fp(pub), "already_retired": not retired_now}
 
     @app.post("/decrypt")
@@ -583,6 +741,7 @@ def build_app(state: CustodianState) -> FastAPI:
         primary_id = body.get("primary_id")
         requester = str(body.get("requester", "unknown"))
         refuse: Optional[str] = None
+        wait = 0
 
         customer_pub, unusable = state.usable_key(replica_id)
         if unusable:
@@ -594,17 +753,18 @@ def build_app(state: CustodianState) -> FastAPI:
                             "nonce": body["nonce"], "requester": requester}
             if not _signed(auth_payload, body["auth_sig"], customer_pub):
                 refuse = "customer authorization signature invalid"
-            elif not state.consume_nonce(str(body["nonce"])):
-                refuse = "nonce replay"
+            else:
+                refuse, wait = state.admit(replica_id, str(body["nonce"]))
 
         # the nonce is logged so the customer can match every grant against
         # the requests it really sent (twin_probe.assess_custodian_log)
         nonce = None if body.get("nonce") is None else str(body.get("nonce"))
         if refuse:
-            state.log({"event": "decrypt", "replica_id": replica_id,
-                       "primary_id": primary_id, "requester": requester, "nonce": nonce,
-                       "granted": False, "reason": refuse})
-            raise HTTPException(status_code=403, detail=refuse)
+            state.log_unauthorized({"event": "decrypt", "replica_id": replica_id,
+                                    "primary_id": primary_id, "requester": requester,
+                                    "nonce": nonce, "granted": False, "reason": refuse})
+            raise HTTPException(status_code=429 if wait else 403, detail=refuse,
+                                headers={"Retry-After": str(wait)} if wait else None)
 
         try:
             if not isinstance(body["envelope"], dict) or not isinstance(body["aad"], dict):
@@ -639,9 +799,10 @@ def build_app(state: CustodianState) -> FastAPI:
             return value if value is None or isinstance(value, str) else f"<{type(value).__name__}>"
 
         if not isinstance(body, dict):
-            state.log({"event": "sign_statement", "replica_id": None, "requester": "unknown",
-                       "decision_hash": None, "granted": False,
-                       "reason": "request body must be an object"})
+            state.log_unauthorized({"event": "sign_statement", "replica_id": None,
+                                    "requester": "unknown", "decision_hash": None,
+                                    "granted": False,
+                                    "reason": "request body must be an object"})
             raise HTTPException(status_code=422, detail="request body must be an object")
         replica_id = body.get("replica_id")
         requester = str(body.get("requester", "unknown"))
@@ -650,9 +811,13 @@ def build_app(state: CustodianState) -> FastAPI:
                   "requester": requester, "decision_hash": text(decision_hash),
                   "nonce": None if body.get("nonce") is None else str(body.get("nonce"))}
 
-        def refuse(status: int, why: str):
-            state.log({**logged, "granted": False, "reason": why})
-            raise HTTPException(status_code=status, detail=why)
+        admitted = False
+
+        def refuse(status: int, why: str, wait: int = 0):
+            (state.log if admitted else state.log_unauthorized)(
+                {**logged, "granted": False, "reason": why})
+            raise HTTPException(status_code=status, detail=why,
+                                headers={"Retry-After": str(wait)} if wait else None)
 
         customer_pub, unusable = state.usable_key(replica_id)
         if unusable:
@@ -673,8 +838,10 @@ def build_app(state: CustodianState) -> FastAPI:
             signed = False      # a malformed signature is an invalid one
         if not signed:
             refuse(403, "customer authorization signature invalid")
-        if not state.consume_nonce(str(body["nonce"])):
-            refuse(403, "nonce replay")
+        why, wait = state.admit(replica_id, str(body["nonce"]))
+        if why:
+            refuse(429 if wait else 403, why, wait)
+        admitted = True
 
         try:
             statement = statement_from_replica(
@@ -707,6 +874,7 @@ def build_app(state: CustodianState) -> FastAPI:
 
     @app.get("/audit-log")
     def audit_log(replica_id: Optional[str] = None):
+        state.log_counts()
         events = []
         if os.path.exists(state.log_path):
             for line in open(state.log_path):
