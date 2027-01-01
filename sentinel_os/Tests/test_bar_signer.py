@@ -741,3 +741,32 @@ def test_a_second_signer_on_the_same_state_waits_its_turn(ledger, tmp_path):
         os.close(fd)
     thread.join(60)
     assert [e["seq"] for e in done] == [0]
+
+
+def test_a_kept_tree_is_used_only_for_the_opening_on_disk(ledger, tmp_path, monkeypatch):
+    signer = _signer(ledger, tmp_path)
+    signer.commit(IDENTITY, ROSTER)
+    row = _decide(ledger, 1, {"x": 2, "y": 2}, "favourable")
+    signer.commit(IDENTITY)
+    chain = signer.chain()
+    built = []
+    real = bpf.tree_levels
+    monkeypatch.setattr(bpf, "tree_levels", lambda leaves: built.append(1) or real(leaves))
+    first = signer.slip(row, IDENTITY)
+    assert len(built) == 2                       # one tree per entry
+    assert signer.slip(row, IDENTITY) == first and len(built) == 2
+    assert bpf.check_slip(first, chain, signer.pins)["verdict"] == "CLEAN"
+
+    # An opening changed on disk decides the next slip, as it did before trees were kept.
+    kept = signer._read("openings_0.json")
+    signer._write("openings_0.json", dict(kept, opening=[[b, "00" * 16] for b, _ in kept["opening"]]))
+    altered = signer.slip(row, IDENTITY)
+    assert len(built) == 3 and altered["proofs"]["0"]["salt"] == "00" * 16
+    assert bpf.check_slip(altered, chain, signer.pins)["verdict"] == "VOID"
+    signer._write("openings_0.json", kept)
+    assert signer.slip(row, IDENTITY) == first
+
+    # With no room to keep a tree, the slip is the same one.
+    monkeypatch.setattr("bar_signer.TREE_CACHE_CELLS", 0)
+    fresh = _signer(ledger, tmp_path, key=signer._priv)
+    assert fresh.slip(row, IDENTITY) == first and not fresh._trees

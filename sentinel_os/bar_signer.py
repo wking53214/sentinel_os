@@ -64,6 +64,8 @@ KEY_ENV = "ICEBERG_BAR_SIGNER_KEY"
 KEY_FILE_ENV = "ICEBERG_BAR_SIGNER_KEY_FILE"
 STATE_DIR_ENV = "ICEBERG_BAR_SIGNER_STATE_DIR"
 READ_LIMIT = 1_000_000
+#: The most grid cells whose hash trees one signer keeps in memory (BarSigner._levels).
+TREE_CACHE_CELLS = 1 << 18
 
 
 class SignerContinuityError(RuntimeError):
@@ -126,6 +128,8 @@ class BarSigner:
         self._pending_roster: Optional[Dict[str, Any]] = None
         self._mutex = threading.RLock()
         self._lock_depth = 0
+        self._trees: Dict[int, Any] = {}     # seq -> (opening, tree levels); see _levels
+        self._trees_cells = 0
 
     @property
     def pins(self) -> Dict[str, Any]:
@@ -170,6 +174,25 @@ class BarSigner:
         if found is None:
             raise SignerContinuityError(f"no openings kept for seq {seq}")
         return found
+
+    def _levels(self, seq: int, opening: List[List[Any]],
+                cells: Sequence[Sequence[int]]) -> List[List[str]]:
+        """The hash tree over one entry's opening. Every slip opens its cell in
+        every entry up to its own, so a tree is kept once built. It is reused
+        only for an equal opening, which the caller reads from disk each time:
+        what is on disk decides the slip, never what was kept. Past
+        TREE_CACHE_CELLS a tree is built and not kept; the earliest entries,
+        which every slip opens, are the ones held."""
+        kept = self._trees.get(seq)
+        if kept is not None and kept[0] == opening:
+            return kept[1]
+        levels = bpf.tree_levels([bpf.leaf_hash(c, b, s) for c, (b, s) in zip(cells, opening)])
+        if kept is not None:
+            self._trees[seq] = (opening, levels)
+        elif self._trees_cells + len(opening) <= TREE_CACHE_CELLS:
+            self._trees[seq] = (opening, levels)
+            self._trees_cells += len(opening)
+        return levels
 
     @contextlib.contextmanager
     def _locked(self) -> Iterator[None]:
@@ -491,7 +514,7 @@ class BarSigner:
             opening = self._openings(seq)["opening"]
             if not opening:
                 continue                 # a roster change commits to no cells
-            levels = bpf.tree_levels([bpf.leaf_hash(c, b, s) for c, (b, s) in zip(cells, opening)])
+            levels = self._levels(seq, opening, cells)
             bit, salt = opening[index]
             proofs[str(seq)] = {"bit": bool(bit), "salt": salt,
                                 "path": bpf.path_for(levels, index)}
