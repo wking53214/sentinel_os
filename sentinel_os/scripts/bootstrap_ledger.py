@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""Set a ledger database up for the restricted runtime account, then exit.
+
+Thin CLI over `PostgreSQLLedger.provision()`: schema and migrations, the
+append-only triggers, the runtime account's grants and its password. It ends by
+connecting as that account to prove a writer would start. It is the only step that needs the database owner's login, so it is the only process that
+gets it. A person or a deploy pipeline runs it, before the first start and
+before the first start of a new version. No writer runs it, and a writer that
+finds the database not ready stops and says so.
+
+    python3 scripts/bootstrap_ledger.py
+    python3 scripts/bootstrap_ledger.py --db ledger_verify_123
+
+Safe to run again: it changes only what is missing. An append-only trigger that
+is there but switched off or altered is refused, not repaired. It writes no
+ledger row, signs nothing and does not touch the head anchor.
+
+It prints one JSON record: who ran it against what, and the difference between
+the database's own catalogs before and after. Keep it with the deployment's
+records. It is this program's report, not evidence an auditor should rely on
+alone: whoever holds the owner login can make the same changes without it.
+
+Connection: POSTGRES_HOST/PORT/DB/USER (defaults localhost:5432
+iceberg/iceberg), POSTGRES_PASSWORD (the owner's), ICEBERG_LEDGER_RUNTIME_USER
+and ICEBERG_LEDGER_RUNTIME_PASSWORD (all three required, no default). In a
+production profile (FORTRESS_ENV=production) it refuses to run where the
+attestation key is set: one process holding both could rewrite the ledger and
+sign the result.
+
+Exit codes: 0 ready, 1 refused or failed, 2 wrong usage.
+"""
+import argparse
+import datetime as dt
+import hashlib
+import json
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+
+SIGNING_KEY_VARS = ("ICEBERG_LEDGER_ATTESTATION_KEY", "ICEBERG_LEDGER_ATTESTATION_KEY_FILE")
+
+# What provisioning can change, read from the catalogs as a set of sentences.
+_STATE = """
+    SELECT 'column ' || attname || ' ' || format_type(atttypid, atttypmod)
+      FROM pg_attribute WHERE attrelid = to_regclass('public.ledger_entries')
+       AND attnum > 0 AND NOT attisdropped
+    UNION ALL
+    SELECT 'index ' || indexname FROM pg_indexes
+     WHERE schemaname = 'public' AND tablename = 'ledger_entries'
+    UNION ALL
+    SELECT 'trigger ' || t.tgname || ' (' || t.tgenabled::text || ') ' || md5(p.prosrc)
+      FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
+     WHERE t.tgrelid = to_regclass('public.ledger_entries') AND NOT t.tgisinternal
+    UNION ALL
+    SELECT 'grant ' || a.privilege_type || ' on ' || c.relname || ' to '
+           || CASE WHEN a.grantee = 0 THEN 'everyone' ELSE a.grantee::regrole::text END
+      FROM pg_class c, aclexplode(c.relacl) a
+     WHERE c.oid IN (to_regclass('public.ledger_entries'),
+                     to_regclass('public.ledger_entries_id_seq'))
+    UNION ALL
+    SELECT 'grant ' || a.privilege_type || ' on schema public to '
+           || CASE WHEN a.grantee = 0 THEN 'everyone' ELSE a.grantee::regrole::text END
+      FROM pg_namespace n, aclexplode(n.nspacl) a WHERE n.nspname = 'public'
+    UNION ALL
+    SELECT 'account ' || rolname FROM pg_roles WHERE rolname IN ('ledger_reader', %s)
+"""
+
+
+def _state(target, runtime_user):
+    import psycopg2
+    conn = psycopg2.connect(options="-c search_path=pg_catalog", **target)
+    try:
+        cur = conn.cursor()
+        cur.execute(_STATE, (runtime_user,))
+        found = {row[0] for row in cur.fetchall()}
+        cur.execute("SELECT current_user, current_setting('server_version')")
+        return found, cur.fetchone()
+    finally:
+        conn.close()
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--db", help="database name (overrides POSTGRES_DB)")
+    args = ap.parse_args(argv)
+    for name in ("POSTGRES_PASSWORD", "ICEBERG_LEDGER_RUNTIME_USER",
+                 "ICEBERG_LEDGER_RUNTIME_PASSWORD"):
+        if not os.environ.get(name):
+            ap.error(f"{name} is not set")
+    held = [name for name in SIGNING_KEY_VARS if os.environ.get(name)]
+    if os.environ.get("FORTRESS_ENV") == "production" and held:
+        ap.error(f"{' and '.join(held)} is set. In production the owner login and the "
+                 f"signing key never share a process; unset it and run this again")
+
+    from governance.ledger_locks import IMMUTABILITY_SQL
+    from governance.ledger_postgres import PostgreSQLLedger
+
+    runtime_user = os.environ["ICEBERG_LEDGER_RUNTIME_USER"]
+    target = dict(host=os.environ.get("POSTGRES_HOST", "localhost"),
+                  port=int(os.environ.get("POSTGRES_PORT", "5432")),
+                  dbname=args.db or os.environ.get("POSTGRES_DB", "iceberg"),
+                  user=os.environ.get("POSTGRES_USER", "iceberg"),
+                  password=os.environ["POSTGRES_PASSWORD"])
+    record = {"action": "ledger_bootstrap",
+              "at": dt.datetime.now(dt.timezone.utc).isoformat(),
+              "server": f"{target['host']}:{target['port']}", "database": target["dbname"],
+              "runtime_account": runtime_user,
+              "immutability_sql_sha256": hashlib.sha256(IMMUTABILITY_SQL.read_bytes()).hexdigest()}
+    try:
+        before, (record["run_as"], record["server_version"]) = _state(target, runtime_user)
+        PostgreSQLLedger.provision(
+            runtime_user=runtime_user,
+            runtime_password=os.environ["ICEBERG_LEDGER_RUNTIME_PASSWORD"], **target)
+        after, _ = _state(target, runtime_user)
+    except Exception as exc:  # reported, never half-silent: the exit code says it
+        record.update(result="refused", reason=f"{type(exc).__name__}: {exc}".strip())
+        print(json.dumps(record, indent=1))
+        return 1
+    record.update(result="ready", added=sorted(after - before), removed=sorted(before - after),
+                  runtime_password="set to the value given")  # nosec B106 -- a sentence, not a password
+    print(json.dumps(record, indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
