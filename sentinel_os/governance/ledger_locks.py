@@ -31,6 +31,9 @@ LOCKS = {
     "check_ledger_link": ("check_ledger_link", 1 | 2 | 4),
 }
 
+#: Without it a session could change what the names in the link check mean.
+LINK_SETTINGS = ["search_path=pg_catalog, pg_temp"]
+
 _FUNCTION = re.compile(
     r"CREATE OR REPLACE FUNCTION (\w+)\(\)\s*RETURNS TRIGGER AS \$\$(.*?)\$\$", re.S)
 
@@ -66,7 +69,7 @@ def lock_problems(cursor: Any, only_installed: bool = False,
     cursor.execute("""
         SELECT t.tgname, t.tgenabled::text, t.tgtype::int, t.tgqual IS NOT NULL,
                cardinality(t.tgattr::int2[]) > 0,
-               fn.nspname, p.proname, p.prosrc
+               fn.nspname, p.proname, p.prosrc, p.proconfig
         FROM pg_catalog.pg_trigger t
         JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
         JOIN pg_catalog.pg_namespace fn ON fn.oid = p.pronamespace
@@ -78,7 +81,7 @@ def lock_problems(cursor: Any, only_installed: bool = False,
             if not only_installed:
                 out.append(f"{name} is missing from public.ledger_entries")
             continue
-        enabled, found_type, has_when, has_columns, schema, proname, source = installed[name]
+        enabled, found_type, has_when, has_columns, schema, proname, source, settings = installed[name]
         if enabled not in ("O", "A"):
             out.append(f"{name} is switched off")
         if found_type != tgtype:
@@ -90,6 +93,9 @@ def lock_problems(cursor: Any, only_installed: bool = False,
         elif source.replace("\r\n", "\n") != bodies.get(function):
             out.append(f"the text of {function}, which {name} calls, is not the "
                        f"text in ledger_immutability.sql")
+        elif name == "check_ledger_link" and settings != LINK_SETTINGS:
+            out.append(f"{function}, which {name} calls, does not have the fixed search path "
+                       f"ledger_immutability.sql gives it")
     return out
 
 

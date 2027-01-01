@@ -28,8 +28,8 @@ from cns.gate import subject_digest
 from Tests.conftest import PG_CONFIG, before_the_link_check
 from Tests.test_anchor_guard import _KEY, _drop_last, _row, world  # noqa: F401  (fixture)
 from Tests.test_governed_action_custody import CASES, CASSETTE
-from Tests.test_signed_decisions import _CONFIG, SERVICE, _decide, _insert, _rows, harness, verify_receipts  # noqa: F401
 from Tests.test_signed_evidence import _grant
+from Tests.test_signed_decisions import _CONFIG, SERVICE, _decide, _insert, _rows, harness, verify_receipts  # noqa: F401
 from governance import authorized_by_attestation as att
 from governance import signet_attestation as sa
 from governance.counted_rows import COUNTED, NOT_OURS, RowJudge
@@ -910,7 +910,7 @@ class _Apart(Signet):
     """A signer with a third purpose, for a person's acts. `workers` may not use it."""
 
     def __init__(self, root, person=True):
-        self.person, self.person_key = person, "person-1"
+        self.person, self.person_key, self.worker = person, "person-1", True
         super().__init__(root)
 
     def configure(self, **kwargs):
@@ -921,11 +921,13 @@ class _Apart(Signet):
         config["purposes"][PERSON] = {
             "key_id": self.person_key, "label": f"{PERSON}/1 {self.ledger}\n",
             "allowed_uids": [self.uid if self.person else self.uid + 1]}
+        config["purposes"][ROW]["allowed_uids"] = [self.uid if self.worker else self.uid + 1]
         self.config.write_text(json.dumps(config))
 
-    def may_sign_for_people(self, allowed):
+    def account_of(self, worker, person):
+        """From here on this process runs under an account that may sign for these."""
         self.stop()
-        self.person = allowed
+        self.worker, self.person = worker, person
         self.configure()
         self.start()
 
@@ -938,13 +940,25 @@ def apart(tmp_path, world, monkeypatch):  # noqa: F811
     box.stop()
 
 
-def _acts(ledger, row):
+def _acts(ledger, row, anchor=None):
     """Each way to record what a person did."""
     return {"human_selection": lambda: ledger.record_human_selection(row["current_hash"], "override", "Dana", "why"),
             "reviewer_revocation": lambda: ledger.record_reviewer_revocation("lens", "ab" * 32, "Dana"),
             "floor_policy": lambda: ledger.record_floor_policy("lens", "enforced", "Dana"),
             "decision_supersession": lambda: ledger.supersede_decision(
-                row["id"], "Dana", "wrong income", {"outcome": "approved"})}
+                row["id"], "Dana", "wrong income", {"outcome": "approved"}),
+            "contract_approval": lambda: _grant(ledger),
+            "anchor_reseal": lambda: _accept_without_an_anchor(ledger, anchor)}
+
+
+def _accept_without_an_anchor(ledger, anchor):
+    kept = anchor.read_bytes()
+    anchor.unlink()
+    try:
+        ledger.accept_and_reseal_anchor("Dana", "a new place for it")
+    finally:
+        if not anchor.exists():
+            anchor.write_bytes(kept)
 
 
 def test_the_table_of_acts_is_whole():
@@ -957,9 +971,9 @@ def test_the_worker_cannot_record_what_a_person_did(world, harness, apart):  # n
     started = harness()
     _decide(started, "S-1")
     row = [r for r in _rows(world[1]) if r["record_kind"] == "governance_decision"][0]
-    apart.may_sign_for_people(False)
+    apart.account_of(worker=True, person=False)
     before = len(_rows(world[1]))
-    for kind, act in _acts(started.ledger, row).items():
+    for kind, act in _acts(started.ledger, row, world[2]).items():
         with pytest.raises(sa.SignerUnavailable) as caught:
             act()
         assert caught.value.refused, kind
@@ -967,19 +981,34 @@ def test_the_worker_cannot_record_what_a_person_did(world, harness, apart):  # n
     _decide(started, "S-2")                                     # its own work goes on
 
 
+def test_the_web_entrance_starts_and_records_a_review_and_cannot_decide(world, harness, apart):  # noqa: F811
+    """Its account may not sign ordinary rows, so the worker has to have started first."""
+    started = harness()
+    _decide(started, "S-1")
+    row = _rows(world[1])[-1]
+    apart.account_of(worker=False, person=True)
+    entrance = world[0]()
+    entrance.record_human_selection(row["current_hash"], "concur", "Dana", "why")
+    before = len(_rows(world[1]))
+    with pytest.raises((sa.SignerUnavailable, AssertionError)):
+        _decide(started, "S-2")
+    assert len(_rows(world[1])) == before
+    assert entrance.verify_chain(mode="audit")["violations"] == []
+
+
 def test_a_persons_acts_hold_and_every_checker_agrees(world, harness, apart):  # noqa: F811
     _, run, anchor = world
     started = harness()
     _decide(started, "S-1")
     row = [r for r in _rows(run) if r["record_kind"] == "governance_decision"][0]
-    for act in _acts(started.ledger, row).values():
+    for act in _acts(started.ledger, row, anchor).values():
         act()
     _decide(started, "S-2")
     rows = _rows(run)
     assert started.ledger.verify_chain(mode="audit")["violations"] == []
     assert tc.verify_rows(rows, _keys()) is None
     assert verify_receipts.verify(rows, tc.read_head_anchor(str(anchor)), _keys())[1:3] == (None, None)
-    assert len(apart.signed(PERSON)) == 4
+    assert len(apart.signed(PERSON)) == 6
     cursor = started.ledger.pool.getconn().cursor()
     assert {answer for answer, _ in RowJudge(_keys()).judge(cursor, rows).values()} == {COUNTED}
 

@@ -165,3 +165,38 @@ def test_a_ledger_without_it_does_not_start(world, decided):  # noqa: F811
         PostgreSQLLedger(host=PG_CONFIG["host"], port=PG_CONFIG["port"], dbname=world[0].dbname,
                          user=os.environ["ICEBERG_LEDGER_RUNTIME_USER"],
                          password=os.environ["ICEBERG_LEDGER_RUNTIME_PASSWORD"])
+
+
+def test_a_number_nobody_drew_does_not_stop_writing(world, decided, attacker):  # noqa: F811
+    """One row with the highest number there is would leave no number for the honest row after it. The login may not
+    state a number at all (ledger_immutability.sql grants it every column but that one)."""
+    row = _row(_head(world))
+    for number in (2 ** 63 - 1, _rows(world[1])[-1]["id"] + 50):
+        with pytest.raises(psycopg2.errors.InsufficientPrivilege):
+            attacker.cursor().execute("INSERT INTO ledger_entries (id, action_type, previous_hash, current_hash) "
+                                      "VALUES (%s, 'x', %s, %s)", (number, row["previous_hash"], row["current_hash"]))
+        attacker.rollback()
+    _still_writes(world, decided)
+
+
+@pytest.mark.parametrize("made", ["CREATE DOMAIN pg_temp.text AS name", 'CREATE DOMAIN pg_temp.text AS "char"'])
+def test_a_type_of_the_same_name_does_not_fool_it(world, decided, attacker, made):  # noqa: F811
+    """`name` keeps 63 characters, so a link cut short would match a newest hash cut short."""
+    head = _head(world)
+    attacker.cursor().execute(made)
+    for short in (head[:63], head[:1]):
+        with pytest.raises(psycopg2.errors.RaiseException, match="does not link"):
+            _insert(attacker, _row(short))
+        attacker.rollback()
+        attacker.cursor().execute(made)
+    attacker.rollback()
+    _still_writes(world, decided)
+
+
+def test_its_fixed_search_path_is_part_of_the_proof(world, decided):  # noqa: F811
+    from governance.ledger_locks import lock_problems
+    world[1]("ALTER FUNCTION check_ledger_link() RESET search_path")
+    with psycopg2.connect(**{**PG_CONFIG, "dbname": world[0].dbname}) as conn:
+        [problem] = lock_problems(conn.cursor())
+    conn.close()
+    assert "fixed search path" in problem

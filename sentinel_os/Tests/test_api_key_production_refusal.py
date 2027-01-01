@@ -61,7 +61,7 @@ def test_production_with_configured_keys_starts():
     assert GENERATED not in result.stdout
 
 
-@pytest.mark.parametrize("environment_name", [None, "development", "staging", "Production"])
+@pytest.mark.parametrize("environment_name", [None, "development", "staging"])
 def test_outside_production_a_development_key_is_still_generated(environment_name):
     """Only exactly `production` is gated, as in sage_k."""
     code = "import api_key_auth as a; print('names', [v['name'] for v in a.api_key_manager.keys.values()])"

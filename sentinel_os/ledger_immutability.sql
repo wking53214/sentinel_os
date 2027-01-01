@@ -70,6 +70,8 @@ EXECUTE FUNCTION block_ledger_truncate();
 -- and then links to it. The number is compared because it is drawn before the
 -- lock is held. Any isolation level but the default would compare with the
 -- newest row of some time ago. A row with no hash could not be linked to.
+-- The search path is fixed, or a session could give the name "text" another
+-- meaning and have both links cut short before they are compared.
 -- Whether current_hash is the hash of the content is not checked here:
 -- verify_chain reports a row where it is not.
 CREATE OR REPLACE FUNCTION check_ledger_link()
@@ -94,7 +96,7 @@ BEGIN
     END IF;
     RETURN NEW;
 END;
-$$ LANGUAGE plpgsql;
+$$ LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp;
 
 DROP TRIGGER IF EXISTS check_ledger_link ON ledger_entries;
 CREATE TRIGGER check_ledger_link
