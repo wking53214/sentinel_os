@@ -246,6 +246,15 @@ def test_a_gutted_decision_is_called_the_same_by_both_verifiers(world, decided):
     assert first.startswith(f"Entry {row['id']}: authorized_by attestation invalid")
 
 
+def test_a_signed_decision_tied_to_no_input_is_named_by_both_verifiers(world, decided):  # noqa: F811
+    """It carries no gate record. Everything else holds, so only the rule that every decision is bound by now names it."""
+    _false_decision(world, "S-3", key=_KEY.encode(), decision_output={"approved": True})
+    row = _rows(world[1])[-1]
+    assert tc.verify_rows(_rows(world[1]), att.attestation_keyset())[:2] == (row["id"], tc.VIOLATION_TRANSPLANTED)
+    violations = decided.ledger.verify_chain(mode="audit")["violations"]
+    assert len(violations) == 1 and violations[0].startswith(f"Entry {row['id']}: TRANSPLANTED")
+
+
 # -- what is done once ---------------------------------------------------------------------------
 
 def test_a_false_replacement_closes_no_obligation(world, decided, raw):  # noqa: F811
