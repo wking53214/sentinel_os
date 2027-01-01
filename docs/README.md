@@ -32,7 +32,8 @@ Each of these describes the tree on its own date. Read them for how and why some
 
 | Document | Note |
 |---|---|
-| [CHANGELOG.md](CHANGELOG.md) | Dated history of notable changes |
+| [changelog/](changelog/README.md) | Notable changes after 2027-01-01, one file each |
+| [CHANGELOG.md](CHANGELOG.md) | Dated history of notable changes up to 2027-01-01 |
 | [sentinel-os-status-v1.md](sentinel-os-status-v1.md) | Early status snapshot, carries a banner |
 | [pass3/](pass3/) | Nine July 2026 briefs (executive, engineering, security, auditor, investor, runbook and more) plus [POST_SNAPSHOT_CORRECTIONS_2026-09-03.md](pass3/POST_SNAPSHOT_CORRECTIONS_2026-09-03.md). Each carries a banner. |
 | [architecture/](architecture/) `SENTINEL_OS_*_v1.md` | Directory map, quick reference, inventory and technical map from the pre-extraction repo. They name files that no longer exist. |

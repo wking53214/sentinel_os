@@ -7,7 +7,7 @@ How to read them:
 
 - They are dated history, not current documentation. A later note can supersede an earlier one, and the later note says so.
   For what is true now, read the [`README`](../../README.md), [`COMPLIANCE.md`](../../sentinel_os/COMPLIANCE.md) and the
-  [`CHANGELOG`](../CHANGELOG.md).
+  [changelog](../changelog/README.md).
 - Other documents name a note by its bare file name (for example `APPLY_verdict_receipts.md`). Every such note is in this folder.
 - New notes go here, named `APPLY_<topic>.md`. Do not edit an old note to change its meaning; add a new one.
 
@@ -22,6 +22,7 @@ How to read them:
 | [`APPLY_ci_skip_guard_and_bisg_step.md`](APPLY_ci_skip_guard_and_bisg_step.md) | CI fails on an unreviewed skip, runs the BISG tests, and drops sudo -E |
 | [`APPLY_ci_speed.md`](APPLY_ci_speed.md) | The bar signer stops repeating finished work, and CI runs the suite once |
 | [`APPLY_chain_link_test_and_container_build.md`](APPLY_chain_link_test_and_container_build.md) | Chain-link test and container build check |
+| [`APPLY_changelog_entries.md`](APPLY_changelog_entries.md) | New changelog entries are one file each |
 | [`APPLY_checkpoint_freshness.md`](APPLY_checkpoint_freshness.md) | Checkpoint freshness takes the earlier of the keeper's and the custodian's times |
 | [`APPLY_cns_pin_docs.md`](APPLY_cns_pin_docs.md) | CNS pin in the documents matches requirements.txt |
 | [`APPLY_cns_pin_v4_5_1.md`](APPLY_cns_pin_v4_5_1.md) | The CNS pin moves to v4.5.1 |
