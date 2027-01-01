@@ -27,6 +27,7 @@ How to read them:
 | [`APPLY_cns_pin_v4_5_1.md`](APPLY_cns_pin_v4_5_1.md) | The CNS pin moves to v4.5.1 |
 | [`APPLY_cns_pin_v5_0_0.md`](APPLY_cns_pin_v5_0_0.md) | The CNS pin moves to v5.0.0 |
 | [`APPLY_compliance_reverification_2026_12_11.md`](APPLY_compliance_reverification_2026_12_11.md) | COMPLIANCE.md re-verified and its stamp moved (2026-12-11) |
+| [`APPLY_compliance_revisions.md`](APPLY_compliance_revisions.md) | COMPLIANCE.md revision entries move to one file each, and the freshness gate reads them |
 | [`APPLY_connect_production_switch.md`](APPLY_connect_production_switch.md) | Connect the container to the production switch |
 | [`APPLY_conservation_evidence_guard.md`](APPLY_conservation_evidence_guard.md) | The conservation boundary on the current Conservation_Kernel |
 | [`APPLY_correction_job_ids.md`](APPLY_correction_job_ids.md) | A correction seals the job id it was recorded for, so the customer can match it to a submission |

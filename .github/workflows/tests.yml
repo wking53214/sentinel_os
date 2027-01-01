@@ -213,11 +213,12 @@ jobs:
         if: always()
         run: |
           # Hard gate: a status document is a claim to test, not evidence.
-          # Fails when a source file COMPLIANCE.md names has changed since
-          # the document was last updated, or its verification stamp is not a
-          # real ancestor commit within 28 days of HEAD. Fix by re-checking
-          # the claims and updating the document and its stamp, in the same
-          # pull request as the code change. See tools/doc_freshness.py.
+          # Fails when a source file COMPLIANCE.md or a revision entry names
+          # has changed with no entry since, or the newest verification stamp
+          # is not a real ancestor commit within 28 days of HEAD. Fix by
+          # re-checking the claims and adding an entry in
+          # docs/compliance-revisions/, in the same pull request as the code
+          # change. See tools/doc_freshness.py.
           python ../tools/doc_freshness.py
 
   deps:

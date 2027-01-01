@@ -140,11 +140,12 @@ pip-audit -r requirements.txt --ignore-vuln PYSEC-2026-1845
 Three more gates run in CI:
 
 - **Doc freshness**: `python3 ../tools/doc_freshness.py` (run from `sentinel_os/`).
-  It fails when a source file named in `COMPLIANCE.md` has changed since that
-  document's "Last Updated" verification stamp, or when the stamp is not a commit
-  within 28 days of HEAD. If your PR touches such a source file, re-check the
-  claims and update the document and its stamp in the same PR. The check reads
-  git history, and CI checks out with full history.
+  It fails when a source file named in `COMPLIANCE.md` or one of its revision
+  entries has changed with no entry since, or when the newest verification stamp
+  is not a commit within 28 days of HEAD. If your PR touches such a source file,
+  re-check the claims and add an entry in `docs/compliance-revisions/` in the same
+  PR (its README says how). The check reads git history, and CI checks out with
+  full history.
 - **Secret scan**: gitleaks 8.30.1 (the version CI downloads) over the working
   tree (`gitleaks dir . --config .gitleaks.toml`). The one allowlist entry is in `.gitleaks.toml`. `certs/` and
   `*.pem` are gitignored; do not commit keys.
