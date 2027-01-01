@@ -151,6 +151,20 @@ def test_every_row_a_writer_names_is_signed_over_its_content(world, decided):  #
     assert ledger.verify_chain()["ok"]
 
 
+def test_a_signature_that_does_not_hold_counts_no_row(world, decided):  # noqa: F811
+    """It names the key held here, and the signature itself is not that key's."""
+    real = [r for r in _rows(world[1]) if r["record_kind"] == "governance_decision"][0]
+    _false_decision(world, authorized_by=real["authorized_by"], authorized_by_sig=real["authorized_by_sig"])
+    assert [d["input_data"]["episode_id"] for d in decided.ledger.get_decisions()] == ["S-1"]
+
+
+def test_a_real_row_copied_under_another_hash_is_not_counted_twice(world, decided):  # noqa: F811
+    ledger = decided.ledger
+    ledger.record_human_selection(ledger.latest_episode_decision_hash("S-1"), "concur", "ann", "fine")
+    _insert_as_the_writer(world[0].dbname, {**_rows(world[1])[-1], "current_hash": "c" * 64})
+    assert len(ledger.get_human_selections()) == 1
+
+
 # -- what is done once ---------------------------------------------------------------------------
 
 def test_a_false_replacement_closes_no_obligation(world, decided, raw):  # noqa: F811
