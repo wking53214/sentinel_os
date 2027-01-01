@@ -232,6 +232,20 @@ def test_false_rows_set_no_floor_for_an_honest_one(world, decided, level_row_fir
     assert not [v for v in report["violations"] + report.get("unscreened", []) if v.startswith(f"Entry {honest}:")]
 
 
+def test_a_gutted_decision_is_called_the_same_by_both_verifiers(world, decided):  # noqa: F811
+    """Its output taken out and the hash made right: the signature no longer holds, and the gate record is gone."""
+    _decide(decided, "S-2")
+    _, run, _ = world
+    row = {**_rows(run)[-1], "decision_output": None}
+    run("ALTER TABLE ledger_entries DISABLE TRIGGER USER")
+    run("UPDATE ledger_entries SET decision_output = NULL, current_hash = %s WHERE id = %s",
+        tc.recompute_current_hash(row), row["id"])
+    kind = tc.verify_rows(_rows(run), att.attestation_keyset())
+    first = [v for v in decided.ledger.verify_chain(mode="audit")["violations"] if v.startswith("Entry")][0]
+    assert kind[:2] == (row["id"], tc.VIOLATION_TAMPERED)
+    assert first.startswith(f"Entry {row['id']}: authorized_by attestation invalid")
+
+
 # -- what is done once ---------------------------------------------------------------------------
 
 def test_a_false_replacement_closes_no_obligation(world, decided, raw):  # noqa: F811

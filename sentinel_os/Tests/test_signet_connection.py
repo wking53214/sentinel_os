@@ -19,6 +19,7 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 
+import psycopg2
 import pytest
 
 import sentinel_worker
@@ -30,6 +31,7 @@ from Tests.test_signed_decisions import _CONFIG, SERVICE, _decide, _insert, _row
 from Tests.test_signed_evidence import _grant
 from governance import authorized_by_attestation as att
 from governance import signet_attestation as sa
+from governance.counted_rows import COUNTED, NOT_OURS, RowJudge
 from governance_harness import GovernanceHarness
 from governance.ledger_postgres import LedgerAnchorError, PostgreSQLLedger
 from signet.keys import generate
@@ -705,9 +707,14 @@ def test_a_row_committed_late_still_ends_the_old_keys_time(world, harness, signe
     [(late,)] = run("SELECT nextval(pg_get_serial_sequence('ledger_entries', 'id'))")
     forged = _add_with_signets_old_key(run, signet, "contract_deletion", DELETED)
     assert [r["id"] for r in started.ledger.get_contract_rows("acme-bank")] == [forged]  # nothing says otherwise yet
+    judge, conn = RowJudge(_keys()), psycopg2.connect(**{**PG_CONFIG, "dbname": world[0].dbname})
+    conn.autocommit = True
+    assert judge.judge(conn.cursor(), [forged])[forged][0] == COUNTED
     first = _add_with_signets_old_key(run, signet, "contract_deletion", {**DELETED, "ingest_id": "I-2"}, "row-2")
     run("UPDATE ledger_entries SET id = %s WHERE id = %s", late, first)
     assert [r["id"] for r in started.ledger.get_contract_rows("acme-bank")] == [late]
+    assert judge.judge(conn.cursor(), [forged])[forged][0] == NOT_OURS  # what it remembered is asked again
+    conn.close()
 
 
 def test_a_replaced_key_does_not_come_back(world, harness, signet):  # noqa: F811

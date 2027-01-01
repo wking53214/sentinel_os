@@ -4864,6 +4864,7 @@ class PostgreSQLLedger:
                     # The CNS gate record and the binding cutover: the same
                     # two functions the witness runs, so both verifiers reach
                     # the same interpretation of the same decision.
+                    downgrade = None
                     if record_kind == "governance_decision":
                         gate_row = {"record_kind": record_kind,
                                     "cassette_version": cassette_version,
@@ -4873,8 +4874,6 @@ class PostgreSQLLedger:
                         if not gate_ok:
                             violations.append(f"Entry {row_id}: {gate_detail}")
                         downgrade = binding_downgrade(gate_row, bound_from_row)
-                        if downgrade:
-                            violations.append(f"Entry {row_id}: {downgrade}")
                         if bound_from_row is None and subject_digest:
                             bound_from_row = row_id
                         if not subject_digest:
@@ -4929,6 +4928,8 @@ class PostgreSQLLedger:
                                 f"retired key and attestation is enforced "
                                 f"({att_detail})"
                             )
+                    if downgrade:  # after the signature, as the witness has it: the first finding names the fault
+                        violations.append(f"Entry {row_id}: {downgrade}")
 
                     # UNATTESTED: an accountable claim with no signature on a
                     # row written after attestation was enforced. Presence,
