@@ -259,6 +259,30 @@ def test_a_column_the_hash_does_not_cover_is_a_finding_everywhere(world, decided
     assert _first_named(world, decided.ledger) == (forged, forged, forged)
 
 
+def test_a_digest_on_a_row_that_judged_nothing_is_a_finding_everywhere(world, decided):  # noqa: F811
+    forged = _forge(world, "outcome_harm_event", {"harmed_decision": "h", "harm_kind": "k", "subject": "s",
+                                                  "discovered_at": NOW.isoformat()}, subject_digest="ab" * 32)
+    assert _first_named(world, decided.ledger) == (forged, forged, forged)
+
+
+def test_a_binding_with_a_copied_name_only_signature_takes_no_label(world, decided):  # noqa: F811
+    """It claimed a version nobody had used yet, and the real one could not start under it."""
+    _, run, _ = world
+    rows = _rows(run)
+    old = {**[r for r in rows if r["record_kind"] == "cassette_binding"][0], "cassette_version": "old:label:1",
+           "previous_hash": rows[-1]["current_hash"]}
+    old["authorized_by_sig"] = att.sign_authorized_by(
+        old["authorized_by"], old["previous_hash"], "cassette_binding", _KEY.encode())
+    old["current_hash"] = tc.recompute_current_hash(old)
+    _insert(run, old)
+    copy = {**old, "cassette_version": "new:label:2", "cassette_hash": "0" * 64}
+    copy["current_hash"] = tc.recompute_current_hash(copy)
+    _insert_as_the_writer(world[0].dbname, copy)
+    assert decided.ledger.bind_cassette_version("new:label:2", "ef" * 32, authorized_by="svc")["status"] == "created"
+    assert decided.ledger.bind_cassette_version("old:label:1", old["cassette_hash"], old["cassette_code_hash"],
+                                                authorized_by="svc")["status"] == "exists"
+
+
 def test_a_subject_nested_too_deep_is_a_finding_everywhere(world, decided):  # noqa: F811
     deep = {}
     for _ in range(600):

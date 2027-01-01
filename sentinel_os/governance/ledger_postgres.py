@@ -47,7 +47,7 @@ from twin_custody import (CustodyError, HEAD_ANCHOR_ENV, SHIPPED_COLUMNS, bindin
                           canonical_form, check_anchored_position, check_head_anchor,
                           nameless_row, read_head_anchor, outdated_signature, note_signet_key, unsigned_binding,
                           unhashed_claims, unsigned_decision, unsigned_evidence,
-                          verify_gate_record, write_head_anchor)
+                          verify_gate_record, verify_subject_binding, write_head_anchor)
 from .human_selection_v1 import HUMAN_SELECTIONS
 from .floor_policy import (KNOWN_FLOORS, LEVEL_REPORT, LEVELS as FLOOR_LEVELS,
                            enforced_since as floor_enforced_since)
@@ -59,9 +59,7 @@ from .strictness_floor import DOWNGRADED as STRICTNESS_FLOOR_DOWNGRADED, strictn
 from .counted_rows import (COUNTED, NOT_OURS, UNCHECKED, UNKNOWN_KEY, judge_rows, signature_checker, signet_firsts, whole_rows)
 from .authorized_by_attestation import (
     SIGNATURE_FIELD as _AUTHORIZED_BY_SIG_FIELD,
-    STATUS_ABSENT as _ATT_STATUS_ABSENT,
     STATUS_INVALID as _ATT_STATUS_INVALID,
-    STATUS_UNATTESTED as _ATT_STATUS_UNATTESTED,
     STATUS_RETIRED_KEY as _ATT_STATUS_RETIRED_KEY,
     STATUS_UNKNOWN_KEY as _ATT_STATUS_UNKNOWN_KEY,
     attestation_key,
@@ -2832,7 +2830,8 @@ class PostgreSQLLedger:
         did not write.
 
         Provably: it comes after signing began, and it has no name, no
-        signature, or a signature a held key contradicts. Counting one would let
+        signature, a signature a held key contradicts, or one copied from
+        another row in the same place. Counting one would let
         whoever may insert a row claim a label and keep the service from
         starting. A key not held here proves nothing (it may be ours, rotated
         out and not listed), and leaving out a real binding would let changed
@@ -2840,16 +2839,16 @@ class PostgreSQLLedger:
         on the chain, and verify_chain reports it for good.
         """
         signed_from = self._bindings_signed_from(cursor)
-        keys = attestation_keyset()
-        for row in self._rows_of_kind(cursor, "cassette_binding", cassette_version):
-            status = self._check(cursor, keys)(row)[0]
-            if (signed_from is not None and row["id"] > signed_from
-                    and status in (_ATT_STATUS_ABSENT, _ATT_STATUS_UNATTESTED, _ATT_STATUS_INVALID)):
+        rows = self._rows_of_kind(cursor, "cassette_binding", cassette_version)
+        verdicts = self._judged(cursor, rows)
+        for row in rows:
+            answer, why = verdicts[row["id"]]
+            if signed_from is not None and row["id"] > signed_from and answer == NOT_OURS:
                 _log.error("SECURITY: cassette binding %s for %s was not written by this ledger "
                            "(%s) and is not counted; run verify_chain", row["id"],
-                           cassette_version, status)
+                           cassette_version, why)
                 continue
-            return row, status == _ATT_STATUS_UNKNOWN_KEY
+            return row, answer == UNKNOWN_KEY
         return None, False
 
     def bind_cassette_version(self, cassette_version: str, cassette_hash: str,
@@ -4818,19 +4817,9 @@ class PostgreSQLLedger:
                     # moving a digest or choosing a seed is still caught,
                     # because the digest is recomputed from the content and
                     # the seed is re-derived under the key.
-                    if record_kind == "governance_decision" and subject_digest:
-                        try:
-                            expected_digest = cns_subject_digest(
-                                self._as_json(input_data) or {})
-                        except TypeError as exc:
-                            expected_digest = f"unencodable ({exc})"
-                        if expected_digest != subject_digest:
-                            violations.append(
-                                f"Entry {row_id}: TRANSPLANTED (subject_digest "
-                                f"{subject_digest[:8]}... was not issued for this "
-                                f"row's input_data; recomputed "
-                                f"{str(expected_digest)[:8]}...)"
-                            )
+                    subject_ok, subject_detail = verify_subject_binding(whole)
+                    if not subject_ok:
+                        violations.append(f"Entry {row_id}: {subject_detail}")
                     # The CNS gate record and the binding cutover: the same
                     # two functions the witness runs, so both verifiers reach
                     # the same interpretation of the same decision.
