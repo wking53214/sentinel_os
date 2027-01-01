@@ -131,7 +131,7 @@ jobs:
           # this repo now documents for local/dev-container use -- three
           # OS identities (sentinelsvc, twincustomer, twincustodian), a
           # matching peer-auth Postgres role per identity, and sentinelsvc
-          # granted into ledger_reader. Running it here means CI provisions
+          # granted into ledger_readonly. Running it here means CI provisions
           # test_twin_live.py's infrastructure the identical way a human
           # would, rather than a CI-only special case.
           sudo install -m 0755 scripts/twin_ensure_services.sh /usr/local/bin/twin_ensure_services

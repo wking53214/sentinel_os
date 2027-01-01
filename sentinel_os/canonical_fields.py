@@ -189,16 +189,30 @@ DECISION_ATTESTATION_RECORD_KIND = "decision_attestation"
 #: a decision_attestation row may hold unnamed bindings a writer made after it.
 BINDING_ATTESTATION_RECORD_KIND = "binding_attestation"
 
+#: The same for SIGNED_EVIDENCE_KINDS: from this row forward each one names who
+#: recorded it and carries a signature over its content.
+EVIDENCE_ATTESTATION_RECORD_KIND = "evidence_attestation"
+
+#: The records a contract or disclosure conclusion is read from: when data
+#: arrived, left, was approved to leave or was deleted, and what a lens
+#: disclosed. A false one changes the conclusion without changing any row.
+SIGNED_EVIDENCE_KINDS: tuple = (
+    "contract_ingest", "contract_egress", "contract_approval", "contract_deletion",
+    "regulatory_disclosure",
+)
+
 #: The kinds no writer of this ledger appends without an authorized_by, so
 #: under enforcement each is signed (twin_custody.nameless_row). A decision is
 #: not one of them: DECISION_ATTESTATION_RECORD_KIND says where that begins,
-#: and BINDING_ATTESTATION_RECORD_KIND says it for a cassette binding.
+#: BINDING_ATTESTATION_RECORD_KIND says it for a cassette binding, and
+#: EVIDENCE_ATTESTATION_RECORD_KIND for SIGNED_EVIDENCE_KINDS.
 ALWAYS_NAMED_KINDS: tuple = (
     "decision_supersession", "human_selection", "contract_approval",
     "regulatory_cassette_inserted", "regulatory_cassette_removed",
     FLOOR_POLICY_RECORD_KIND, REVIEWER_REVOCATION_RECORD_KIND,
     CUSTODIAN_CHECKPOINT_RECORD_KIND, ANCHOR_RESEAL_RECORD_KIND,
     DECISION_ATTESTATION_RECORD_KIND, BINDING_ATTESTATION_RECORD_KIND,
+    EVIDENCE_ATTESTATION_RECORD_KIND,
 ) + BAR_RECORD_KINDS
 
 CONTRACT_CANONICAL_FIELDS: Dict[str, tuple] = {
@@ -232,6 +246,7 @@ CONTRACT_CANONICAL_FIELDS: Dict[str, tuple] = {
                                 "entries_found", "why", "resealed_at"),
     DECISION_ATTESTATION_RECORD_KIND: ("required_from",),
     BINDING_ATTESTATION_RECORD_KIND: ("required_from",),
+    EVIDENCE_ATTESTATION_RECORD_KIND: ("required_from",),
 }
 
 # Which contract kinds carry a finding body (stored in decision_output and
@@ -387,6 +402,11 @@ DECISION_READING_KEY = "decision_reading"
 #: the ledger when the row would otherwise not say: on a correction, and on a
 #: decision whose job id is not its episode_id.
 SUBMISSION_JOB_ID_KEY = "submission_job_id"
+#: The ids of the observed_event rows a decision was written with, in order,
+#: stamped into the hashed output by the ledger when there are any. The
+#: decision's signature covers it, so it says which event rows are genuine
+#: (governance/event_coverage.py).
+RECORDED_EVENTS_KEY = "recorded_events"
 DECISION_READING_GATE = "cns_gate"
 
 

@@ -158,8 +158,8 @@ def test_an_unreadable_or_altered_anchor_is_left_alone(world, content):
 
 def test_a_missing_anchor_is_made_only_for_the_first_write(world, monkeypatch):
     open_ledger, run, anchor = world
-    ledger = open_ledger()             # an empty ledger: the marker is the first write
-    assert tc.read_head_anchor(str(anchor))["entries"] == 1
+    ledger = open_ledger()             # an empty ledger: the markers are the first writes
+    assert tc.read_head_anchor(str(anchor))["entries"] == 2
     anchor.unlink()
     with pytest.raises(LedgerAnchorError, match="no anchor file"):
         _row(ledger)
@@ -183,7 +183,7 @@ def test_a_failover_with_every_row_and_the_anchor_goes_on(world):
     again = open_ledger()
     assert _row(again)
     assert again.verify_chain()["ok"]
-    assert tc.read_head_anchor(str(anchor))["entries"] == 5
+    assert tc.read_head_anchor(str(anchor))["entries"] == 6
 
 
 def test_rows_added_by_a_program_without_the_anchor_are_sealed_with_the_next(world, monkeypatch):
@@ -194,7 +194,7 @@ def test_rows_added_by_a_program_without_the_anchor_are_sealed_with_the_next(wor
     assert _row(ledger)
     monkeypatch.setenv(tc.HEAD_ANCHOR_ENV, str(anchor))
     assert _row(ledger)
-    assert tc.read_head_anchor(str(anchor))["entries"] == 6
+    assert tc.read_head_anchor(str(anchor))["entries"] == 7
 
 
 def test_a_rotated_key_seals_when_the_old_one_is_still_trusted(world, monkeypatch):
@@ -227,7 +227,7 @@ def test_boots_and_writers_at_the_same_time_raise_no_false_alarm(world):
         t.join()
     assert errors == []
     result = open_ledger().verify_chain()
-    assert result["ok"] and result["entries"] == 1 + 6 * 8
+    assert result["ok"] and result["entries"] == 2 + 6 * 8
 
 
 def test_the_audit_opener_reports_the_mismatch_instead_of_refusing(world):

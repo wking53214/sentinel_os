@@ -69,6 +69,8 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD (see .env.example)}
       ICEBERG_LEDGER_RUNTIME_USER: ledger_reader
       ICEBERG_LEDGER_RUNTIME_PASSWORD: ${ICEBERG_LEDGER_RUNTIME_PASSWORD:?set ICEBERG_LEDGER_RUNTIME_PASSWORD (see .env.example)}
+      # Optional: makes ledger_readonly, the account the twin shipper reads as.
+      ICEBERG_LEDGER_READONLY_PASSWORD: ${ICEBERG_LEDGER_READONLY_PASSWORD:-}
     restart: "no"
     healthcheck:
       disable: true

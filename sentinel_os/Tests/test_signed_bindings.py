@@ -49,10 +49,10 @@ def test_the_harness_binds_with_a_signature_and_the_marker_is_written_once(world
     harness()
     rows = _rows(run)
     assert [r["record_kind"] for r in rows] == [
-        "attestation_policy", BINDING_ATTESTATION_RECORD_KIND, "cassette_binding",
+        "attestation_policy", "evidence_attestation", BINDING_ATTESTATION_RECORD_KIND, "cassette_binding",
         "decision_attestation"]
-    assert rows[2]["authorized_by"] == BINDING_SERVICE
-    for row in rows[1:3]:
+    assert rows[3]["authorized_by"] == BINDING_SERVICE
+    for row in rows[2:4]:
         assert tc.verify_row_attestation(row, KEY)[0] == att.STATUS_OK
     assert started.ledger.verify_chain()["ok"] and tc.verify_rows(rows, KEY) is None
 

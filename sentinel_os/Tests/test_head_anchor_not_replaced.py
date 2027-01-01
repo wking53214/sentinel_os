@@ -35,19 +35,19 @@ def _violations(ledger):
     (1, 1),   # as many rows as before, one of them different
     (3, 1),   # still shorter than the anchor sealed
     (3, 6),   # longer than it was: only the hash at the sealed row shows it
-    (5, 1),   # emptied, then used again
+    (6, 1),   # emptied, then used again
 ])
 def test_writing_on_after_rows_were_removed_does_not_clear_truncated(
         tmp_path, monkeypatch, removed, written_after):
     ledger, path = _anchored_ledger(tmp_path, monkeypatch)
     try:
         sealed = tc.read_head_anchor(path)
-        assert sealed["entries"] == 5
+        assert sealed["entries"] == 6
         _delete_last_rows(removed)
         for _ in range(written_after):
             with pytest.raises(LedgerAnchorError):
                 _write(ledger)
-        assert len(_rows()) == 5 - removed + written_after, "the row itself is saved"
+        assert len(_rows()) == 6 - removed + written_after, "the row itself is saved"
         assert tc.read_head_anchor(path) == sealed
         assert any("TRUNCATED" in v for v in _violations(ledger))
     finally:
@@ -59,7 +59,7 @@ def test_restarting_after_rows_were_removed_does_not_clear_truncated(tmp_path, m
     ledger, path = _anchored_ledger(tmp_path, monkeypatch)
     ledger.close()
     sealed = tc.read_head_anchor(path)
-    _delete_last_rows(5)
+    _delete_last_rows(6)
     with pytest.raises(LedgerAnchorError):
         PostgreSQLLedger(**_PG)
     ledger = PostgreSQLLedger(append_policy_marker=False, read_only=True, **_PG)
@@ -92,7 +92,7 @@ def test_a_chain_that_only_grew_keeps_being_anchored(tmp_path, monkeypatch):
         # An anchor that is behind (a crash between the commit and the anchor) is caught up.
         tc.write_head_anchor(path, _rows()[1]["current_hash"], 2, _KEY)
         _write(ledger, 2)
-        assert tc.read_head_anchor(path)["entries"] == len(_rows()) == 7
+        assert tc.read_head_anchor(path)["entries"] == len(_rows()) == 8
         assert ledger.verify_chain()["ok"]
     finally:
         ledger.close()
@@ -135,7 +135,7 @@ def test_writers_at_the_same_time_raise_no_alarm_and_leave_the_newest_head(tmp_p
         assert errors == []
         rows = _rows()
         anchor = tc.read_head_anchor(path)
-        assert len(rows) == 5 + 4 * 15
+        assert len(rows) == 6 + 4 * 15
         assert (anchor["entries"], anchor["head"]) == (len(rows), rows[-1]["current_hash"])
     finally:
         for ledger in ledgers:

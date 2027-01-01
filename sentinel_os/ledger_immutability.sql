@@ -86,7 +86,22 @@ $$;
 -- Grant minimal permissions: SELECT and INSERT only
 GRANT USAGE ON SCHEMA public TO ledger_reader;
 GRANT SELECT ON ledger_entries TO ledger_reader;
-GRANT INSERT ON ledger_entries TO ledger_reader;
+-- INSERT on every column except id and timestamp: the database fills both. An
+-- account that could choose a number could add a row in front of rows already
+-- there, and the rules that hold "from this row forward" would take it for an
+-- old one. One that could choose a time could store a date Python cannot read,
+-- and no program could read that row's kind of record again.
+REVOKE INSERT ON ledger_entries FROM ledger_reader;
+DO $$
+BEGIN
+  EXECUTE (
+    SELECT format('GRANT INSERT (%s) ON public.ledger_entries TO ledger_reader',
+                  string_agg(quote_ident(attname), ', ' ORDER BY attnum))
+    FROM pg_attribute
+    WHERE attrelid = 'public.ledger_entries'::regclass
+      AND attnum > 0 AND NOT attisdropped AND attname NOT IN ('id', 'timestamp'));
+END
+$$;
 GRANT USAGE, SELECT ON SEQUENCE ledger_entries_id_seq TO ledger_reader;
 
 -- Explicitly deny UPDATE and DELETE (defense-in-depth)

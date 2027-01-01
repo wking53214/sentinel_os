@@ -502,6 +502,12 @@ def _as_keyset(keys: _KeysArg) -> KeySet:
     return KeySet(None, previous=[bytes(k) for k in keys])
 
 
+def _same(expected: str, stored: str) -> bool:
+    """Constant-time. As bytes: compare_digest raises on text that is not ASCII,
+    and a stored value is whatever somebody put in the row."""
+    return hmac.compare_digest(expected.encode(), stored.encode("utf-8", "surrogatepass"))
+
+
 def verify_authorized_by_signature(row: Dict[str, Any],
                                    keys: _KeysArg,
                                    content_prehash: Optional[str] = None
@@ -557,7 +563,7 @@ def verify_authorized_by_signature(row: Dict[str, Any],
                            row.get("record_kind"))
 
     def matches(key: bytes) -> bool:
-        return hmac.compare_digest(_hmac_hex(key, payload), digest)
+        return _same(_hmac_hex(key, payload), digest)
 
     if keyfp is not None:
         # v2: the signature names its key -- verify against exactly that one.
@@ -662,10 +668,10 @@ def verify_shuffle_seed(seed: Optional[str], previous_hash: Optional[str],
                 "held to re-derive it")
     payload = _seed_payload(previous_hash, record_kind)
     for k in ks.trusted:
-        if hmac.compare_digest(_hmac_hex(k, payload), str(seed)):
+        if _same(_hmac_hex(k, payload), str(seed)):
             return (STATUS_OK, None)
     for k in ks.retired:
-        if hmac.compare_digest(_hmac_hex(k, payload), str(seed)):
+        if _same(_hmac_hex(k, payload), str(seed)):
             return (STATUS_RETIRED_KEY, "seed re-derives only under a retired key")
     return (STATUS_INVALID,
             "shuffle_seed does not re-derive from the previous hash and record "

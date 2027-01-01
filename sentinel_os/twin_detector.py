@@ -3,7 +3,7 @@
 Runs entirely on customer-side credentials. Inputs:
 
   * the replica (receiver URL),
-  * the primary hash feed (read-only ledger_reader credential: id, the job id
+  * the primary hash feed (the read-only ledger_readonly login: id, the job id
     (call_sid, or a first decision's episode_id), previous_hash, current_hash,
     timestamp -- hashes and identifiers, not a Sentinel-authored verdict),
   * the customer's OWN submission record: a JSONL file of every 202-accepted
@@ -508,7 +508,7 @@ def main() -> None:
     ap.add_argument("--receiver-url", required=True)
     ap.add_argument("--replica-id", required=True)
     ap.add_argument("--feed-dsn", required=True,
-                    help="read-only primary hash feed, e.g. host=... user=ledger_reader ...")
+                    help="read-only primary hash feed, e.g. host=... user=ledger_readonly ...")
     ap.add_argument("--submission-record", default=None)
     ap.add_argument("--sla-seconds", type=int, default=None)
     ap.add_argument("--key-file", default=None, help="custody A private key file")

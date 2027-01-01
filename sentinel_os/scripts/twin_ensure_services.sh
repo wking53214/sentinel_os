@@ -26,11 +26,10 @@
 #     same-named role with no credential to manage, which is what makes
 #     the Sentinel-cannot-connect-to-the-customer-DB test a genuine
 #     Postgres permission denial too;
-#   * sentinelsvc granted membership in the existing ledger_reader role
-#     (see ledger_immutability.sql) so it can read the primary ledger via
-#     its own peer-auth identity when it ships rows -- reusing the read-only
-#     role the rest of the repo already defines rather than duplicating
-#     its grants;
+#   * sentinelsvc granted membership in ledger_readonly (the account
+#     governance/readonly_account.py provisions) so it can read the primary
+#     ledger via its own peer-auth identity when it ships rows. Not in
+#     ledger_reader: that account can add rows, and the shipper refuses it;
 #   * Postgres and Redis started if they aren't already running.
 #
 # Idempotent and safe to re-run: every step checks for existence first.
@@ -167,18 +166,24 @@ SQL
 
 # sentinelsvc reads the primary ledger via its own peer-auth identity when
 # shipping rows (twin_shipper.py connects as whoever the OS process runs
-# as). Reuses ledger_immutability.sql's existing read-only role instead of
-# duplicating its SELECT/INSERT grants here. Only meaningful once the
-# `iceberg` database and ledger_reader role exist (they're created by the
-# app's own ledger construction path, not this script) -- skip quietly if
+# as), through the read-only account and never through ledger_reader, which
+# can also add rows. Only meaningful once the `iceberg` database exists and
+# its ledger table has been made (by the app's own ledger construction path,
+# not this script; scripts/bootstrap_ledger.py grants the account SELECT
+# when ICEBERG_LEDGER_READONLY_PASSWORD is set) -- skip quietly if
 # they don't exist yet rather than failing the whole self-heal over a
 # database this script isn't responsible for provisioning.
 if runuser -u postgres -- psql -tAc "SELECT 1 FROM pg_database WHERE datname='iceberg'" | grep -q 1; then
   runuser -u postgres -- psql -d iceberg -v ON_ERROR_STOP=1 -c \
-    "DO \$\$ BEGIN IF EXISTS (SELECT FROM pg_roles WHERE rolname='ledger_reader') THEN GRANT ledger_reader TO sentinelsvc; END IF; END \$\$;"
+    "DO \$\$ BEGIN
+       IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='ledger_readonly') THEN CREATE ROLE ledger_readonly WITH LOGIN; END IF;
+       IF EXISTS (SELECT FROM pg_roles WHERE rolname='ledger_reader') THEN REVOKE ledger_reader FROM sentinelsvc; END IF;
+       GRANT ledger_readonly TO sentinelsvc;
+       IF to_regclass('public.ledger_entries') IS NOT NULL THEN GRANT SELECT ON public.ledger_entries TO ledger_readonly; END IF;
+     END \$\$;"
 else
   echo "twin_ensure_services: iceberg database not present yet -- skipping" \
-       "the ledger_reader grant (run this again after the ledger has been" \
+       "the ledger_readonly grant (run this again after the ledger has been" \
        "constructed once, e.g. via the normal test suite)"
 fi
 

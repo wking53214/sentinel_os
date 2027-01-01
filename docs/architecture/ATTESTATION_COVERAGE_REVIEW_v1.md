@@ -1,6 +1,6 @@
 # Review: ledger rows that carry no signature (v1)
 
-Date: 2027-01-01. Read and run against `main` @ `d47911b` and the branch of `docs/delivery-records/APPLY_writer_without_owner_login.md`. **This is a review. It changes no code, no hash and no record.** The fixes in section 3 are proposals.
+Date: 2027-01-01. Read and run against `main` @ `d47911b` and the branch of `docs/delivery-records/APPLY_writer_without_owner_login.md`. **This is a review. It changes no code, no hash and no record.** The findings in section 2 are as they were on that commit. Items 1 and 2 of section 3 have since been built (`docs/delivery-records/APPLY_signed_evidence.md`), and section 4 was wrong about the smallest step and is corrected.
 
 ## 1. The question
 
@@ -30,13 +30,15 @@ Two limits run through the table:
 
 ## 3. What to do, in order
 
-1. **Contract and disclosure rows must name their writer, and be signed with their content.** A deletion record is a compliance conclusion in itself. This is the same shape as `binding_attestation`: a marker row, rows after it that are unnamed or unsigned are a violation, rows before it are left alone. Checkers are upgraded first. It adds no column and changes no hash.
-2. **An event with no signed decision behind it is a finding.** A check over rows already there. It reports the false event. It does not stop the refusal it causes, which would need the unique index to cover decision and event together, a schema change that should be weighed on its own.
+1. **Built.** **Contract and disclosure rows must name their writer, and be signed with their content.** A deletion record is a compliance conclusion in itself. This is the same shape as `binding_attestation`: a marker row, rows after it that are unnamed or unsigned are a violation, rows before it are left alone. Checkers are upgraded first. It adds no column and changes no hash.
+2. **Built.** **An event with no signed decision behind it is a finding.** It turned out that only some decisions list their events, so the ledger now seals the list into each new one. The check reports the false event. It does not stop the refusal it causes, which would need the unique index to cover decision and event together, a schema change that should be weighed on its own.
 3. **Retire `append()`**, which closes the older path and its hash form for new rows.
 
 ## 4. What a permission change can do
 
-Less than it looks. The account that adds decisions is the account that adds everything else, in one table, so a database grant cannot tell a real row from a false one of the same kind. Separate accounts for each kind, held by separate processes, would work, and that is the caller policy in section 4.2 of the signer design, where it can be enforced on content and not only on a login.
+**More than the first version of this section said.** It missed who holds the login. The twin shipper only reads, and has no signing key, yet it held the account that adds rows: that is the attacker of section 1, exactly. It now has a read-only account, and the same one is for the customer's detector. The runtime account also could choose a new row's number, so a false row could be filed as older than a marker; it no longer can.
+
+Among programs that do write, less. The account that adds decisions is the account that adds everything else, in one table, so a database grant cannot tell a real row from a false one of the same kind. Separate accounts for each kind, held by separate processes, would work, and that is the caller policy in section 4.2 of the signer design, where it can be enforced on content and not only on a login.
 
 ## 5. Not done
 

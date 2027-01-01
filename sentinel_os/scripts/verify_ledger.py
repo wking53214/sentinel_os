@@ -66,6 +66,10 @@ def main() -> int:
     # owe none. Reported the same way.
     for u in result.get("unobligated", []):
         print(f"  ? {u}")
+    # Observed events no signed decision lists: rows added outside a
+    # decision. Reported the same way.
+    for u in result.get("unlisted", []):
+        print(f"  ? {u}")
 
     # Times a person accepted a chain that did not match its head anchor
     # (scripts/accept_and_reseal_anchor.py). Reported the same way.

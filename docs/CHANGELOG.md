@@ -19,6 +19,12 @@ full detail; this is the skim version.
 - **Two reviews, no code:** the separate signer design is revised, and
   `ATTESTATION_COVERAGE_REVIEW_v1.md` lists what a false unsigned row can do. A false deletion
   record can turn a retention finding from `overdue` to `deleted_on_time`.
+- **That false deletion record no longer counts.** Contract, deletion and disclosure records are
+  signed over their content from a new `evidence_attestation` row on, both checkers name one that
+  is not, and the reports leave it out. The twin shipper has a login that can only read, the
+  writer cannot choose a row's number or time, and an event no signed decision lists is reported. Upgrade
+  the checkers first, then run the bootstrap, then start the worker. Whoever holds the signing key
+  can still forge. Delivery record: `APPLY_signed_evidence.md`.
 
 ## 2026-12-31
 
