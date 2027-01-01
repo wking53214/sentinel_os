@@ -6,6 +6,20 @@
 Dated, human-readable summary of notable changes. Git history has the
 full detail; this is the skim version.
 
+## 2027-01-01
+
+- **The writer no longer holds the database owner's login.** The worker, the twin shipper and the
+  ledger commands open the ledger with the restricted account only. A person sets the database up
+  once with `scripts/bootstrap_ledger.py`, and again after an upgrade. In production the ledger
+  refuses to open in a process that holds the owner password. Read "Upgrading a deployment whose
+  worker held the owner password" in `DEPLOYMENT.md` first: images built with a `.env` beside them
+  contain that file. The signing key and the anchor are still in the writer.
+  Delivery record: `APPLY_writer_without_owner_login.md`.
+- **The compose worker starts.** Its anchor volume belonged to root, so it stopped at every start.
+- **Two reviews, no code:** the separate signer design is revised, and
+  `ATTESTATION_COVERAGE_REVIEW_v1.md` lists what a false unsigned row can do. A false deletion
+  record can turn a retention finding from `overdue` to `deleted_on_time`.
+
 ## 2026-12-31
 
 - **The customer's submission check fits the current worker.** Every job the worker had recorded

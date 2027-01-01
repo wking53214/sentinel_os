@@ -62,7 +62,7 @@ H3, H4, and H5 are usually described as three separate findings. They aren't ind
 ALTER TABLE ledger_entries DISABLE TRIGGER USER;
 ```
 
-One statement disables all three protective triggers from `ledger_immutability.sql` — `prevent_ledger_update`, `prevent_ledger_delete`, `prevent_ledger_truncate` — at once. No superuser privilege required, just ownership. The deployment ships a separate, restricted `ledger_reader` role (SELECT + INSERT only, no ALTER) specifically to avoid this, but the application only connects as `ledger_reader` if `ICEBERG_LEDGER_RUNTIME_USER` is explicitly set. It is not set by default — an unconfigured deployment logs a warning and runs as the owning credential, the one that can run the statement above.
+One statement disables all three protective triggers from `ledger_immutability.sql` at once (`prevent_ledger_update`, `prevent_ledger_delete`, `prevent_ledger_truncate`). No superuser privilege required, just ownership. The deployment ships a separate, restricted `ledger_reader` role (SELECT + INSERT only, no ALTER) specifically to avoid this, and the application refuses to start unless `ICEBERG_LEDGER_RUNTIME_USER` names such a role. The owner login is for `scripts/bootstrap_ledger.py`; with `FORTRESS_ENV=production` the ledger refuses to open in a process that holds it. Whoever does hold it can run the statement above.
 
 **Run everything below against a disposable copy of the schema. Never against a production ledger.**
 
@@ -181,7 +181,7 @@ This isn't blocking Phase 1's deployment, and Phase 1's core gate — reject-unl
 
 Questions to ask, not queries to run — Sections 1–3 cover what's directly checkable.
 
-- **Does the production application connect as the schema-owning role, or as the restricted `ledger_reader` role?** This is the real version of "can someone disable the triggers" — owners can always run `ALTER TABLE ... DISABLE TRIGGER`, so the question isn't whether that's possible, it's whether the running app has that access. Check whether `ICEBERG_LEDGER_RUNTIME_USER` is set in production. Expect: yes, set to `ledger_reader`.
+- **Does the production application connect as the schema-owning role, or as the restricted `ledger_reader` role?** This is the real version of "can someone disable the triggers": owners can always run `ALTER TABLE ... DISABLE TRIGGER`, so the question isn't whether that's possible, it's whether the running app has that access. Check that `ICEBERG_LEDGER_RUNTIME_USER` is set to `ledger_reader` in production, that the worker's environment holds no `POSTGRES_PASSWORD`, and who can read the owner password and the bootstrap's records.
 - **Who else has direct database access, and is it logged?** Expect a documented, minimal list, logged separately from the ledger itself.
 - **How are backups encrypted, and who holds the key?** Expect encryption at rest, key custody separate from whoever administers the database.
 - **What's the incident response if a wipe or rewrite is discovered?** No watermark or external record currently surfaces one on its own — expect a manual/procedural answer today.
