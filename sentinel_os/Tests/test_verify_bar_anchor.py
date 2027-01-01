@@ -67,6 +67,8 @@ def test_the_honest_export_is_the_ledgers_own_to_its_anchored_head(sealed):  # n
 def test_an_export_without_its_anchor_is_not_shown_to_be_the_ledgers_own(sealed):  # noqa: F811  (the imported fixture)
     out = vb.check(sealed["bundle"], sealed["signer"].pins, sealed["rows"])
     assert any(line.startswith("ledger: not anchored: ") for line in out["lines"])
+    assert out["verdict"] == vb.INCONSISTENT
+    assert out["reasons"] == ["ledger: not anchored: an export needs its head anchor and the trusted keys"]
 
 
 def test_the_command_line_will_not_check_an_export_without_its_anchor(sealed, tmp_path):  # noqa: F811  (the imported fixture)

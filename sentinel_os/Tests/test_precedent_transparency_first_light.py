@@ -64,6 +64,7 @@ import bar_proofs as bpf
 import twin_custody as tc
 from bar_signer import BarSigner
 from bar_witness import BarWitness, WitnessRefusal
+from governance import authorized_by_attestation as att
 from cassettes.mortgage_cassette import MortgageCassette
 from governance.ledger_postgres import BAR_PINNED_KEYS_ENV, PostgreSQLLedger
 from governance_harness import GovernanceHarness
@@ -252,7 +253,12 @@ def _run(mode, state_dir):
         export = json.loads(json.dumps(export_ledger.export_rows(conn), default=str))
     finally:
         conn.close()
-    seen["witness"] = vb.check(seen["bundle"], signer.pins, export["rows"])
+    # Step 62: an export is held to the ledger's head anchor and attestation keys.
+    rows = sorted(export["rows"], key=lambda r: int(r["id"]))
+    key = att.attestation_key()
+    seen["witness"] = vb.check(seen["bundle"], signer.pins, export["rows"],
+                               anchor=tc.build_head_anchor(rows[-1]["current_hash"], len(rows), key),
+                               keys=att.KeySet(None, previous=[key]))
     seen["verify_chain"] = harness.ledger.verify_chain()
     seen["rows"] = _chain()
 

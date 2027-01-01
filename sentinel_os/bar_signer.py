@@ -44,11 +44,15 @@ entry written by anyone else stops it; it never signs past a chain it cannot
 vouch for.
 """
 import base64
+import contextlib
+import fcntl
+import functools
 import json
 import os
 import secrets
 import stat
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
+import threading
+from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence
 
 import bar_proofs as bpf
 import precedent_transparency as pt
@@ -60,6 +64,8 @@ KEY_ENV = "ICEBERG_BAR_SIGNER_KEY"
 KEY_FILE_ENV = "ICEBERG_BAR_SIGNER_KEY_FILE"
 STATE_DIR_ENV = "ICEBERG_BAR_SIGNER_STATE_DIR"
 READ_LIMIT = 1_000_000
+#: The most grid cells whose hash trees one signer keeps in memory (BarSigner._levels).
+TREE_CACHE_CELLS = 1 << 18
 
 
 class SignerContinuityError(RuntimeError):
@@ -79,6 +85,15 @@ def _key_from_env(env: Mapping[str, str]) -> str:
     if value:
         return value.strip()
     raise RuntimeError(f"bar signer: no key configured; set {KEY_FILE_ENV} or {KEY_ENV}")
+
+
+def _one_at_a_time(method):
+    """Run a BarSigner method holding the signer's lock (Step 63)."""
+    @functools.wraps(method)
+    def locked(self, *args, **kwargs):
+        with self._locked():
+            return method(self, *args, **kwargs)
+    return locked
 
 
 class BarSigner:
@@ -111,6 +126,10 @@ class BarSigner:
         self._dir = private_dir(os.path.join(state_dir, counterparty))
         self._pending_notice: Optional[Dict[str, Any]] = None
         self._pending_roster: Optional[Dict[str, Any]] = None
+        self._mutex = threading.RLock()
+        self._lock_depth = 0
+        self._trees: Dict[int, Any] = {}     # seq -> (opening, tree levels); see _levels
+        self._trees_cells = 0
 
     @property
     def pins(self) -> Dict[str, Any]:
@@ -156,7 +175,49 @@ class BarSigner:
             raise SignerContinuityError(f"no openings kept for seq {seq}")
         return found
 
+    def _levels(self, seq: int, opening: List[List[Any]],
+                cells: Sequence[Sequence[int]]) -> List[List[str]]:
+        """The hash tree over one entry's opening. Every slip opens its cell in
+        every entry up to its own, so a tree is kept once built. It is reused
+        only for an equal opening, which the caller reads from disk each time:
+        what is on disk decides the slip, never what was kept. Past
+        TREE_CACHE_CELLS a tree is built and not kept; the earliest entries,
+        which every slip opens, are the ones held."""
+        kept = self._trees.get(seq)
+        if kept is not None and kept[0] == opening:
+            return kept[1]
+        levels = bpf.tree_levels([bpf.leaf_hash(c, b, s) for c, (b, s) in zip(cells, opening)])
+        if kept is not None:
+            self._trees[seq] = (opening, levels)
+        elif self._trees_cells + len(opening) <= TREE_CACHE_CELLS:
+            self._trees[seq] = (opening, levels)
+            self._trees_cells += len(opening)
+        return levels
+
+    @contextlib.contextmanager
+    def _locked(self) -> Iterator[None]:
+        """One read-seal-record at a time on this state directory, across
+        threads and processes (Step 63). Reentrant: a locked method may call
+        another."""
+        with self._mutex:
+            fd = None
+            if not self._lock_depth:
+                fd = os.open(self._path("signer.lock"),
+                             os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            try:
+                if fd is not None:
+                    fcntl.flock(fd, fcntl.LOCK_EX)
+                self._lock_depth += 1
+                try:
+                    yield
+                finally:
+                    self._lock_depth -= 1
+            finally:
+                if fd is not None:
+                    os.close(fd)     # closing the descriptor releases the lock
+
     # ---- continuity ----------------------------------------------------
+    @_one_at_a_time
     def chain(self) -> List[Dict[str, Any]]:
         """The counterparty's chain as the ledger holds it, after checking it
         is wholly this signer's and ends where this signer last left it."""
@@ -272,6 +333,7 @@ class BarSigner:
         if bp.counterparty_of(identity) != self.counterparty:
             raise ValueError(f"bar signer: {identity!r} is not a lens of {self.counterparty!r}")
 
+    @_one_at_a_time
     def commit(self, identity: str, roster: Optional[Mapping[str, str]] = None
                ) -> Dict[str, Any]:
         """Seal the bar the rows hold. The first commitment names the genesis
@@ -322,6 +384,7 @@ class BarSigner:
                            "last_row_id": max((r["id"] for r in rows), default=0)},
                           bar["bits"], private={"frontier_size": bar["frontier_size"]})
 
+    @_one_at_a_time
     def prepare_notice(self, from_identity: str, to_identity: str, reason: str,
                        retracted_cells: Optional[Iterable[Sequence[int]]] = None
                        ) -> Dict[str, Any]:
@@ -365,6 +428,7 @@ class BarSigner:
             raise ValueError("bar signer: no notice prepared")
         return [list(pair) for pair in self._pending_notice["opening"]]
 
+    @_one_at_a_time
     def record_notice(self, reviewer_sigs: Mapping[str, str]) -> Dict[str, Any]:
         """Record the prepared notice. Refused unless a quorum of the roster in
         force signed exactly its terms."""
@@ -384,6 +448,7 @@ class BarSigner:
         self._pending_notice = None
         return entry
 
+    @_one_at_a_time
     def prepare_roster_change(self, roster: Mapping[str, str]) -> Dict[str, Any]:
         """The terms a quorum of the roster in force signs to replace it."""
         problem = bpf.roster_problem(roster)
@@ -397,6 +462,7 @@ class BarSigner:
         self._pending_roster = terms
         return dict(terms)
 
+    @_one_at_a_time
     def record_roster_change(self, reviewer_sigs: Mapping[str, str]) -> Dict[str, Any]:
         """Record the prepared roster change. Refused unless a quorum of the
         roster it replaces signed exactly its terms."""
@@ -415,6 +481,7 @@ class BarSigner:
         return entry
 
     # ---- slips and the witness ------------------------------------------
+    @_one_at_a_time
     def slip(self, row: Mapping[str, Any], identity: str) -> Dict[str, Any]:
         """The slip for one recorded decision row (as get_decisions returns it)."""
         entry = bp.entry_of_row(row, identity)
@@ -447,7 +514,7 @@ class BarSigner:
             opening = self._openings(seq)["opening"]
             if not opening:
                 continue                 # a roster change commits to no cells
-            levels = bpf.tree_levels([bpf.leaf_hash(c, b, s) for c, (b, s) in zip(cells, opening)])
+            levels = self._levels(seq, opening, cells)
             bit, salt = opening[index]
             proofs[str(seq)] = {"bit": bool(bit), "salt": salt,
                                 "path": bpf.path_for(levels, index)}
@@ -460,6 +527,7 @@ class BarSigner:
         slip["signer_sig"] = bpf.sign(bpf.slip_payload(slip), self._priv)
         return slip
 
+    @_one_at_a_time
     def witness_bundle(self) -> Dict[str, Any]:
         chain = self.chain()
         return {"chain": chain, "signer_public_key": self.public_key,

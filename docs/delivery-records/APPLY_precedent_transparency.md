@@ -122,9 +122,9 @@ cassette labels carry, so no cassette version label changed (`test_cassette_vers
    recompute, and since Step 44 (R5-5) it reads no receipt or bar head from an export that is not one hash chain
    from genesis (every link, every row hash). Whether that chain is the ledger's own, to its head, needs the head
    anchor: `tools/verify_receipts.py`; since Step 50 (R6-5) `tools/verify_bar.py --export` needs `--anchor` and
-   `--trusted-fingerprints` and holds the export to that same anchored check. That is enforced on the command line only:
-   the library function `verify_bar.check`, called with an export and no anchor, still returns CONSISTENT with a
-   "not anchored" line, so a caller who skips the anchor gets no protection against a re-hashed export. `check_slip` takes the receipt as given: a person must first check their row
+   `--trusted-fingerprints` and holds the export to that same anchored check. Since Step 62 the library function
+   `verify_bar.check`, called with an export and no anchor, can no longer return CONSISTENT: it answers INCONSISTENT
+   with a "not anchored" reason when nothing else failed. `check_slip` takes the receipt as given: a person must first check their row
    against the anchored chain. How a person obtains their row is outside this work, and the harness does not
    yet hand it to them.
 10. The twin's countersignature defeats a split view only while the twin's key is outside the operator's hands. How
@@ -405,9 +405,10 @@ A chain committed before Step 48 under a profile with bar-moving reasons has ano
 
 22. (Round 7, R7-3.) The twin takes an exclusive file lock (`chain.lock` in its private directory) around each
     countersignature, so two callers on one state directory cannot both sign a position. Two twin processes on
-    different state directories are two twins, each with its own chain. The signer has no such lock: it assumes one
-    operator process per counterparty, and a second process would race on its own chain file. The twin still refuses
-    the later entry, so a fork cannot be countersigned either way.
+    different state directories are two twins, each with its own chain. Since Step 63 the signer holds its own file
+    lock (`signer.lock` in its state directory) around read, seal and record. The lock covers one state directory on
+    one machine: two signers on different directories or hosts are not held back by it, and the twin is what refuses
+    the later entry.
 
 ## Red-team round 7 fixes (December 9, 2026)
 

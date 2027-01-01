@@ -610,3 +610,18 @@ def test_the_closure_check_is_the_quadratic_one_and_runs_in_linear_time():
     started = time.monotonic()
     assert bpf.closure_gaps(honest, cap) == []
     assert time.monotonic() - started < 30
+
+
+def test_a_remembered_signature_answers_for_the_same_bytes_signature_and_key_only():
+    payload = {"seq": 1, "bar": [1, 2]}
+    sig = bpf.sign(payload, SIGNER_PRIV)
+    good = bpf.public_key_of(SIGNER_PRIV)
+    other_priv, other = bpf.generate_keypair()
+    assert bpf.verify(payload, sig, good) and bpf.verify(payload, sig, good)
+    assert not bpf.verify({"seq": 2, "bar": [1, 2]}, sig, good)
+    assert not bpf.verify(payload, bpf.sign(payload, other_priv), good)
+    assert not bpf.verify(payload, sig, other)
+    payload["bar"].append(3)                     # the same object, altered after it was checked
+    assert not bpf.verify(payload, sig, good)
+    payload["bar"].pop()
+    assert bpf.verify(payload, sig, good)        # a refusal is not remembered for other bytes

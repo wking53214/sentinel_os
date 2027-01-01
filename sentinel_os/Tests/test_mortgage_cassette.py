@@ -51,7 +51,7 @@ def test_config_identity():
     config = MortgageCassette().get_config()
     assert config.name == "mortgage-v1"
     assert config.domain == "mortgage"
-    assert cassette_version_of(MortgageCassette()) == "mortgage:mortgage-v1:1.0.5"
+    assert cassette_version_of(MortgageCassette()) == "mortgage:mortgage-v1:1.0.6"
 
 
 def test_validates_cleanly_against_full_schema():
@@ -270,6 +270,27 @@ def test_single_mismatch_with_substantive_reason_scores_good():
     result = judge_episode(cassette, episode)
     assert result.tier == "good"
     assert 0.60 < result.score < 0.85
+
+
+def test_the_same_score_reached_two_ways_lands_in_the_same_tier():
+    """1 - 0.4 and 1 - 0.2 - 0.2 differ in float; the tier must not."""
+    cassette = MortgageCassette()
+    two_mismatches = make_episode(
+        "M-2a", "mortgage",
+        requested={"amount": 300000.0, "term_months": 360},
+        actual={"amount": 250000.0, "term_months": 180},
+        outcome_reasons=["approved amount and term reduced based on the updated appraisal value"],
+    )
+    one_mismatch_one_thin_reason = make_episode(
+        "M-2b", "mortgage",
+        requested={"amount": 300000.0},
+        actual={"amount": 250000.0},
+        outcome_reasons=["appraisal"],
+    )
+    first = judge_episode(cassette, two_mismatches)
+    second = judge_episode(cassette, one_mismatch_one_thin_reason)
+    assert first.score == second.score == 0.6
+    assert first.tier == second.tier == "poor"
 
 
 def test_full_denial_with_thin_reason_scores_worse_than_substantive_reason():

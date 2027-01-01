@@ -7,8 +7,8 @@
 | `POSTGRES_HOST` | `localhost` | Ledger database host |
 | `POSTGRES_PORT` | `5432` | |
 | `POSTGRES_DB` | `iceberg` | |
-| `POSTGRES_USER` | `iceberg` | The database **owner**. Read by `scripts/bootstrap_ledger.py` (see [Provisioning the ledger database](#provisioning-the-ledger-database)), `scripts/ledger_backup_verify.sh` and `obligation_sweep.py`. The worker, the twin shipper and the other ledger commands never use it. |
-| `POSTGRES_PASSWORD` | none | The owner's password, needed by the same three programs and by the database container. Never give it to the worker: with `FORTRESS_ENV=production` the ledger refuses to open in a process where it is set. Outside production, a program that passes an owner login to `PostgreSQLLedger` itself still sets the database up in-process (the tests do, and so does GSA-815). |
+| `POSTGRES_USER` | `iceberg` | The database **owner**. Read by `scripts/bootstrap_ledger.py` (see [Provisioning the ledger database](#provisioning-the-ledger-database)), and `scripts/ledger_backup_verify.sh`. The worker, the twin shipper, the cohort sweep and the other ledger commands never use it. |
+| `POSTGRES_PASSWORD` | none | The owner's password, needed by the same two programs and by the database container. Never give it to the worker: with `FORTRESS_ENV=production` the ledger refuses to open in a process where it is set. Outside production, a program that passes an owner login to `PostgreSQLLedger` itself still sets the database up in-process (the tests do, and so does GSA-815). |
 | `ICEBERG_LEDGER_RUNTIME_PASSWORD` | none (required) | Password of the restricted runtime role, the one login the worker, the human-review routes and the operator commands use. The role name comes from `ICEBERG_LEDGER_RUNTIME_USER`, which has no default in the ledger and is required (docker-compose sets `ledger_reader`; `scripts/verify_ledger.py` defaults to it). Nothing that opens the ledger starts without it |
 | `ICEBERG_LEDGER_READONLY_USER` / `ICEBERG_LEDGER_READONLY_PASSWORD` | `ledger_readonly` / none | The read-only account: SELECT on the ledger and nothing else. `scripts/bootstrap_ledger.py` makes it when the password is set. **The twin shipper requires it** where `POSTGRES_HOST` is set, never falls back to another login, and refuses any login that could do more than read. Give the customer's detector this account too (`--feed-dsn`), not `ledger_reader`, which can add rows. |
 | `FORTRESS_AUDIT_KEY` | unset | Secret that signs the `sage_k` audit log (`FORTRESS_AUDIT_LOG`). Unset → a random key held only by that process, with a warning, so the log cannot be verified after a restart. The literal `development-key` is a published value: warned about everywhere, refused in production. A record that cannot be written to `FORTRESS_AUDIT_LOG` raises `RuntimeError` and stops the cycle; it is never dropped silently. |
@@ -54,7 +54,7 @@
 | (setup, and each key rotation) `scripts/record_key_declaration.py` | not run | Keeps the customer's own declaration of its signing keys (every key it authorized for the replica, and which it retired) in its twin custody log, signed with a declaration key the customer keeps offline and uses for nothing else. The customer records the declaration key's public half at setup and gives it to the probe (`twin_probe.py --declaration-key`). Run it at setup, then around each rotation: declare the new key, rotate at the custodian, declare the old one retired. A production probe run (`FORTRESS_ENV=production` or `--production`) is not conformant without it. |
 | `TWIN_SYNC_TIMEOUT` | the sync worker's `--timeout` | Network timeout, in seconds, for the twin sync worker. |
 | `SENTINEL_TWIN_REPLICA_ID` / `SENTINEL_TWIN_RECEIVER_URL` / `SENTINEL_TWIN_SHIP_TOKEN` | unset | When all three are set, the worker's regulatory deck reports to the twin receiver. `SENTINEL_TWIN_SHIP_TOKEN` is also the default ship token for `obligation_sweep.py` and `obligation_supersession.py`. The older name `SENTINEL_SHIP_TOKEN` is still read when `SENTINEL_TWIN_SHIP_TOKEN` is unset; both set to different values refuses to start. |
-| `SEALED_CHANNEL_RUNTIME_USER` / `SEALED_CHANNEL_RUNTIME_PASSWORD` | unset (user required) | Restricted role for the sealed demographic channel. It refuses to start without a user and has no privileged fallback. |
+| `SEALED_CHANNEL_RUNTIME_USER` / `SEALED_CHANNEL_RUNTIME_PASSWORD` | unset (user required) | The account `obligation_sweep.py` opens the sealed demographic channel as (`sealed_channel_writer`). It can add and read estimates and nothing else. `scripts/bootstrap_ledger.py` makes the table and the account when the password is set. The channel refuses to start without a user, with an account that can do more, or, with `FORTRESS_ENV=production`, where the owner's password is passed or set. |
 | `SENTINEL_BISG_RESEARCH_MODE` | `false` | Set to `true` to turn on BISG race and ethnicity estimation in the cohort sweep. It is an estimate, not ground truth. |
 | `CENSUS_API_KEY` | unset | Census API key the BISG estimator needs for live race tables. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | unset | Collector URL for OpenTelemetry traces. Tracing stays off when unset. |
@@ -261,6 +261,22 @@ approval under a new id.
 **Going back.** No stored row changes. The version before this one checks its own
 form of the grant, so run that version's bootstrap before starting it.
 
+### Upgrading a cohort sweep that used the owner password
+
+Only for a deployment that runs `obligation_sweep.py`. It used to take the
+owner's login and make its own table at each run. Now:
+
+1. Set `SEALED_CHANNEL_RUNTIME_PASSWORD` to a value no other account uses, and
+   run the bootstrap. Estimates already recorded stay.
+2. Give the job `SEALED_CHANNEL_RUNTIME_USER=sealed_channel_writer` and that
+   password, and a `--ledger-dsn` with the read-only account.
+3. Take `POSTGRES_USER` and `POSTGRES_PASSWORD` away from the job, then change
+   the owner's password: the job held it.
+
+`--sealed-channel-user` and `--sealed-channel-password` now mean the restricted
+account. A job that still passes the owner's there is refused. To go back, run
+the older version: it sets the table up again with the owner's login.
+
 ### The queue
 
 A `202` from the ingress means the job is in the queue, and until the ledger has
@@ -311,7 +327,7 @@ variables above. CI installs PostgreSQL natively on the runner (so
 
 ### Provisioning the ledger database
 
-Three logins, three jobs:
+Three logins to the ledger, three jobs:
 
 - **The owner** creates the table, the append-only triggers and the restricted
   account. It can also undo all of them, so it is used for that and nothing else.
@@ -320,6 +336,10 @@ Three logins, three jobs:
 - **The read-only account** (`ICEBERG_LEDGER_READONLY_USER`, `ledger_readonly`)
   reads, and cannot add a row. The twin shipper and the customer's detector use
   it. The bootstrap makes it when `ICEBERG_LEDGER_READONLY_PASSWORD` is set.
+
+A fourth, `sealed_channel_writer`, reaches the sealed demographic table and not
+the ledger. Only a deployment that runs `obligation_sweep.py` needs it, and the
+bootstrap makes it when `SEALED_CHANNEL_RUNTIME_PASSWORD` is set.
 
 A person, or a deploy pipeline, provisions once. Nothing does it for you:
 

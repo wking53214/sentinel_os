@@ -179,12 +179,6 @@ jobs:
           SENTINEL_BISG_RESEARCH_MODE=true python -m pytest \
             Tests/test_bisg_estimator.py Tests/test_bisg_estimator_live.py -v --tb=short
 
-      - name: Summarize results
-        if: always()
-        run: |
-          sudo env "PATH=$PATH" python -m pytest . ../tools -q --tb=no \
-            --ignore=Tests/test_bisg_estimator.py --ignore=Tests/test_bisg_estimator_live.py || true
-
       - name: Lint (ruff)
         if: always()
         run: |

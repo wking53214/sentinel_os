@@ -20,6 +20,7 @@ How to read them:
 | [`APPLY_binding_precedent_first_light.md`](APPLY_binding_precedent_first_light.md) | Binding Precedent first light, with the lens floor |
 | [`APPLY_cassette_by_config.md`](APPLY_cassette_by_config.md) | Worker and API choose the cassette by configuration |
 | [`APPLY_ci_skip_guard_and_bisg_step.md`](APPLY_ci_skip_guard_and_bisg_step.md) | CI fails on an unreviewed skip, runs the BISG tests, and drops sudo -E |
+| [`APPLY_ci_speed.md`](APPLY_ci_speed.md) | The bar signer stops repeating finished work, and CI runs the suite once |
 | [`APPLY_chain_link_test_and_container_build.md`](APPLY_chain_link_test_and_container_build.md) | Chain-link test and container build check |
 | [`APPLY_checkpoint_freshness.md`](APPLY_checkpoint_freshness.md) | Checkpoint freshness takes the earlier of the keeper's and the custodian's times |
 | [`APPLY_cns_pin_docs.md`](APPLY_cns_pin_docs.md) | CNS pin in the documents matches requirements.txt |
@@ -52,6 +53,7 @@ How to read them:
 | [`APPLY_precedent_watch_only.md`](APPLY_precedent_watch_only.md) | The mortgage precedent lens, wired watch-only with placeholder values |
 | [`APPLY_refused_swap.md`](APPLY_refused_swap.md) | A refused cassette swap leaves the current cassette governing |
 | [`APPLY_other_reason.md`](APPLY_other_reason.md) | A denial reason of "Other" with nothing after it is flagged |
+| [`APPLY_sweep_login_and_reason_codes.md`](APPLY_sweep_login_and_reason_codes.md) | The cohort sweep without the owner login; a bare number or mashed keys as a denial reason |
 | [`APPLY_register_operator_secret.md`](APPLY_register_operator_secret.md) | Operator secret on the twin register route |
 | [`APPLY_registration_pinning.md`](APPLY_registration_pinning.md) | Operator-pinned customer key for replica registration |
 | [`APPLY_remove_rl_capability.md`](APPLY_remove_rl_capability.md) | Move reinforcement learning out of the kernel (DR-G4-020) |

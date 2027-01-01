@@ -153,7 +153,6 @@ $$;
 -- ============================================================================
 -- Same convention as ledger_reader (see ledger_immutability.sql): no
 -- password set inline here. scripts/bootstrap_ledger.py sets
--- ledger_reader's password from ICEBERG_LEDGER_RUNTIME_PASSWORD;
--- SealedDemographicChannel sets its own at every startup, for
--- sealed_channel_writer from SEALED_CHANNEL_PASSWORD, in
--- sealed_demographic_channel.py.
+-- ledger_reader's password from ICEBERG_LEDGER_RUNTIME_PASSWORD, and, when
+-- SEALED_CHANNEL_RUNTIME_PASSWORD is set, applies this file and sets
+-- sealed_channel_writer's from it.

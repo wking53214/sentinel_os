@@ -215,8 +215,9 @@ python scripts/twin_sync_worker.py --ledger-dsn ... --receiver-url ...
 `FACT`
 
 ```bash
+# SEALED_CHANNEL_RUNTIME_USER and SEALED_CHANNEL_RUNTIME_PASSWORD set; no owner login
 python sentinel_os/obligation_sweep.py \
-  --ledger-dsn "postgresql://iceberg:iceberg@localhost/iceberg" \
+  --ledger-dsn "postgresql://ledger_readonly:...@localhost/iceberg" \
   --receiver-url "http://twin:7001" \
   --replica-id sentinel-primary-1 \
   --domain lending:mortgage

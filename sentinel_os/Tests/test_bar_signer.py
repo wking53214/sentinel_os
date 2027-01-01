@@ -4,9 +4,11 @@ Decision rows are written through append_decision with a Binding Precedent
 entry in their hashed output, the shape the deck seals; the full harness and
 deck path is the first light (test_precedent_transparency_first_light.py).
 """
+import fcntl
 import json
 import os
 import stat
+import threading
 
 import pytest
 
@@ -720,3 +722,51 @@ def test_an_approval_sealed_consistent_but_not_binding_still_joins_the_bar(ledge
         {"status": "exception_acknowledged", "reason": "policy_bar_lowered"},
         {"status": "exception_acknowledged", "reason": "hardship", "binding": True},
         {"status": "break_unexplained", "binding": True})] == [True, True, False, False]
+
+
+def test_a_second_signer_on_the_same_state_waits_its_turn(ledger, tmp_path):
+    """Step 63: the signer holds a file lock around read, seal and record, so a
+    second process on one state directory cannot seal the same position."""
+    signer = _signer(ledger, tmp_path)
+    _decide(ledger, 1, {"x": 1, "y": 1}, "favourable")
+    fd = os.open(os.path.join(signer._dir, "signer.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    done = []
+    thread = threading.Thread(target=lambda: done.append(signer.commit(IDENTITY, roster=ROSTER)))
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)              # another holder of this signer's state
+        thread.start()
+        thread.join(1.0)
+        assert thread.is_alive() and not done, "the signer sealed while another held its state"
+    finally:
+        os.close(fd)
+    thread.join(60)
+    assert [e["seq"] for e in done] == [0]
+
+
+def test_a_kept_tree_is_used_only_for_the_opening_on_disk(ledger, tmp_path, monkeypatch):
+    signer = _signer(ledger, tmp_path)
+    signer.commit(IDENTITY, ROSTER)
+    row = _decide(ledger, 1, {"x": 2, "y": 2}, "favourable")
+    signer.commit(IDENTITY)
+    chain = signer.chain()
+    built = []
+    real = bpf.tree_levels
+    monkeypatch.setattr(bpf, "tree_levels", lambda leaves: built.append(1) or real(leaves))
+    first = signer.slip(row, IDENTITY)
+    assert len(built) == 2                       # one tree per entry
+    assert signer.slip(row, IDENTITY) == first and len(built) == 2
+    assert bpf.check_slip(first, chain, signer.pins)["verdict"] == "CLEAN"
+
+    # An opening changed on disk decides the next slip, as it did before trees were kept.
+    kept = signer._read("openings_0.json")
+    signer._write("openings_0.json", dict(kept, opening=[[b, "00" * 16] for b, _ in kept["opening"]]))
+    altered = signer.slip(row, IDENTITY)
+    assert len(built) == 3 and altered["proofs"]["0"]["salt"] == "00" * 16
+    assert bpf.check_slip(altered, chain, signer.pins)["verdict"] == "VOID"
+    signer._write("openings_0.json", kept)
+    assert signer.slip(row, IDENTITY) == first
+
+    # With no room to keep a tree, the slip is the same one.
+    monkeypatch.setattr("bar_signer.TREE_CACHE_CELLS", 0)
+    fresh = _signer(ledger, tmp_path, key=signer._priv)
+    assert fresh.slip(row, IDENTITY) == first and not fresh._trees

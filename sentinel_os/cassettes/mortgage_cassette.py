@@ -296,7 +296,11 @@ class MortgageCassette(Cassette, OutcomeObligations, InterpretationTestable):
             # 1.0.4 -> 1.0.5: governance_harness.py changed (a refused swap leaves the
             # current cassette governing), so the code hash moved. This
             # cassette's own behaviour is UNCHANGED.
-            version="1.0.5",
+            # 1.0.5 -> 1.0.6: BEHAVIOUR CHANGE. The score is rounded to two
+            # decimals before the tier cutoffs, so one mismatch plus one thin
+            # reason (0.6000000000000001, "good") now lands in the same tier as
+            # two mismatches (0.6, "poor").
+            version="1.0.6",
             description="Residential mortgage lending",
             domain="mortgage",
         )
@@ -487,7 +491,9 @@ class MortgageCassette(Cassette, OutcomeObligations, InterpretationTestable):
         # explain (requested_recorded's own factor above already covers
         # the unverifiable case when requested was empty).
 
-        score = max(0.0, min(1.0, score))
+        # Rounded so that equal scores reached by different penalties cannot
+        # fall on different sides of a tier cutoff.
+        score = round(max(0.0, min(1.0, score)), 2)
 
         if score > 0.80:
             tier = "excellent"
