@@ -13,6 +13,7 @@ How to read them:
 
 | Note | What it records |
 |---|---|
+| [`APPLY_action_custody.md`](APPLY_action_custody.md) | Custody of actions decided by an action gate (observe-perceive) |
 | [`APPLY_always_named_kinds.md`](APPLY_always_named_kinds.md) | An approval or other always-named row that names no one is reported |
 | [`APPLY_authorized_by_attestation.md`](APPLY_authorized_by_attestation.md) | Keyed attestation for `authorized_by` |
 | [`APPLY_binding_precedent_counterparty.md`](APPLY_binding_precedent_counterparty.md) | Binding Precedent pools scoped to a counterparty |

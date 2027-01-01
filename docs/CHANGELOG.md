@@ -8,6 +8,11 @@ full detail; this is the skim version.
 
 ## 2027-01-01
 
+- **Actions decided by observe-perceive can be handed over for custody.** A new rule pack,
+  `governed_action`, holds what was approved or refused against an effect log kept by the system that
+  was acted on, and its lens records every case. `tools/compare_action_log.py` names a gate's log that
+  was rewritten or shortened after the handoff. Compose passes `SENTINEL_CASSETTE` to the worker; unset,
+  it stays `mortgage`. No other rule pack's label moved. Delivery record: `APPLY_action_custody.md`.
 - **The writer no longer holds the database owner's login.** The worker, the twin shipper and the
   ledger commands open the ledger with the restricted account only. A person sets the database up
   once with `scripts/bootstrap_ledger.py`, and again after an upgrade. In production the ledger

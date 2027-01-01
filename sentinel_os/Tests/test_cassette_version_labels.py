@@ -24,6 +24,7 @@ from cassette_forensics import compute_cassette_code_hash
 from cassette_loader import CassetteLoader
 from cassette_schema import cassette_version_of
 from regulatory_cassette_interface import regulatory_cassette_version_of
+from regulatory_cassettes.action_custody import ActionCustodyLens
 from regulatory_cassettes.cfpb_reg_b import CFPBRegBLens
 
 # cassette_version (domain:name:version) -> cassette_code_hash
@@ -31,12 +32,14 @@ RECORDED_CODE_HASHES = {
     "mortgage:mortgage-v1:1.0.5": "df18e58e91e6ec99829652e61540cdf2988598cc78bb86a5ca83b8693c282ec3",
     "ivr:standard-ivr:2.0.13": "c7a24fdcd81b7f123f16ab79b8d30732df5d3c3845bf1bc1066dc8c396fd6e96",
     "banking:banking-v1:2.0.9": "c940d93420745a8905845018ab2e4530dd3c6230362b4191245b93b2f10dc5ff",
+    "governed_action:governed-action-v1:1.0.0": "0445750ae1cc8169b7db560ad8ae939f8c066ab3718b43789e67bfe80f83e295",
 }
 
 # The same promise for the lens this repo ships with a label of its own. The
 # Binding Precedent lens has none: whoever configures it names its version.
 RECORDED_LENS_CODE_HASHES = {
     "regulatory:cfpb-ecoa-reg-b:1.0.3": "d1b660b2150fe5b4db3ee6e174a294f7f9750652d9d17a654f249bd08d6eb3d5",
+    "regulatory:action-custody:1.0.0": "a4a66b64662fbe11ca48ffe744b113632dd7be2687b3bc0dabb7c310f72db1d9",
 }
 
 _CASSETTE_DIR = Path(__file__).resolve().parent.parent / "cassettes"
@@ -68,8 +71,8 @@ def test_the_code_hash_has_not_moved_under_its_label(name):
 
 
 def test_the_shipped_lens_label_names_one_code_hash():
-    lens = CFPBRegBLens()
-    assert {regulatory_cassette_version_of(lens): compute_cassette_code_hash(lens)} \
+    assert {regulatory_cassette_version_of(lens): compute_cassette_code_hash(lens)
+            for lens in (CFPBRegBLens(), ActionCustodyLens())} \
         == RECORDED_LENS_CODE_HASHES, (
             "the shipped lens's code hash moved. Give it a new default version, say why "
             "beside it, and record the new label and hash here.")

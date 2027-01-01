@@ -160,6 +160,8 @@ services:
       # The repo's production switch, also the image default. With it the
       # ledger refuses to start without the head anchor set below.
       FORTRESS_ENV: production
+      # The rule pack this worker governs with (cassettes/<name>_cassette.py).
+      SENTINEL_CASSETTE: ${SENTINEL_CASSETTE:-mortgage}
       SENTINEL_REDIS_URL: redis://redis:6379/0
       SENTINEL_QUEUE_ID: v12
       POSTGRES_HOST: ledger

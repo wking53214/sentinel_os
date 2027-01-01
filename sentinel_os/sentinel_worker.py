@@ -204,6 +204,20 @@ def _precedent_spec_from_env():
     return load_spec(rulebook, roster)
 
 
+def _require_every_decision_recorded(cassette, deck) -> None:
+    """Refuse to start when the cassette needs every case on the record and the
+    deck would not write one below the governance trigger: the sender would be
+    told a case is done while nothing was kept (SENTINEL_REGULATORY_LENS=none,
+    or another lens, causes this)."""
+    if getattr(cassette, "RECORDS_EVERY_DECISION", False) is not True:
+        return
+    if deck is None or not deck.records_every_decision():
+        raise RuntimeError(
+            f"cassette {cassette.get_config().name!r} requires a lens that records every "
+            f"decision; unset SENTINEL_REGULATORY_LENS or set it to "
+            f"{getattr(cassette, 'DEFAULT_REGULATORY_LENS', None)!r}")
+
+
 def _service_label(domain: str) -> str:
     """This program's name on the rows it signs: a service, not a person."""
     return f"sentinel_worker:{domain}"
@@ -954,6 +968,7 @@ def main() -> None:
         governance_harness.regulatory_deck = _regulatory_deck_from_env(
             governance_harness.ledger, lens_name, cassette.get_config().domain,
             precedent_spec=precedent_spec)
+    _require_every_decision_recorded(cassette, governance_harness.regulatory_deck)
     # require_events=True, hardcoded like require_cassette_binding above: a job without
     # observed events is refused, not recorded as an unattested episode.
     harness = GovernanceHarnessJobAdapter(governance_harness, require_events=True)
