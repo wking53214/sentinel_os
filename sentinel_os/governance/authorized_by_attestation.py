@@ -497,8 +497,8 @@ def signet_key_id(sig: Any) -> Optional[str]:
 def signet_key_of_row(row: Dict[str, Any], verifier: SignetVerifier, content_prehash: str) -> Optional[str]:
     """The listed SIGNET key this row's signature holds under, revoked or not."""
     return verifier.row_key(str(row.get(SIGNATURE_FIELD))[len(_ENVELOPE_TAG_V4) + 1:], signet_row_payload(
-        verifier.row_label, row.get("authorized_by"), row.get("previous_hash"), row.get("record_kind"),
-        content_prehash))
+        verifier.label_of(row.get("record_kind")), row.get("authorized_by"), row.get("previous_hash"),
+        row.get("record_kind"), content_prehash), row.get("record_kind"))
 
 
 def signed_by_signet(sig: Any) -> bool:
@@ -543,7 +543,8 @@ def sign_authorized_by(authorized_by: Optional[str], previous_hash: Optional[str
             raise ValueError("a row signed by SIGNET is signed over its content: "
                              "no content pre-hash was given")
         return f"{_ENVELOPE_TAG_V4}." + key.sign_row(signet_row_payload(
-            key.verifier.row_label, authorized_by, previous_hash, record_kind, content_prehash))
+            key.verifier.label_of(record_kind), authorized_by, previous_hash, record_kind, content_prehash),
+            record_kind)
     if content_prehash:
         digest = _hmac_hex(bytes(key), _payload_v3(
             authorized_by, previous_hash, record_kind, content_prehash))
@@ -630,8 +631,8 @@ def verify_authorized_by_signature(row: Dict[str, Any],
                     "abv4 signature covers the row content, but no content "
                     "pre-hash was given to check it against")
         held, why = ks.signet.status(
-            ks.signet.row_purpose, str(sig)[len(_ENVELOPE_TAG_V4) + 1:],
-            signet_row_payload(ks.signet.row_label, authorized_by, row.get("previous_hash"),
+            ks.signet.purpose_of(row.get("record_kind")), str(sig)[len(_ENVELOPE_TAG_V4) + 1:],
+            signet_row_payload(ks.signet.label_of(row.get("record_kind")), authorized_by, row.get("previous_hash"),
                                row.get("record_kind"), content_prehash))
         return ({True: STATUS_OK, False: STATUS_INVALID, None: STATUS_UNKNOWN_KEY}[held],
                 why or None)

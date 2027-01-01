@@ -215,6 +215,14 @@ ALWAYS_NAMED_KINDS: tuple = (
     EVIDENCE_ATTESTATION_RECORD_KIND,
 ) + BAR_RECORD_KINDS
 
+#: What a named person did, and no automated writer records: a reviewer's
+#: answer, a correction, a reviewer struck off, a floor moved. Where SIGNET's
+#: registry lists a purpose for them, each is signed for that purpose alone
+#: (governance/signet_attestation.py).
+PERSON_RECORD_KINDS: tuple = (
+    "human_selection", "decision_supersession", REVIEWER_REVOCATION_RECORD_KIND, FLOOR_POLICY_RECORD_KIND,
+)
+
 CONTRACT_CANONICAL_FIELDS: Dict[str, tuple] = {
     # Data arrived under a contract. Starts the retention clock.
     "contract_ingest": ("counterparty", "ingest_id", "data_scope",

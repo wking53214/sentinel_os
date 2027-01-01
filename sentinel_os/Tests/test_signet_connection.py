@@ -899,3 +899,159 @@ def test_a_new_ledger_has_room_for_more_rows_than_anybody_can_use_up(world):  # 
                           "WHERE attrelid = 'ledger_entries'::regclass AND attname IN ('id', 'supersedes_id')"))
     assert types == {"id": "bigint", "supersedes_id": "bigint"}
     assert world[1]("SELECT seqmax FROM pg_sequence WHERE seqrelid = 'ledger_entries_id_seq'::regclass")[0][0] == 2 ** 63 - 1
+
+
+# -- what a person did is signed apart -----------------------------------------------------------
+
+PERSON = "sentinel-ledger-person"
+
+
+class _Apart(Signet):
+    """A signer with a third purpose, for a person's acts. `workers` may not use it."""
+
+    def __init__(self, root, person=True):
+        self.person, self.person_key = person, "person-1"
+        super().__init__(root)
+
+    def configure(self, **kwargs):
+        super().configure(**kwargs)
+        if not (self.keys / f"{self.person_key}.key").exists():
+            generate(self.keys, self.person_key)
+        config = json.loads(self.config.read_text())
+        config["purposes"][PERSON] = {
+            "key_id": self.person_key, "label": f"{PERSON}/1 {self.ledger}\n",
+            "allowed_uids": [self.uid if self.person else self.uid + 1]}
+        self.config.write_text(json.dumps(config))
+
+    def may_sign_for_people(self, allowed):
+        self.stop()
+        self.person = allowed
+        self.configure()
+        self.start()
+
+
+@pytest.fixture
+def apart(tmp_path, world, monkeypatch):  # noqa: F811
+    box = _Apart(tmp_path / "apart").start()
+    _use(monkeypatch, box)
+    yield box
+    box.stop()
+
+
+def _acts(ledger, row):
+    """Each way to record what a person did."""
+    return {"human_selection": lambda: ledger.record_human_selection(row["current_hash"], "override", "Dana", "why"),
+            "reviewer_revocation": lambda: ledger.record_reviewer_revocation("lens", "ab" * 32, "Dana"),
+            "floor_policy": lambda: ledger.record_floor_policy("lens", "enforced", "Dana"),
+            "decision_supersession": lambda: ledger.supersede_decision(
+                row["id"], "Dana", "wrong income", {"outcome": "approved"})}
+
+
+def test_the_table_of_acts_is_whole():
+    from canonical_fields import PERSON_RECORD_KINDS
+    assert set(_acts(None, None)) == set(PERSON_RECORD_KINDS)
+
+
+def test_the_worker_cannot_record_what_a_person_did(world, harness, apart):  # noqa: F811
+    """EXECUTED before this purpose: the worker's account recorded an approval by "Dana" and every check passed."""
+    started = harness()
+    _decide(started, "S-1")
+    row = [r for r in _rows(world[1]) if r["record_kind"] == "governance_decision"][0]
+    apart.may_sign_for_people(False)
+    before = len(_rows(world[1]))
+    for kind, act in _acts(started.ledger, row).items():
+        with pytest.raises(sa.SignerUnavailable) as caught:
+            act()
+        assert caught.value.refused, kind
+    assert len(_rows(world[1])) == before
+    _decide(started, "S-2")                                     # its own work goes on
+
+
+def test_a_persons_acts_hold_and_every_checker_agrees(world, harness, apart):  # noqa: F811
+    _, run, anchor = world
+    started = harness()
+    _decide(started, "S-1")
+    row = [r for r in _rows(run) if r["record_kind"] == "governance_decision"][0]
+    for act in _acts(started.ledger, row).values():
+        act()
+    _decide(started, "S-2")
+    rows = _rows(run)
+    assert started.ledger.verify_chain(mode="audit")["violations"] == []
+    assert tc.verify_rows(rows, _keys()) is None
+    assert verify_receipts.verify(rows, tc.read_head_anchor(str(anchor)), _keys())[1:3] == (None, None)
+    assert len(apart.signed(PERSON)) == 4
+    cursor = started.ledger.pool.getconn().cursor()
+    assert {answer for answer, _ in RowJudge(_keys()).judge(cursor, rows).values()} == {COUNTED}
+
+
+@pytest.mark.parametrize("kind, purpose", [("human_selection", ROW), ("governance_decision", PERSON)])
+def test_a_signature_for_the_other_purpose_does_not_hold(world, harness, apart, kind, purpose):  # noqa: F811
+    """A taken-over worker signs the bytes itself and adds the row with its database login. The web entrance,
+    taken over, can do the same and cannot make a decision."""
+    started = harness()
+    _decide(started, "S-1")
+    started.ledger.record_human_selection(_rows(world[1])[-1]["current_hash"], "concur", "Dana", "why")
+    rows = _rows(world[1])
+    row = dict([r for r in rows if r["record_kind"] == kind][0], previous_hash=rows[-1]["current_hash"])
+    if kind == "governance_decision":
+        row["input_data"] = {**row["input_data"], "episode_id": "S-2"}
+        row["subject_digest"] = subject_digest(row["input_data"])
+    verifier = att.attestation_key().verifier
+    for label in {verifier.row_label, f"{PERSON}/1 {apart.ledger}\n".encode()}:
+        if not label.startswith(purpose.encode()):
+            continue
+        row["authorized_by_sig"] = "abv4." + att.attestation_key()._ask(purpose, att.signet_row_payload(
+            label, row["authorized_by"], row["previous_hash"], kind, tc.content_prehash_of(row)))
+    row["current_hash"] = tc.recompute_current_hash(row)
+    _insert(world[1], row)
+    row_id = _rows(world[1])[-1]["id"]
+    whole = _rows(world[1])
+    assert "needs" in tc.verify_rows(whole, _keys())[2] and tc.verify_rows(whole, _keys())[0] == row_id
+    found = started.ledger.verify_chain(mode="audit")["violations"]
+    assert len(found) == 1 and found[0].startswith(f"Entry {row_id}:")
+    cursor = started.ledger.pool.getconn().cursor()
+    assert RowJudge(_keys()).judge(cursor, [row_id])[row_id][0] == NOT_OURS
+
+
+def test_each_purpose_changes_its_key_without_the_other(world, harness, apart):  # noqa: F811
+    started = harness()
+
+    def both(name):
+        _decide(started, name)
+        row = [r for r in _rows(world[1]) if r["record_kind"] == "governance_decision"][-1]
+        started.ledger.record_human_selection(row["current_hash"], "concur", "Dana", "why")
+    both("S-1")
+    for n, change in enumerate(("person", "row"), 2):
+        apart.stop()
+        previous = apart.registry
+        if change == "person":
+            apart.person_key = "person-2"
+            apart.configure()
+        else:
+            generate(apart.keys, "row-2")
+            apart.configure(row_key="row-2")
+        new = apart.publish("--previous", str(previous), "--root-key", apart.public["root.1"])
+        os.replace(new, previous)
+        apart.registry = previous
+        apart.start()
+        both(f"S-{n}")
+    assert started.ledger.verify_chain(mode="audit")["violations"] == []
+    assert tc.verify_rows(_rows(world[1]), _keys()) is None
+
+
+def test_the_comparison_lists_one_purpose_at_a_time(world, harness, apart, tmp_path, monkeypatch, capsys):  # noqa: F811
+    started = harness()
+    _decide(started, "S-1")
+    started.ledger.record_human_selection(_rows(world[1])[-1]["current_hash"], "concur", "Dana", "why")
+    export = tmp_path / "export.json"
+    monkeypatch.setenv("POSTGRES_DB", world[0].dbname)
+    monkeypatch.setattr(sys, "argv", ["export_ledger.py", "--out", str(export)])
+    from scripts import export_ledger
+    export_ledger.main()
+    capsys.readouterr()
+    for purpose, more in ((ROW, []), (PERSON, ["--purpose", PERSON])):
+        assert signed_digests.main(["--export", str(export), *more]) == 0
+        out = capsys.readouterr()
+        assert [line.split()[0] for line in out.out.splitlines()] == apart.signed(purpose)
+        assert "signed for" in out.err
+    assert signed_digests.main(["--export", str(export), "--purpose", HEAD]) == 2

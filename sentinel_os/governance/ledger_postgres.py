@@ -2283,12 +2283,14 @@ class PostgreSQLLedger:
             [row for row in rows if verdicts[row["id"]][0] != UNKNOWN_KEY
              or (not certain and _fields(row["data"]).get("level") != LEVEL_REPORT)], floor)
 
-    def _refuse_replaced_key(self, cursor, key: SignetKey) -> None:
+    def _refuse_replaced_key(self, cursor, key: SignetKey, record_kind: str) -> None:
         """No checker counts a row signed with a key another had replaced by
         then, so none is written. Raises SignerUnavailable, refused."""
         firsts = self._judge().signet_firsts(cursor)
-        current = key.verifier.registry.current(key.verifier.row_purpose).key_id
-        later = {first: other for other, first in firsts.items() if first > firsts.get(current, first)}
+        purpose = key.verifier.purpose_of(record_kind)
+        current = key.current_key_id(purpose)
+        later = {first: other for other, first in firsts.items()
+                 if first > firsts.get(current, first) and key.verifier.key_purpose(other) == purpose}
         if later:
             raise SignerUnavailable(
                 f"SIGNET signs rows with key {current}, which {later[min(later)]} replaced on this ledger at "
@@ -2325,7 +2327,7 @@ class PostgreSQLLedger:
         if content_prehash is None and entry is not None:
             content_prehash = _content_prehash(entry)
         if authorized_by and isinstance(key, SignetKey):
-            self._refuse_replaced_key(cursor, key)
+            self._refuse_replaced_key(cursor, key, record_kind)
         sig = sign_authorized_by(authorized_by, previous_hash, record_kind,
                                  key, content_prehash)
         if authorized_by and enforcement_required() and not sig:
