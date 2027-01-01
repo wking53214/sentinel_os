@@ -20,6 +20,7 @@ How to read them:
 | [`APPLY_binding_precedent_first_light.md`](APPLY_binding_precedent_first_light.md) | Binding Precedent first light, with the lens floor |
 | [`APPLY_cassette_by_config.md`](APPLY_cassette_by_config.md) | Worker and API choose the cassette by configuration |
 | [`APPLY_ci_skip_guard_and_bisg_step.md`](APPLY_ci_skip_guard_and_bisg_step.md) | CI fails on an unreviewed skip, runs the BISG tests, and drops sudo -E |
+| [`APPLY_ci_speed.md`](APPLY_ci_speed.md) | The bar signer stops repeating finished work, and CI runs the suite once |
 | [`APPLY_chain_link_test_and_container_build.md`](APPLY_chain_link_test_and_container_build.md) | Chain-link test and container build check |
 | [`APPLY_checkpoint_freshness.md`](APPLY_checkpoint_freshness.md) | Checkpoint freshness takes the earlier of the keeper's and the custodian's times |
 | [`APPLY_cns_pin_docs.md`](APPLY_cns_pin_docs.md) | CNS pin in the documents matches requirements.txt |

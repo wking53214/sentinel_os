@@ -8,6 +8,10 @@ full detail; this is the skim version.
 
 ## 2027-01-01
 
+- **CI runs the suite once, and the bar signer no longer repeats finished work.** The signer keeps each
+  chain entry's hash tree, and a signature already checked over the same bytes and key is not checked
+  again. No check, slip or verdict changes. The `Summarize results` step, which ran every test a second
+  time, is gone. Delivery record: `APPLY_ci_speed.md`.
 - **Actions decided by observe-perceive can be handed over for custody.** A new rule pack,
   `governed_action`, holds what was approved or refused against an effect log kept by the system that
   was acted on, and its lens records every case. `tools/compare_action_log.py` names a gate's log that
