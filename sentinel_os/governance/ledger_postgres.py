@@ -76,9 +76,11 @@ from .authorized_by_attestation import (
 )
 from dataclasses import dataclass
 from pathlib import Path
+from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from psycopg2.pool import SimpleConnectionPool
 import psycopg2.errors
+import psycopg2.extras
 
 _log = logging.getLogger(__name__)
 
@@ -121,6 +123,32 @@ def _checked_signature(row: Dict[str, Any], keys: Any) -> Tuple[str, Optional[st
         return verify_row_attestation(row, keys)
     except Exception as exc:
         return _ATT_STATUS_INVALID, f"it cannot be read ({type(exc).__name__})"
+
+
+def _readable_json(text: str) -> Any:
+    """json.loads, except that text it cannot take (a number thousands of digits
+    long, nesting too deep) is read as a list that says so. Raising here would
+    happen while rows are being fetched, so one such row would stop every read
+    it is part of. As a list it is a finding about that row: no writer stores
+    one there, and its hash does not recompute."""
+    try:
+        return json.loads(text)
+    except (ValueError, RecursionError) as exc:
+        return [f"JSON this program cannot read ({type(exc).__name__})"]
+
+
+psycopg2.extras.register_default_json(globally=True, loads=_readable_json)
+psycopg2.extras.register_default_jsonb(globally=True, loads=_readable_json)
+
+
+def _arrived_at(row: Dict[str, Any]) -> datetime:
+    """When a contract_ingest row says its data arrived. ValueError where that is
+    no date, or one that has not come yet or is out of reach of date arithmetic."""
+    stated = datetime.fromisoformat(str(row["data"].get("received_at")).replace("Z", "+00:00"))
+    stated = stated if stated.tzinfo else stated.replace(tzinfo=timezone.utc)
+    if not 1900 <= stated.year <= 9000 or stated > datetime.now(timezone.utc):
+        raise ValueError(f"it says the data arrived at {stated.isoformat()}")
+    return stated
 
 
 #: The one way a governance decision may reach the ledger without the episode
@@ -797,13 +825,13 @@ class PostgreSQLLedger:
         cursor.execute("SELECT to_regclass('public.ledger_entries') IS NULL")
         if cursor.fetchone()[0]:
             return ["there is no ledger_entries table"]
-        # INSERT is asked of every column but id, which no writer may choose.
+        # INSERT is asked of every column but id and timestamp, which no writer may choose.
         cursor.execute("""
             SELECT 'SELECT' WHERE NOT has_table_privilege('public.ledger_entries', 'SELECT')
             UNION ALL
             SELECT 'INSERT' WHERE NOT %s AND EXISTS (
                 SELECT 1 FROM pg_attribute WHERE attrelid = 'public.ledger_entries'::regclass
-                   AND attnum > 0 AND NOT attisdropped AND attname <> 'id'
+                   AND attnum > 0 AND NOT attisdropped AND attname NOT IN ('id', 'timestamp')
                    AND NOT has_column_privilege(attrelid, attnum, 'INSERT'))
         """, (self._read_only,))
         gaps = [f"it may not {row[0]} on ledger_entries (an account other than "
@@ -827,10 +855,11 @@ class PostgreSQLLedger:
                              AND attname = 'id' AND (atthasdef OR attidentity <> ''))
         """)
         usable, numbered = cursor.fetchone()
-        cursor.execute("SELECT has_column_privilege('public.ledger_entries', 'id', 'INSERT')")
+        cursor.execute("SELECT has_column_privilege('public.ledger_entries', 'id', 'INSERT') "
+                       "OR has_column_privilege('public.ledger_entries', 'timestamp', 'INSERT')")
         if cursor.fetchone()[0]:
-            gaps.append("it may choose the number of a row, so it could add one in front of "
-                        "rows already there (provisioning takes that from ledger_reader; take "
+            gaps.append("it may choose the number of a row or its time, so it could add one in "
+                        "front of rows already there, or one no program can read (provisioning takes that from ledger_reader; take "
                         "INSERT on the whole table from any other account that was given it)")
         if not usable:
             gaps.append("it may not use the sequence that numbers the rows")
@@ -1358,10 +1387,10 @@ class PostgreSQLLedger:
         grants = {row[0] for row in cursor.fetchall()}
         if grants != {"SELECT"}:
             return False
-        # INSERT is granted by column: every one but the row's number.
+        # INSERT is granted by column: every one but the row's number and time.
         cursor.execute("""
             SELECT bool_and(has_column_privilege('ledger_reader', attrelid, attnum, 'INSERT')
-                            = (attname <> 'id'))
+                            = (attname NOT IN ('id', 'timestamp')))
             FROM pg_attribute WHERE attrelid = 'public.ledger_entries'::regclass
               AND attnum > 0 AND NOT attisdropped
         """)
@@ -4067,8 +4096,9 @@ class PostgreSQLLedger:
         way: it may be ours, rotated out and not listed. The same goes for an
         unsigned row after a marker signed by such a key and before one this
         ledger can check. Such a row never takes a duty away (data was deleted,
-        or may leave) and may add one: data left, or data arrived that no other
-        row says arrived, since a second arrival would replace the first. A
+        or may leave) and may add one: data left, or data arrived that no row
+        this ledger vouches for says arrived. Of several such arrivals of one
+        record the earliest counts, so a false one cannot restart the clock. A
         revocation like that still takes its approval with it, because leaving
         out a real one would let data go. A new approval gets past a false one.
         """
@@ -4113,12 +4143,20 @@ class PostgreSQLLedger:
                    if row["record_kind"] == "contract_ingest"}
         kept = [row for row in vouched if row["record_kind"] != "contract_approval"
                 or named(row, "approval_id") not in withdrawn][:limit]
-        for row, why in unproven:
-            if row["record_kind"] == "contract_ingest":
-                if named(row, "ingest_id") in arrived:
-                    left_out(row, why)
+        arrivals: Dict[str, Tuple[datetime, int]] = {}
+        for row, _ in unproven:
+            if row["record_kind"] == "contract_ingest" and named(row, "ingest_id") not in arrived:
+                try:
+                    stated = (_arrived_at(row), row["id"])
+                except (ValueError, OverflowError):
                     continue
-                arrived.add(named(row, "ingest_id"))
+                ingest_id = named(row, "ingest_id")
+                arrivals[ingest_id] = min(stated, arrivals.get(ingest_id, stated))
+        counted = {row_id for _, row_id in arrivals.values()}
+        for row, why in unproven:
+            if row["record_kind"] == "contract_ingest" and row["id"] not in counted:
+                left_out(row, why)
+                continue
             _log.error("SECURITY: %s row %s is not proven (%s) and is counted only because it "
                        "adds a duty; run verify_chain", row["record_kind"], row["id"], why)
             kept.append(row)
@@ -5222,7 +5260,8 @@ class PostgreSQLLedger:
             resealed = []
             for r in rows:
                 if r[1] == ANCHOR_RESEAL_RECORD_KIND:
-                    body = self._as_json(r[9]) or {}
+                    body = self._as_json(r[9])
+                    body = body if isinstance(body, dict) else {}
                     resealed.append(
                         f"Entry {r[0]}: RESEALED (accepted by {r[17]}: {body.get('why')}; "
                         f"at the time: {body.get('found')})")

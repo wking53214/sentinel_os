@@ -311,6 +311,17 @@ def test_the_writer_cannot_choose_the_number_of_a_row(db, number):
     assert run("SELECT COUNT(*) FROM ledger_entries WHERE reason = 'x'") == [(0,)]
 
 
+def test_the_writer_cannot_choose_the_time_of_a_row(db):
+    """PostgreSQL stores dates Python cannot read, and then nothing could read that row back."""
+    name, run = db
+    _open(name).close()
+    conn = _writer(name)
+    with pytest.raises(psycopg2.errors.InsufficientPrivilege):
+        conn.cursor().execute("INSERT INTO ledger_entries (timestamp, reason, previous_hash, current_hash) "
+                              "VALUES ('20000-01-01', 'x', 'y', 'z')")
+    conn.close()
+
+
 def test_a_database_that_still_lets_the_writer_choose_is_refused_until_provisioned(db):
     """What the version before this one left behind."""
     name, run = db

@@ -15,7 +15,7 @@ because those rows cannot say, and one that follows no decision is named.
 
 This reads the lists and does not check the signatures on them. A false
 decision that lists a false event is found as a false decision: verify_chain
-fails it as UNATTESTED.
+fails it as UNATTESTED, once the worker has written its decision_attestation row.
 
 A report, never a violation: verify_chain names each such row under
 "unlisted". It says the row was added outside a decision. It does not say

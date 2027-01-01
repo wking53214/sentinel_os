@@ -32,6 +32,7 @@ from contract_egress import EgressRequest, request_egress
 from contract_retention import sweep
 from governance import authorized_by_attestation as att
 from governance.ledger_postgres import EVIDENCE_SERVICE
+from witness_checks import check_rows
 
 KEY, OTHER = _KEY.encode(), b"a-key-this-ledger-does-not-list"
 NOW = datetime.now(timezone.utc)
@@ -291,6 +292,54 @@ def test_a_key_dropped_from_the_settings_does_not_bring_a_forged_row_back(world,
     if listed:
         monkeypatch.setenv(att.ENV_KEYS_PREVIOUS, KEY.decode())
     assert _retention(world[0]()) == "overdue"
+
+
+@pytest.mark.parametrize("received_at", [
+    "9999-12-31T00:00:00+00:00", "0001-01-01T00:00:00+14:00", "2999-01-01", "no date", None, 5])
+def test_an_arrival_with_an_impossible_date_does_not_stop_the_report(world, received_at):  # noqa: F811
+    ledger = world[0]()
+    ledger.record_contract_ingest("c:1", WHO, "ING-1", "records", _ago(200))
+    _forge(world, "contract_ingest", {"counterparty": WHO, "ingest_id": "FALSE", "received_at": received_at},
+           key=OTHER)
+    assert _retention(ledger) == "overdue"
+
+
+def test_a_false_arrival_planted_early_does_not_win_when_the_key_is_dropped(world, monkeypatch):  # noqa: F811
+    """Then neither row can be checked, and the earlier date is the one that hides nothing."""
+    ledger = world[0]()
+    _forge(world, "contract_ingest", {"counterparty": WHO, "ingest_id": "ING-1", "received_at": _ago(1)},
+           key=OTHER)
+    ledger.record_contract_ingest("c:1", WHO, "ING-1", "records", _ago(200))
+    monkeypatch.delenv(tc.HEAD_ANCHOR_ENV)
+    monkeypatch.setenv(att.ENV_KEY, "the-key-after-the-change")
+    assert _retention(world[0]()) == "overdue"
+
+
+@pytest.mark.parametrize("unreadable", [
+    pytest.param("9" * 5000, id="long-number"), pytest.param("[" * 5000 + "]" * 5000, id="deep")])
+@pytest.mark.parametrize("column", ["data", "input_data", "decision_output", "policy_parameters",
+                                    "cassette_snapshot", "ai_cost"])
+def test_json_python_cannot_read_is_a_finding_and_stops_nothing(world, column, unreadable):  # noqa: F811
+    open_ledger, run, _ = world
+    ledger = open_ledger()
+    ledger.record_contract_ingest("c:1", WHO, "ING-1", "records", _ago(200))
+    kinds = (*SIGNED_EVIDENCE_KINDS, EVIDENCE_ATTESTATION_RECORD_KIND, "governance_decision",
+             "observed_event", "floor_policy", "human_selection", "anchor_reseal", None)
+    conn = psycopg2.connect(**{**PG_CONFIG, "dbname": open_ledger.dbname,
+                               "user": os.environ["ICEBERG_LEDGER_RUNTIME_USER"],
+                               "password": os.environ["ICEBERG_LEDGER_RUNTIME_PASSWORD"]})
+    body = f'{{"counterparty": "{WHO}", "ingest_id": "ING-1", "n": {unreadable}}}'
+    for n, kind in enumerate(kinds):
+        conn.cursor().execute(
+            f"INSERT INTO ledger_entries (action_type, node, record_kind, {column}, previous_hash, current_hash) "
+            "VALUES ('x', 'n', %s, %s, %s, %s)",
+            (kind, body, _rows(run)[-1]["current_hash"], f"{n:064d}"))
+        conn.commit()
+    conn.close()
+    assert _retention(ledger) == "overdue"
+    assert len(ledger.verify_chain(mode="audit")["violations"]) >= len(kinds)
+    assert tc.verify_rows(_rows(run), KEY)[1] in (tc.VIOLATION_TAMPERED, tc.VIOLATION_UNATTESTED)
+    check_rows(_rows(run))
 
 
 NOT_ASCII = f"abv3.{att.key_fingerprint(KEY)}.\u00e9"
