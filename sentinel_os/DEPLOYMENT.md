@@ -24,6 +24,10 @@
 | `ICEBERG_LEDGER_ATTESTATION_KEYS_RETIRED` / `..._RETIRED_FILE` | unset | Keys the operator has deliberately stopped trusting (suspected compromise / policy sunset). Rows they signed verify as `retired_key`, which is a `verify_chain` violation only under enforcement. |
 | `ICEBERG_LEDGER_ATTESTATION_DEV_OVERRIDE` | unset | Dev-only. When truthy, attestation is not enforced: the ledger starts without a key, accountable claims are written unsigned, no `attestation_policy` marker is appended, and a loud warning is printed at startup. With `FORTRESS_ENV=production` the ledger refuses to start with it set, and the attestation check ignores it. |
 | `ICEBERG_LEDGER_REQUIRE_ATTESTATION` | (on) | Kept for compatibility. Enforcement is on by default: an unsigned `authorized_by` claim is refused, the ledger refuses to start without a signing key, a `retired_key` row is a `verify_chain` violation. A falsy value is ignored (with a warning); only the override above switches enforcement off. |
+| `ICEBERG_LEDGER_SIGNET_REGISTRY` / `ICEBERG_LEDGER_SIGNET_ROOT_KEY` | unset | SIGNET's signed registry file, and the root public key (64 hex) it is checked with. Enough to check rows SIGNET signed; cannot sign. Get the root key apart from the file. See "Signing through SIGNET". |
+| `ICEBERG_LEDGER_SIGNET_SOCKET` / `ICEBERG_LEDGER_SIGNET_UID` | unset | Writers only. SIGNET's socket, and the account number it runs as. Setting the socket turns signing through SIGNET on, and `ICEBERG_LEDGER_ATTESTATION_KEY` must then be gone. |
+| `ICEBERG_LEDGER_SIGNET_MIN_VERSION` | `1` | Refuse a registry older than this version. Raise it when a key is revoked. |
+| `ICEBERG_LEDGER_SIGNET_ROW_PURPOSE` / `ICEBERG_LEDGER_SIGNET_HEAD_PURPOSE` | `sentinel-ledger-row` / `sentinel-ledger-head` | Only for a registry that serves several ledgers. |
 | `ICEBERG_LEDGER_ANCHOR_PATH` | unset | Where the ledger seals its head hash and row count after every append (TACK Layer 5). Outside the database, on a path the ledger service cannot reach; the compose profile mounts it on the worker only. Verified writable at boot when set. The writer compares the file with the ledger at every start and before every new seal; when they disagree it leaves the file alone and stops (see "When the ledger and its anchor disagree"). One path per ledger: never point two environments at the same file. **Required** when `FORTRESS_ENV=production`: the ledger refuses to start without it, because with no anchor an emptied ledger verifies OK. Deleting the rows and the anchor file together is still not caught; that needs an anchor kept off the host. |
 | `TWIN_CUSTOMER_KEYS_FILE` | unset | Path to a JSON object that maps each twin replica id to its customer's Ed25519 public key (base64). Only ids listed here can register with the twin receiver. Unset, missing, unreadable or malformed means every registration is refused. Reread on every registration, so adding a customer needs no restart. |
 | `TWIN_RECEIVER_REGISTRATION_SECRET` | unset | Operator secret sent as a Bearer token on `POST /replica/{id}/register`. Unset refuses every registration with 503; a wrong token gets 401. Generate a long random value (for example `openssl rand -hex 32`) and keep it out of source control. |
@@ -534,6 +538,58 @@ automatic partitioning or archival of old entries yet; for high-volume
 deployments, plan table partitioning by time or `id` range before the table
 gets large enough that `verify_chain()` (a full-table recomputation) becomes
 slow.
+
+## Signing through SIGNET (optional)
+
+By default the writer holds the key that signs the ledger, so whoever takes the writer over can sign as it. SIGNET
+(https://github.com/wking53214/SIGNET) is a separate program that holds the key instead and keeps its own log of every
+signature. `governance/signet_attestation.py` is the connection.
+
+**Before you switch.** It is one way. After the first row SIGNET signs, a row signed with the shared key is
+`UNATTESTED`, even with a correct signature. `docker-compose.yml` does not set SIGNET up: its worker still requires
+`ICEBERG_LEDGER_ATTESTATION_KEY`.
+
+1. Upgrade everybody who checks the ledger first. An older checker reports an `abv4` signature as invalid. The Rust
+   verifier in STACK-Kernel does not know the form either.
+2. Run `scripts/bootstrap_ledger.py` once, with the owner login. It widens the signature column; no stored value
+   changes. Without it the writer refuses to start and says so.
+3. Run SIGNET under its own account on the same machine, with two purposes in its config. Each label ends with this
+   ledger's name, the same in both:
+
+   | Purpose | Label | Allowed account |
+   |---|---|---|
+   | `sentinel-ledger-row` | `sentinel-ledger-row/1 <ledger name>` and a newline | the writer's |
+   | `sentinel-ledger-head` | `sentinel-ledger-head/1 <ledger name>` and a newline | the writer's |
+
+   Every process that adds a row needs to be allowed: the worker, the ingress (it records human reviews) and the
+   operator commands.
+4. Write SIGNET's registry (`signet registry`) and give the file, and separately the root public key, to the writer and
+   to every checker.
+5. Stop every writer. Unset `ICEBERG_LEDGER_ATTESTATION_KEY`. Put the old key in
+   `ICEBERG_LEDGER_ATTESTATION_KEYS_PREVIOUS`, so that rows it signed, and the head anchor it sealed last, still check.
+   It can no longer sign anything that counts. Set the four `ICEBERG_LEDGER_SIGNET_*` variables and start.
+
+**The comparison is the point; schedule it.** Nothing in this repository runs it. Copy SIGNET's log first, export the
+ledger second, then, as the person who looks after SIGNET and not the one who looks after the writer:
+
+    python3 tools/signed_digests.py --export ledger.json --signet-registry registry.json --signet-root-key <hex> > list.txt
+    signet match-log --log signatures.log --purpose sentinel-ledger-row --list list.txt
+
+`NOT IN LEDGER` means a signature whose row is gone or changed. A writer that stopped between signing and saving leaves
+the same trace, so look, and then name that entry with `--explained`. `signet match-log` needs a SIGNET that has it
+(SIGNET's `claude/sentinel-connection` change or later); the version pinned in `requirements.txt` is the client only.
+
+**When SIGNET is down** nothing is written and nothing else signs. The worker gives back the job it held (one of its few
+attempts is used), takes no more, and looks again every 5 seconds. Each look that succeeds is one refused line in
+SIGNET's log. When SIGNET answers and refuses, the worker stops, since waiting would not help.
+
+**Cost.** Two signatures for each row, one for the row and one for the anchor, inside the append lock. Measured
+2026-12-31 on one machine, 150 decisions each way: median 10.1 ms for a decision, against 6.7 ms with the shared key.
+
+**What it does not do.** It does not judge rows: a writer that was taken over can still have a false one signed, and it
+will be in both the ledger and the log. It does not know where the chain ends, so it signs any head it is asked to; the
+comparison covers rows, not anchors. Whoever administers the machine controls both programs. Rows with no
+`authorized_by` are signed by nobody, as before.
 
 ## Known gaps (see section 4 of the root README for current test numbers)
 

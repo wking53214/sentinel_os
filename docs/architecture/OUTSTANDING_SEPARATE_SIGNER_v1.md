@@ -1,6 +1,6 @@
 # Outstanding item: a separate signer for row attestation and the head anchor (v1)
 
-Status: **OUTSTANDING. The signer is not built.** Step 1 of section 12 (take the owner password out of the writer) is done; the rest waits for the five decisions in section 11. First written 2026-11-19. Revised 2027-01-01 against `main` @ `d47911b` plus the step 1 branch. Evidence labels: EXECUTED (run), INSPECTED (read in the code or config), PROPOSED (not built). Everything from section 3 on is PROPOSED unless it says otherwise. The body is written for the recommended answers, **A(2), B either, C(1), D(1), E(2)**, because a protocol has to be written for something. Another answer changes the parts marked with that letter. An independent review attacked the first draft of this revision and found ten faults. They are corrected here.
+Status: **PARTLY COVERED BY SIGNET, opt-in and off by default (section 14). The head-tracking signer described here is not built.** The next sentence is from before that. Step 1 of section 12 (take the owner password out of the writer) is done; the rest waits for the five decisions in section 11. First written 2026-11-19. Revised 2027-01-01 against `main` @ `d47911b` plus the step 1 branch. Evidence labels: EXECUTED (run), INSPECTED (read in the code or config), PROPOSED (not built). Everything from section 3 on is PROPOSED unless it says otherwise. The body is written for the recommended answers, **A(2), B either, C(1), D(1), E(2)**, because a protocol has to be written for something. Another answer changes the parts marked with that letter. An independent review attacked the first draft of this revision and found ten faults. They are corrected here.
 
 ## 1. The problem in plain words
 
@@ -245,3 +245,26 @@ Step 4 is worth doing alone. It needs decisions B and E, and A for the seal only
 - Authenticating the people named in `authorized_by`. A service signature is not a person's authorization, before or after this.
 - The twin's own key handling and the customer's side of custody.
 - Anything in the other repositories of the library. CNS in particular has no part in this.
+
+## 14. What SIGNET covers, and what is still outstanding
+
+Added 2026-12-31. This document was written without mention of SIGNET, the separate signer this library already had.
+`governance/signet_attestation.py` now connects the two (`docs/delivery-records/APPLY_signet_connection.md`).
+
+| This design | With SIGNET |
+|---|---|
+| The key is out of the writer (7) | Yes |
+| Key pair, `abv4`, ledger name under the signature (7) | Yes. The ledger's name is in the label in front of what is signed |
+| Who may ask, for which kinds (4.2, 5) | In part. By account and purpose. **Not by record kind:** a worker can still ask for a signature on an approval |
+| Signs only what extends its own head (`NOT_HEAD`) (4.2) | **No.** SIGNET does not read the ledger |
+| A rewrite is detected (4.3) | Yes, by comparing SIGNET's log with the ledger (`tools/signed_digests.py`, `signet match-log`), when somebody runs it. Not within a timer interval |
+| Rows nobody signs are accounted for (4.3) | **No** |
+| A signer log in other hands (9) | Yes, on the same machine. Off-host copies are SIGNET's checkpoints, not set up here |
+| The worker pauses when the signer is down (8) | Yes |
+| An old-style signature after the switch is a violation (7) | Yes, from the first row whose SIGNET signature checks out |
+| Recovery with two people, epochs (10) | **No** |
+
+**The decisions in section 11.** The owner asked for the connection to be built and did not answer them one by one. It
+follows the recommended answers where SIGNET allows: A(2), B(1) as the proving step, C(1), D(1). It is opt-in, so
+nothing is decided for a ledger until somebody turns it on. E (who runs it) is a matter of who holds which account, and
+is open.
