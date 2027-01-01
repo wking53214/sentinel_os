@@ -30,6 +30,7 @@ How to read them:
 | [`APPLY_correction_job_ids.md`](APPLY_correction_job_ids.md) | A correction seals the job id it was recorded for, so the customer can match it to a submission |
 | [`APPLY_custodian_checkpoints.md`](APPLY_custodian_checkpoints.md) | Per-customer custodian log chains and checkpoints kept outside the custodian |
 | [`APPLY_custodian_enrollment.md`](APPLY_custodian_enrollment.md) | Authenticated enrollment, key change and revocation at the custodian |
+| [`APPLY_custodian_limits.md`](APPLY_custodian_limits.md) | Request size, each customer's rate, and refused requests in the log are bounded at the custodian |
 | [`APPLY_customer_key_declaration.md`](APPLY_customer_key_declaration.md) | The customer's own key declaration, probe checks production cannot skip, the two Gate 2 claims |
 | [`APPLY_customer_side_checks.md`](APPLY_customer_side_checks.md) | The custodian opens only the row signed for, its log stays readable, and the detector reports withheld, relabelled and deleted rows |
 | [`APPLY_dit_gate_ledger_note.md`](APPLY_dit_gate_ledger_note.md) | The DIT gate's docstring matches what the ledger seals |

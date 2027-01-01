@@ -6,6 +6,14 @@
 Dated, human-readable summary of notable changes. Git history has the
 full detail; this is the skim version.
 
+## 2027-01-01
+
+- **The custodian bounds what anyone can send it.** It put no cap on the size or number of
+  requests and kept a full record of every refused one for good, so whoever could reach it could
+  fill its disk. Request bodies now have a size limit, each customer's signed requests a rate, and
+  refused requests past an hourly number are logged as a count. Grants are always logged.
+  Customers upgrade `twin_detector.py` with it. Delivery record: `APPLY_custodian_limits.md`.
+
 ## 2026-12-31
 
 - **The customer's submission check fits the current worker.** Every job the worker had recorded

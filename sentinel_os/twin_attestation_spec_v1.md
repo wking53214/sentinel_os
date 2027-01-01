@@ -219,7 +219,7 @@ Age vs SLA decides PENDING vs MISSING as elsewhere, and the age is the submissio
 
 ## 7. Custody model D — neutral custodian (DAP-7)
 
-Under model D the recipient key belongs to a neutral custodian process running under its own credentials. Decryption happens only through the custodian's API; every attempt — granted or refused — is logged and signed.
+Under model D the recipient key belongs to a neutral custodian process running under its own credentials. Decryption happens only through the custodian's API; every attempt — granted or refused — is logged and signed (past an hourly number, refused ones as a signed count, §7.6).
 
 ### 7.1 Endpoints
 
@@ -283,6 +283,20 @@ With `--declaration-key`, the probe holds every key the custodian registered for
 
 Limits: the active key is read from the order of the custodian's log, which is protected only from the first kept checkpoint on (§7.4), so a change made before any copy was kept is not caught. A registration logged without its key (written before keys were logged) cannot be checked and is listed, not counted. A customer that loses its declaration key cannot declare a new key until it sets up a new declaration key and the probe is given it; until then a rotation reads as a finding, a false alarm and never a missed swap.
 
+### 7.6 Limits on requests
+
+Anyone who can reach the custodian can send it requests, and its log is kept for good, so both are bounded. Each number is the custodian operator's to set (`DEPLOYMENT.md`).
+
+| Limit | Default | What happens past it |
+|---|---|---|
+| Size of a request body | 8 MiB; 64 MiB for `/sign-statement`, which carries the whole chain | `413`, before the body is parsed. Recorded as `request_too_large` on the custodian's own chain. Bodies being received at one time are held to four of the largest (`503`). |
+| Requests a customer's signature authorized, for each replica | 12,000 a minute | `429` with `Retry-After`. Counted after the signature and the nonce are checked, so no one else can use up a customer's allowance. The nonce is not spent: send the same request again. |
+| Records nobody had to be authorized to cause: refused requests, and repeats that changed nothing | 200 an hour for each registered replica and kind of request; all unregistered ids share one number | Answered as before, counted instead of logged. |
+
+The count is a signed record, `{event: "requests_not_logged", request_event, count, from_ts, to_ts}`, on the replica's chain (the custodian's own for unregistered ids): one when the number is reached, one after each hour, when the log is next read or the next such request comes, and one at a clean stop. A count not yet written is lost if the custodian is killed; the first record still says the number was reached. The probe reports the counts and does not call them a finding, since anyone can cause them. Every grant, and every request the customer's signature authorized that then failed, is always logged in full.
+
+Limits: connections, and reads of the log, are not bounded here. Put a proxy in front of a custodian others can reach.
+
 ---
 
 ## 8. Custody migration (DAP-8)
@@ -324,6 +338,7 @@ It emits a single JSON object and exits `0` iff conformant, `2` otherwise:
     "log_verified": {"ok": <bool>, "records": <int>, "chains": <int>},
     "decrypt_grants_by_requester":   {"<who>": <n>},
     "decrypt_refusals_by_requester": {"<who>": <n>},
+    "requests_not_logged": {"<kind of request>": <n>},   // §7.6; not a finding
     "checkpoints": {"copies": <int>, "newest_recorded_at": <epoch|null>,  // freshest copy, by the earlier of its two times
                     "log_length": <int>, "stale": <bool|null>, "findings": [...]},
     "key_declaration": null | {"version": <int|null>, "ignored": [...], "stale": [...],
