@@ -20,9 +20,8 @@ the old anchor said and how many rows the ledger held. The old anchor file is
 kept next to the new one as a dated copy. When the two already agree it writes
 nothing.
 
-Connection: POSTGRES_HOST/PORT/DB/USER (defaults localhost:5432
-iceberg/iceberg) and POSTGRES_PASSWORD (required, no default); --db overrides
-POSTGRES_DB. ICEBERG_LEDGER_RUNTIME_USER / ICEBERG_LEDGER_RUNTIME_PASSWORD,
+Connection: POSTGRES_HOST/PORT/DB (defaults localhost:5432 iceberg); --db
+overrides POSTGRES_DB. No owner login is read. ICEBERG_LEDGER_RUNTIME_USER / ICEBERG_LEDGER_RUNTIME_PASSWORD,
 the attestation key and ICEBERG_LEDGER_ANCHOR_PATH must be the writer's own.
 """
 import argparse
@@ -43,7 +42,7 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     if not args.show and not (args.by and args.by.strip() and args.reason and args.reason.strip()):
         ap.error("give --show, or both --by and --reason")
-    for name in ("POSTGRES_PASSWORD", "ICEBERG_LEDGER_RUNTIME_USER",
+    for name in ("ICEBERG_LEDGER_RUNTIME_USER",
                  "ICEBERG_LEDGER_RUNTIME_PASSWORD", "ICEBERG_LEDGER_ANCHOR_PATH"):
         if not os.environ.get(name):
             ap.error(f"{name} is not set")
@@ -54,8 +53,6 @@ def main(argv=None) -> int:
         host=os.environ.get("POSTGRES_HOST", "localhost"),
         port=int(os.environ.get("POSTGRES_PORT", "5432")),
         dbname=args.db or os.environ.get("POSTGRES_DB", "iceberg"),
-        user=os.environ.get("POSTGRES_USER", "iceberg"),
-        password=os.environ["POSTGRES_PASSWORD"],
         # No boot-time marker: it would be sealed before anyone accepted.
         append_policy_marker=False, defer_anchor_check=True)
     try:

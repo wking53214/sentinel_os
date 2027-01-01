@@ -37,26 +37,24 @@ independent checks now close that path:
 
 The restricted role (`ledger_reader` by default: SELECT + INSERT only,
 no ALTER/TRIGGER) is created automatically by `ledger_immutability.sql`.
-Its password is **self-provisioned at every startup** — if
-`ICEBERG_LEDGER_RUNTIME_PASSWORD` is set, `PostgreSQLLedger` sets that
-role's password itself, using the still-open owner connection, right
-after creating the role. This means a fresh deployment (docker-compose,
-k8s, bare metal) works the moment both env vars are set — no separate
-manual `set_ledger_reader_password.py` step required. That script still
-exists for rotating the password on an already-running system without a
-restart.
+`scripts/bootstrap_ledger.py` runs that file and sets the role's password, as
+the database owner, once, and exits (`PostgreSQLLedger.provision`). Opening the
+ledger sets nothing up: it connects as the restricted role, proves the database
+is ready, and refuses to start when it is not.
+`set_ledger_reader_password.py` still exists for rotating the password alone.
 
 **What this closes:** with the restricted role as the runtime identity, the
 application's own SQL credential cannot rewrite or wipe the ledger rows.
 
-**What it does not close:** the ledger opens an owner connection at startup to
-provision the restricted role. In `docker-compose.yml` the writer service is
-also given the owner password, the attestation key and the anchor path, so a
-compromised writer process that reads its own environment holds those values.
-The claim "even if the app is compromised" does not hold for that deployment
-(INSPECTED 2026-11-15; not exercised).
+In `docker-compose.yml` the writer service no longer holds the owner password
+either, and in production the ledger refuses to open where it is set.
 
-**What this does NOT close:** a human operator with direct, independent
+**What it does not close:** the writer still holds the attestation key and the
+anchor path. A compromised writer can add false rows, sign them, and re-seal the
+anchor. Outside production a program that passes an owner login itself still
+provisions in-process.
+
+**Nor does it close:** a human operator with direct, independent
 database-owner or superuser access (e.g. a DBA) can still disable the
 protective triggers. That threat is detected, not prevented — see the
 customer-held witness twin (`twin_custody.py` et al.) and

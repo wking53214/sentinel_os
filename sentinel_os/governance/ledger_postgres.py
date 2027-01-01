@@ -12,6 +12,7 @@ import hashlib
 import logging
 import math
 import os
+import time
 from canonical_fields import (CONTRACT_CANONICAL_FIELDS,
                               CONTRACT_KINDS_WITH_FINDING,
                               apply_optional_hashed_fields,
@@ -45,7 +46,8 @@ from twin_custody import (CustodyError, HEAD_ANCHOR_ENV, SHIPPED_COLUMNS, bindin
 from .human_selection_v1 import HUMAN_SELECTIONS
 from .floor_policy import (KNOWN_FLOORS, LEVEL_REPORT, LEVELS as FLOOR_LEVELS,
                            enforced_since as floor_enforced_since)
-from .ledger_locks import HOW_TO_RESTORE, LOCKS, account_problems, lock_problems
+from .ledger_locks import (HOW_TO_RESTORE, LOCKS, SCHEMA_OPEN, account_problems,
+                           lock_problems)
 from .lens_floor import UNSCREENED as LENS_FLOOR_UNSCREENED, lens_floor_findings
 from .evidence_floor import UNEVIDENCED as EVIDENCE_FLOOR_UNEVIDENCED, evidence_floor_findings
 from .strictness_floor import DOWNGRADED as STRICTNESS_FLOOR_DOWNGRADED, strictness_floor_findings
@@ -279,6 +281,10 @@ class DecisionBlockedError(Exception):
             f"decision for episode {blocked.episode_id} refused: {blocked.reason}")
 
 
+HOW_TO_PROVISION = ("run scripts/bootstrap_ledger.py once, with the owner login, somewhere "
+                    "other than the writer (DEPLOYMENT.md, \"Provisioning the ledger database\")")
+
+
 class LedgerAnchorError(RuntimeError):
     """The chain does not match its external head anchor, so the anchor was
     left as it is. Not a passing fault: a writer that sees it stops."""
@@ -421,10 +427,9 @@ class PostgreSQLLedger:
     # construction instead of silently leaving the ledger mutable.
     _REQUIRED_IMMUTABILITY_TRIGGERS = tuple(LOCKS)
 
-    # The owner password has no default (a well-known one would let a
-    # misconfigured caller connect with a guessable credential). Real
-    # deployments write through runtime_user/runtime_password, which is
-    # fail-closed with no privileged fallback.
+    # A writer needs no owner login: provisioning is scripts/bootstrap_ledger.py's.
+    # Giving one (user=, password=) provisions in this process first, which a
+    # production profile refuses. There is no default password and no fallback.
     def __init__(self, host: str = "localhost", port: int = 5432,
                  dbname: str = "iceberg", user: str = "iceberg",
                  password: Optional[str] = None, min_connections: int = 1, max_connections: int = 10,
@@ -435,8 +440,14 @@ class PostgreSQLLedger:
                  defer_anchor_check: bool = False):
         """Initialize connection pool.
 
-        `user`/`password` must be privileged enough to create/alter the
-        ledger schema (run once, at startup, then discarded).
+        `user`/`password` are an owner login, and leaving `password` out is
+        the normal case: the ledger then opens with the runtime account only,
+        proves the database was provisioned for this version, and refuses to
+        start when it was not. With an owner login it provisions first, in
+        this process (`provision`), for tests and development. With
+        FORTRESS_ENV=production an owner login is refused: run
+        scripts/bootstrap_ledger.py instead. A `user` that is the runtime
+        account is not an owner login, whatever its password.
 
         `runtime_user`/`runtime_password` (or the ICEBERG_LEDGER_RUNTIME_USER /
         ICEBERG_LEDGER_RUNTIME_PASSWORD env vars) are what every append/read
@@ -447,7 +458,6 @@ class PostgreSQLLedger:
         is no privileged fallback if unset (see the RuntimeError below), and
         a resolved identity that turns out to be the table owner or a
         superuser is rejected too (see _verify_runtime_user_is_not_privileged).
-        `password` is required: there is no default.
 
         `append_policy_marker` (default True, unchanged behaviour) lets a
         read-only caller such as scripts/verify_ledger.py open the ledger
@@ -456,11 +466,7 @@ class PostgreSQLLedger:
 
         `read_only` (default False, unchanged behaviour) lets that same audit
         caller open a ledger on a server that refuses writes, such as a hot
-        standby: when the server reports a read-only transaction, the one-off
-        privileged setup (schema, immutability triggers, runtime password) is
-        skipped, because it can only have been done on the primary and a
-        standby carries its result. On a server that accepts writes the setup
-        runs exactly as before, and a writer never sets this. An audit opener
+        standby. A writer never sets this. An audit opener
         also does not refuse a ledger whose locks are off or altered: it is the
         tool that reports it (verify_chain, UNLOCKED), and it repairs nothing.
         Its own session is read-only, so it can add nothing to such a ledger.
@@ -472,12 +478,6 @@ class PostgreSQLLedger:
         self._append_policy_marker = append_policy_marker
         self._read_only = read_only
         self._defer_anchor_check = defer_anchor_check
-        if not password:
-            raise RuntimeError(
-                "PostgreSQLLedger needs the owner password (password=...). "
-                "There is no default: a well-known fallback would let a "
-                "misconfigured deployment connect with a guessable credential."
-            )
         runtime_user = runtime_user or os.getenv("ICEBERG_LEDGER_RUNTIME_USER")
         runtime_password = runtime_password or os.getenv("ICEBERG_LEDGER_RUNTIME_PASSWORD")
         if not runtime_user:
@@ -532,25 +532,32 @@ class PostgreSQLLedger:
                     f"does not accept the developer-only override(s) {', '.join(_set)}. "
                     f"Unset them. Refusing to start."
                 )
+        owner_login = bool(password) and user != runtime_user
+        if password and not owner_login:
+            runtime_password = runtime_password or password
+        # A production writer neither uses the owner login nor holds it. The
+        # variable is refused even unused: whoever takes this process over
+        # reads its environment.
+        if os.getenv("FORTRESS_ENV") == "production":
+            _held = "" if read_only else " and ".join(
+                name for name in ("POSTGRES_PASSWORD", "PGPASSWORD")
+                if os.getenv(name) and os.getenv(name) != runtime_password)
+            if owner_login or _held:
+                raise RuntimeError(
+                    "Security Exception: a production profile (FORTRESS_ENV=production) "
+                    "does not accept the database owner login in a process that opens "
+                    "the ledger" + ("" if owner_login else f" ({_held} is set)")
+                    + f". Remove it and {HOW_TO_PROVISION}. Refusing to start."
+                )
         # Build the verification key set once at startup so a broken
         # ATTESTATION_KEYS_PREVIOUS / _RETIRED file (set but unreadable) fails
         # here, not silently on the first verify_chain. No-op when nothing is
         # configured (the default): the set is simply empty.
         attestation_keyset()
 
-        # One-off privileged connection: create/migrate schema, then discard.
-        # Never reused for ongoing reads/writes.
-        self.pool = SimpleConnectionPool(
-            1, 1,
-            host=host, port=port, database=dbname,
-            user=user, password=password
-        )
-        if not (read_only and self._server_refuses_writes()):
-            self._initialize_schema()
-            self._apply_immutability_and_verify()
-            if runtime_password:
-                self._provision_runtime_password(runtime_user, runtime_password)
-        self.pool.closeall()
+        if owner_login:
+            self._provision(host, port, dbname, user, password,
+                            runtime_user, runtime_password)
 
         # Opt-in time limits for the ONGOING connection (not the one-off
         # schema connection above, and not audit scans like verify_chain
@@ -566,13 +573,273 @@ class PostgreSQLLedger:
             _options.append("-c default_transaction_read_only=on")
         if _options:
             _limits["options"] = " ".join(_options)
+        # Start-up checks run as the runtime account too, on one connection of
+        # its own: without the query limit, so a boot may wait its turn.
+        self._open_as_runtime(host, port, dbname, runtime_user, runtime_password,
+                              **{k: v for k, v in _limits.items() if k == "connect_timeout"})
+        try:
+            self._start_as_runtime(runtime_user, dbname, provisioned_here=owner_login)
+        finally:
+            self.pool.closeall()
+
         self.pool = SimpleConnectionPool(
             min_connections, max_connections,
             host=host, port=port, database=dbname,
             user=runtime_user, password=runtime_password,
             **_limits
         )
+
+    # ---- the privileged setup: never reached without an owner login ----
+
+    @classmethod
+    def provision(cls, *, host: str, port: int, dbname: str, user: str, password: str,
+                  runtime_user: str, runtime_password: str) -> None:
+        """Set a ledger database up for the runtime account, as its owner, and
+        end: schema, append-only triggers, grants and the account's password.
+
+        Safe to run again: what is in place is left alone, and a trigger that
+        is there but altered is refused, not repaired. It appends no row,
+        signs nothing and touches no head anchor. scripts/bootstrap_ledger.py
+        is the command; no writer calls this.
+        """
+        missing = [name for name, value in (
+            ("the owner account", user), ("the owner password", password),
+            ("the runtime account", runtime_user),
+            ("the runtime password", runtime_password)) if not value]
+        if missing:
+            raise RuntimeError(f"Provisioning needs {', '.join(missing)}. There is no default.")
+        if user == runtime_user:
+            raise RuntimeError(
+                f"Provisioning refused: the runtime account '{runtime_user}' is the owner "
+                f"account. The writer would hold every right this step exists to keep from it.")
+        if password == runtime_password:
+            raise RuntimeError(
+                "Provisioning refused: the runtime password is the owner password. The "
+                "writer would hold the owner login under another name.")
+        ledger = cls.__new__(cls)
+        ledger._read_only = False
+        ledger._provision(host, port, dbname, user, password, runtime_user, runtime_password)
+        ledger._open_as_runtime(host, port, dbname, runtime_user, runtime_password)
+        try:
+            ledger._prove_ready(runtime_user, dbname)
+        finally:
+            ledger.pool.closeall()
+
+    def _provision(self, host, port, dbname, user, password, runtime_user, runtime_password):
+        self.pool = SimpleConnectionPool(
+            1, 1, host=host, port=port, database=dbname,
+            user=user, password=password)
+        try:
+            if self._read_only and self._server_refuses_writes():
+                return  # a standby carries what was done on the primary
+            self._close_schema_to_the_runtime_account(runtime_user, dbname)
+            self._initialize_schema()
+            self._apply_immutability_and_verify()
+            # Again, now that the account and the table surely exist: no
+            # password for an account that holds more than it should.
+            self._refuse_a_privileged_runtime_account(runtime_user, dbname)
+            if runtime_password:
+                self._provision_runtime_password(runtime_user, runtime_password)
+        finally:
+            self.pool.closeall()
+
+    def _refuse_a_privileged_runtime_account(self, runtime_user: str, dbname: str) -> None:
+        conn = self.pool.getconn()
+        try:
+            cursor = conn.cursor()
+            cursor.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (runtime_user,))
+            problems = account_problems(cursor, runtime_user) if cursor.fetchone() else []
+            if problems:
+                self._refuse_privileged(runtime_user, dbname, problems)
+        finally:
+            conn.rollback()
+            self.pool.putconn(conn)
+
+    def _close_schema_to_the_runtime_account(self, runtime_user: str, dbname: str) -> None:
+        """Before the owner runs anything else here: nobody but the owner may
+        create objects in the ledger's schema, and the runtime account is
+        unprivileged and owns nothing.
+
+        An operator or function planted in `public` runs with the rights of
+        whoever next queries the ledger (CVE-2018-1058), so a runtime account
+        that could create one could become the owner. PostgreSQL 14 and older
+        let every account create there, and an upgraded database keeps that.
+        This step resolves names in pg_catalog only, so nothing planted
+        earlier can run in it.
+        """
+        conn = self.pool.getconn()
+        try:
+            cursor = conn.cursor()
+            cursor.execute("SET LOCAL search_path = pg_catalog")
+            cursor.execute("SELECT pg_advisory_xact_lock(hashtext('ledger_schema_init'))")
+            cursor.execute("""
+                SELECT 1 FROM pg_namespace n,
+                     aclexplode(COALESCE(n.nspacl, acldefault('n', n.nspowner))) a
+                WHERE n.nspname = 'public' AND a.grantee = 0 AND a.privilege_type = 'CREATE'
+            """)
+            if cursor.fetchone():
+                cursor.execute("REVOKE CREATE ON SCHEMA public FROM PUBLIC")
+                conn.commit()  # stays closed even when what follows refuses
+                cursor.execute("SET LOCAL search_path = pg_catalog")
+            cursor.execute("""
+                SELECT (SELECT COUNT(*) FROM pg_shdepend d
+                        WHERE d.refclassid = 'pg_authid'::regclass AND d.refobjid = r.oid
+                          AND d.deptype = 'o' AND d.dbid =
+                              (SELECT oid FROM pg_database WHERE datname = current_database()))
+                FROM pg_roles r WHERE r.rolname = %s
+            """, (runtime_user,))
+            owned = cursor.fetchone()
+            if owned:
+                problems = account_problems(cursor, runtime_user)
+                if not problems and owned[0]:
+                    problems = [f"the owner of {owned[0]} object(s) in this database, which "
+                                f"run or answer with the rights of whoever uses them"]
+                if problems:
+                    self._refuse_privileged(runtime_user, dbname, problems)
+            conn.commit()
+        finally:
+            self.pool.putconn(conn)  # rolls back what was not committed
+
+    # ---- start-up, as the runtime account ----
+
+    def _open_as_runtime(self, host, port, dbname, runtime_user, runtime_password, **limits):
+        try:
+            self.pool = SimpleConnectionPool(
+                1, 1, host=host, port=port, database=dbname,
+                user=runtime_user, password=runtime_password, **limits)
+        except psycopg2.OperationalError as exc:
+            raise RuntimeError(
+                f"Cannot connect to the ledger as the runtime account "
+                f"'{runtime_user}': {str(exc).strip()}. If the account or its password "
+                f"was never set up on this server, {HOW_TO_PROVISION}.") from exc
+
+    def _prove_ready(self, runtime_user: str, dbname: str) -> bool:
+        """Raise unless the runtime account is unprivileged and the database
+        holds everything this version needs. Reads catalogs and changes
+        nothing. False only for an audit opener, on a ledger whose locks are
+        not proven or a server that refuses writes: verify_chain reports it."""
         self._verify_runtime_user_is_not_privileged(runtime_user, dbname)
+        refuses_writes = self._server_refuses_writes()
+        if refuses_writes and not self._read_only:
+            raise RuntimeError(
+                f"The database '{dbname}' accepts no writes from '{runtime_user}' (a standby, "
+                f"or a read-only setting). Refusing to start a writer on it.")
+        conn = self.pool.getconn()
+        try:
+            cursor = conn.cursor()
+            gaps = self._provisioning_gaps(cursor)
+            if gaps:
+                raise RuntimeError(
+                    f"The ledger database '{dbname}' is not ready for the runtime account "
+                    f"'{runtime_user}': {'; '.join(gaps)}. Refusing to start: this process "
+                    f"holds no right to fix it. Stop the writers and {HOW_TO_PROVISION}.")
+            problems = lock_problems(cursor)
+        finally:
+            conn.rollback()  # read-only; release the snapshot
+            self.pool.putconn(conn)
+        if problems and not self._read_only:
+            raise RuntimeError(
+                f"Ledger immutability not proven: {'; '.join(problems)}. The "
+                f"ledger may be mutable. Refusing to start. {HOW_TO_RESTORE}.")
+        return not (problems or refuses_writes)
+
+    def _start_as_runtime(self, runtime_user: str, dbname: str, provisioned_here: bool) -> None:
+        """Prove the database is ready, compare the head anchor, append the
+        attestation marker."""
+        if not self._prove_ready(runtime_user, dbname):
+            return
+        if not provisioned_here:  # provisioning has just said so itself
+            self._warn_of_missing_episode_indexes()
+        # The head anchor's location is proven writable now, not on the
+        # first append: a ledger that cannot anchor its head does not start.
+        self._check_head_anchor_path()
+        if self._read_only:
+            return  # a mismatch is verify_chain's to report (TRUNCATED)
+        # One boot at a time from the comparison to the marker's seal: a
+        # second boot must not see the first one's row before its anchor.
+        # A session lock on the boot connection (this pool holds one).
+        self._boot_anchor_lock("pg_advisory_lock")
+        try:
+            # accept_and_reseal_anchor could never be reached if it stopped here.
+            if not self._defer_anchor_check:
+                self._check_anchor_agrees()
+            # The attestation_policy marker belongs after these checks and
+            # nowhere earlier: a marker on a ledger that cannot prove its own
+            # immutability would promise something the ledger cannot keep, and
+            # the marker is itself an append that anchors the head.
+            self._ensure_attestation_policy_marker()
+        finally:
+            self._boot_anchor_lock("pg_advisory_unlock")
+
+    def _provisioning_gaps(self, cursor) -> List[str]:
+        """What this version needs from the database and does not find."""
+        cursor.execute("SELECT to_regclass('public.ledger_entries') IS NULL")
+        if cursor.fetchone()[0]:
+            return ["there is no ledger_entries table"]
+        rights = ["SELECT"] if self._read_only else ["SELECT", "INSERT"]
+        cursor.execute("""
+            SELECT needed FROM unnest(%s::text[]) AS needed
+            WHERE NOT has_table_privilege('public.ledger_entries', needed)
+        """, (rights,))
+        gaps = [f"it may not {row[0]} on ledger_entries (an account other than "
+                f"ledger_reader needs GRANT ledger_reader TO it first)"
+                for row in cursor.fetchall()]
+        if gaps:
+            return gaps  # the catalog views below hide what it may not read
+        cursor.execute("SELECT row_security_active('public.ledger_entries')")
+        if cursor.fetchone()[0]:
+            gaps.append("row level security is on, which can hide rows from it")
+        absent = sorted(set(SHIPPED_COLUMNS) - self._table_columns(cursor))
+        if absent:
+            gaps.append(f"ledger_entries has no column {', '.join(absent)}")
+        if self._read_only:
+            return gaps  # the rest is what a writer needs
+        cursor.execute("""
+            SELECT has_sequence_privilege(
+                       pg_get_serial_sequence('public.ledger_entries', 'id'), 'USAGE'),
+                   EXISTS (SELECT 1 FROM pg_attribute
+                           WHERE attrelid = 'public.ledger_entries'::regclass
+                             AND attname = 'id' AND (atthasdef OR attidentity <> ''))
+        """)
+        usable, numbered = cursor.fetchone()
+        if not usable:
+            gaps.append("it may not use the sequence that numbers the rows")
+        if not numbered:
+            gaps.append("column id has lost its default, so a new row gets no number")
+        cursor.execute("""
+            SELECT column_name FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'ledger_entries'
+              AND ((column_name = 'authorized_by_sig' AND character_maximum_length < 96)
+                OR (column_name = 'timestamp' AND data_type = 'timestamp without time zone'))
+        """)
+        gaps += [f"column {row[0]} still has an older type" for row in cursor.fetchall()]
+        cursor.execute("""
+            SELECT 1 FROM pg_index
+            WHERE indrelid = 'public.ledger_entries'::regclass AND indisunique AND indisvalid
+              AND indexrelid = to_regclass('public.idx_unique_observed_event_id')
+        """)
+        if cursor.fetchone() is None:
+            gaps.append("the index that keeps an observed event from being recorded twice is absent")
+        return gaps
+
+    def _warn_of_missing_episode_indexes(self) -> None:
+        conn = self.pool.getconn()
+        try:
+            cursor = conn.cursor()
+            cursor.execute("SELECT indexname FROM pg_indexes WHERE schemaname = 'public' "
+                           "AND tablename = 'ledger_entries'")
+            present = {row[0] for row in cursor.fetchall()}
+        finally:
+            conn.rollback()
+            self.pool.putconn(conn)
+        absent = [name for name, _ in _EPISODE_UNIQUE_INDEXES if name not in present]
+        if absent:
+            import sys
+            print(f"WARNING: {', '.join(absent)} is absent from ledger_entries. Duplicate "
+                  f"decisions are still refused under the ledger lock. "
+                  f"scripts/bootstrap_ledger.py creates it, unless the ledger already holds "
+                  f"duplicates; find_episode_duplicates() lists them.",
+                  file=sys.stderr, flush=True)
 
     def _server_refuses_writes(self) -> bool:
         """True when this session's transactions are read-only (a hot standby, or
@@ -587,13 +854,10 @@ class PostgreSQLLedger:
             self.pool.putconn(conn)
 
     def _provision_runtime_password(self, runtime_user: str, runtime_password: str):
-        """Set the runtime role's password using the still-open owner
-        connection, so a fresh deployment works the moment
-        ICEBERG_LEDGER_RUNTIME_USER/PASSWORD are set -- no separate manual
-        set_ledger_reader_password.py step required (that script still
-        exists for rotating the password on an already-running system
-        without a restart). Idempotent: safe to run every startup, just
-        resets the role's password to the same value each time.
+        """Set the runtime role's password on the owner connection, as part of
+        provisioning, so no separate set_ledger_reader_password.py step is
+        needed (that script still exists for a rotation on its own).
+        Idempotent: resets the role's password to the value given.
 
         Only ever touches the resolved runtime_user's own password --
         never any other role. Uses sql.Identifier for the role name (it
@@ -617,17 +881,27 @@ class PostgreSQLLedger:
         try:
             cursor = conn.cursor()
             try:
-                cursor.execute(
-                    "SELECT pg_advisory_xact_lock(hashtext('ledger_runtime_password_' || %s));",
-                    (runtime_user,)
-                )
-                cursor.execute(
-                    sql.SQL("ALTER ROLE {} WITH PASSWORD %s;").format(
-                        sql.Identifier(runtime_user)
-                    ),
-                    (runtime_password,)
-                )
-                conn.commit()
+                for attempt in range(5):
+                    cursor.execute(
+                        "SELECT pg_advisory_xact_lock(hashtext('ledger_runtime_password_' || %s));",
+                        (runtime_user,)
+                    )
+                    try:
+                        cursor.execute(
+                            sql.SQL("ALTER ROLE {} WITH PASSWORD %s;").format(
+                                sql.Identifier(runtime_user)
+                            ),
+                            (runtime_password,)
+                        )
+                        conn.commit()
+                        break
+                    except psycopg2.InternalError as exc:
+                        # The lock is this database's own; the account is the
+                        # server's. Another database's bootstrap got in between.
+                        if attempt == 4 or "concurrently updated" not in str(exc):
+                            raise
+                        conn.rollback()
+                        time.sleep(0.1 * (attempt + 1))
             except Exception as e:
                 conn.rollback()
                 raise RuntimeError(
@@ -658,19 +932,27 @@ class PostgreSQLLedger:
         try:
             problems = account_problems(conn.cursor())
             conn.rollback()  # read-only; release the snapshot
+            if self._read_only:
+                # An audit still runs on a schema left open to everyone:
+                # verify_chain reports it as UNLOCKED, beside what else it finds.
+                problems = [p for p in problems if not p.endswith(SCHEMA_OPEN)]
             if problems:
-                raise RuntimeError(
-                    f"ICEBERG_LEDGER_RUNTIME_USER='{runtime_user}' resolves to "
-                    f"{'; '.join(problems)} "
-                    f"on database '{dbname}'. Refusing to start: the runtime ledger "
-                    "connection must be a restricted, non-owner role (e.g. "
-                    "ledger_reader: SELECT + INSERT only) so the app cannot rewrite "
-                    "or wipe the ledger, or drop its immutability triggers, even if "
-                    "the app itself is compromised or misused. Revoke each right "
-                    "named above, or use a role that has none of them."
-                )
+                self._refuse_privileged(runtime_user, dbname, problems)
         finally:
             self.pool.putconn(conn)
+
+    @staticmethod
+    def _refuse_privileged(runtime_user: str, dbname: str, problems: List[str]) -> None:
+        raise RuntimeError(
+            f"ICEBERG_LEDGER_RUNTIME_USER='{runtime_user}' resolves to "
+            f"{'; '.join(problems)} "
+            f"on database '{dbname}'. Refusing to start: the runtime ledger "
+            "connection must be a restricted, non-owner role (e.g. "
+            "ledger_reader: SELECT + INSERT only) so the app cannot rewrite "
+            "or wipe the ledger, or drop its immutability triggers, even if "
+            "the app itself is compromised or misused. Revoke each right "
+            "named above, or use a role that has none of them."
+        )
 
     def _append_only_problems(self, cursor) -> List[str]:
         """What the connected runtime session can prove wrong about the locks
@@ -1044,7 +1326,11 @@ class PostgreSQLLedger:
               AND grantee = 'ledger_reader';
         """)
         grants = {row[0] for row in cursor.fetchall()}
-        return grants == {"SELECT", "INSERT"}
+        if grants != {"SELECT", "INSERT"}:
+            return False
+        cursor.execute("SELECT has_sequence_privilege('ledger_reader', "
+                       "'public.ledger_entries_id_seq', 'USAGE')")
+        return cursor.fetchone()[0]
 
     def _apply_immutability_and_verify(self):
         """Apply ledger_immutability.sql and verify it actually took effect.
@@ -1109,26 +1395,6 @@ class PostgreSQLLedger:
             raise
         finally:
             self.pool.putconn(conn)
-
-        # The head anchor's location is proven writable now, not on the
-        # first append: a ledger that cannot anchor its head does not start.
-        self._check_head_anchor_path()
-        # One boot at a time from the comparison to the marker's seal: a
-        # second boot must not see the first one's row before its anchor.
-        # A session lock on the boot connection (this pool holds one).
-        self._boot_anchor_lock("pg_advisory_lock")
-        try:
-            # An audit opener reports a mismatch (verify_chain, TRUNCATED), and
-            # accept_and_reseal_anchor could never be reached if it stopped here.
-            if not (self._read_only or self._defer_anchor_check):
-                self._check_anchor_agrees()
-            # The attestation_policy marker belongs after these checks and
-            # nowhere earlier: a marker on a ledger that cannot prove its own
-            # immutability would promise something the ledger cannot keep, and
-            # the marker is itself an append that anchors the head.
-            self._ensure_attestation_policy_marker()
-        finally:
-            self._boot_anchor_lock("pg_advisory_unlock")
 
     # ---- the external head anchor (TACK Layer 5, step 2.6) ----
 

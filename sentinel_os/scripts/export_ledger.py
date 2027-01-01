@@ -2,8 +2,8 @@
 """Export every ledger row, with every shipped column, as one JSON file.
 
 The input to tools/verify_receipts.py, which then needs no database. Reads
-the same POSTGRES_* connection settings as scripts/verify_ledger.py;
-POSTGRES_PASSWORD is required. The
+the same connection settings as scripts/verify_ledger.py, the restricted
+runtime role included (ICEBERG_LEDGER_RUNTIME_PASSWORD is required). The
 rows are exactly what the twin is shipped (twin_custody.SHIPPED_COLUMNS),
 in id order; timestamps are rendered ISO-8601 (they are not hashed).
 
@@ -44,16 +44,16 @@ def main() -> int:
     args = ap.parse_args()
     # No default password: a well-known fallback would let a misconfigured
     # run connect with a guessable credential (same rule as verify_ledger.py).
-    password = os.environ.get("POSTGRES_PASSWORD")
+    password = os.environ.get("ICEBERG_LEDGER_RUNTIME_PASSWORD")
     if not password:
-        ap.error("POSTGRES_PASSWORD is not set")
+        ap.error("ICEBERG_LEDGER_RUNTIME_PASSWORD is not set")
 
     import psycopg2
     conn = psycopg2.connect(
         host=os.environ.get("POSTGRES_HOST", "localhost"),
         port=int(os.environ.get("POSTGRES_PORT", "5432")),
         dbname=args.db or os.environ.get("POSTGRES_DB", "iceberg"),
-        user=os.environ.get("POSTGRES_USER", "iceberg"),
+        user=os.environ.get("ICEBERG_LEDGER_RUNTIME_USER") or "ledger_reader",
         password=password)
     try:
         export = export_rows(conn)

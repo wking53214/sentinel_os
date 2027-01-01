@@ -21,6 +21,7 @@ Last checked against the code on 2026-11-10. On 2026-12-10 (at `f7e81e9`) the li
 | [../sentinel_os/conservation/transport/PROVENANCE.md](../sentinel_os/conservation/transport/PROVENANCE.md) | Where the vendored transport code came from and how it has drifted |
 | [architecture/ACTION_AUTHORIZATION_INTERFACE_v1.md](architecture/ACTION_AUTHORIZATION_INTERFACE_v1.md) | A contract that exists in code with no production consumer yet |
 | [architecture/OUTSTANDING_SEPARATE_SIGNER_v1.md](architecture/OUTSTANDING_SEPARATE_SIGNER_v1.md) | An outstanding design, not built: move signing and the head anchor out of the writer |
+| [architecture/ATTESTATION_COVERAGE_REVIEW_v1.md](architecture/ATTESTATION_COVERAGE_REVIEW_v1.md) | Which ledger rows carry no signature, what a forged one can do, and what to do about each |
 | Sub-READMEs in `sentinel_os/cassettes/`, `regulatory_cassettes/`, `contract_cassettes/`, `governance/` and `tools/wiring_verify/` | One directory each |
 
 ## Historical records (true when written, not maintained)

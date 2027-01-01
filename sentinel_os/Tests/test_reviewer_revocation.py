@@ -362,7 +362,7 @@ def test_the_ledger_refuses_a_name_or_identity_with_stray_spaces(marked_ledger, 
 
 
 def test_the_command_has_no_default_credentials(marked_ledger, monkeypatch):  # noqa: F811
-    monkeypatch.delenv("POSTGRES_PASSWORD", raising=False)
+    monkeypatch.delenv("ICEBERG_LEDGER_RUNTIME_PASSWORD", raising=False)
     with pytest.raises(SystemExit) as stop:
         _command().main(["--lens", LENS, "--show"])
     assert stop.value.code == 2

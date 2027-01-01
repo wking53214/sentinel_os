@@ -62,3 +62,4 @@ How to read them:
 | [`APPLY_verdict_receipts.md`](APPLY_verdict_receipts.md) | Verdict receipts (TACK Layer 5, Blueprint B) |
 | [`APPLY_why_explainer_and_hardcode_ratchet.md`](APPLY_why_explainer_and_hardcode_ratchet.md) | Self-heal reasons and a governance-hardcode ratchet |
 | [`APPLY_witness_checks.md`](APPLY_witness_checks.md) | The customer's witness runs the replay and the floors |
+| [`APPLY_writer_without_owner_login.md`](APPLY_writer_without_owner_login.md) | The writer no longer holds the database owner's login |

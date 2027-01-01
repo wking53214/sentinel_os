@@ -123,7 +123,7 @@ def test_deployed_entry_points_match_compose_services(graph):
     assert report.dockerfile_cmd.py_file == "api_server_v2.py"
 
     deployed_files = set(report.deployed_py_files())
-    expected = {"api_server_v2.py", "sentinel_worker.py"}
+    expected = {"api_server_v2.py", "sentinel_worker.py", "scripts/bootstrap_ledger.py"}
     assert deployed_files == expected, (
         f"expected docker-compose.yml's Python services to deploy exactly {expected}, got {deployed_files}"
     )
@@ -131,6 +131,7 @@ def test_deployed_entry_points_match_compose_services(graph):
     by_source = {e.source: e.py_file for e in report.entries}
     assert by_source.get("docker-compose.yml:service=ingress") == "api_server_v2.py"
     assert by_source.get("docker-compose.yml:service=worker") == "sentinel_worker.py"
+    assert by_source.get("docker-compose.yml:service=ledger-bootstrap") == "scripts/bootstrap_ledger.py"
 
     for spec in expected:
         entry = rc.resolve_entry_point(graph, spec)

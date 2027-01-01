@@ -47,9 +47,11 @@ export POSTGRES_PASSWORD="choose-one"
 export ICEBERG_LEDGER_RUNTIME_PASSWORD="choose-another"
 export ICEBERG_LEDGER_ATTESTATION_KEY="$(openssl rand -hex 32)"
 export ICEBERG_API_KEYS="yourkey:yourname"
+docker compose run --rm ledger-bootstrap   # once: sets the database up, then exits
 docker compose up -d
 ```
 
+The worker stops, and says so, on a database the bootstrap has not set up.
 `docker compose up` refuses to start unless all four are set (see
 [.env.example](.env.example) and [TROUBLESHOOTING.md](../TROUBLESHOOTING.md)).
 Only the ingress is published, on port 8000. The database and Redis stay inside

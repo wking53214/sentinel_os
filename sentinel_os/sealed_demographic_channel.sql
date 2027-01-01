@@ -152,8 +152,8 @@ $$;
 -- Setting the sealed_channel_writer password
 -- ============================================================================
 -- Same convention as ledger_reader (see ledger_immutability.sql): no
--- password set inline here. PostgreSQLLedger self-provisions
--- ledger_reader's password from ICEBERG_LEDGER_RUNTIME_PASSWORD at every
--- startup; SealedDemographicChannel does the identical thing for
+-- password set inline here. scripts/bootstrap_ledger.py sets
+-- ledger_reader's password from ICEBERG_LEDGER_RUNTIME_PASSWORD;
+-- SealedDemographicChannel sets its own at every startup, for
 -- sealed_channel_writer from SEALED_CHANNEL_PASSWORD, in
 -- sealed_demographic_channel.py.

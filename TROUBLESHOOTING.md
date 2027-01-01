@@ -294,11 +294,24 @@ attestation key (see "Ledger attestation and receipts" below):
 export POSTGRES_PASSWORD="choose-one"
 export ICEBERG_LEDGER_RUNTIME_PASSWORD="choose-another"
 export ICEBERG_LEDGER_ATTESTATION_KEY="$(openssl rand -hex 32)"
+docker compose run --rm ledger-bootstrap   # once
 docker compose up -d
 ```
 
-The two passwords are also needed by `scripts/ledger_backup_verify.sh` and
-`scripts/verify_ledger.py`. See `sentinel_os/.env.example`.
+`scripts/ledger_backup_verify.sh` needs both too. `scripts/verify_ledger.py`
+needs only the second. See `sentinel_os/.env.example`.
+
+### The worker stops with "is not ready for the runtime account" or "Cannot connect to the ledger as the runtime account"
+
+Nobody has set this database up for this version, or the runtime password
+changed. The worker cannot fix it: it does not hold the owner login. Run
+`docker compose run --rm ledger-bootstrap`, then start the worker. See
+"Provisioning the ledger database" in `sentinel_os/DEPLOYMENT.md`.
+
+### The worker stops with "does not accept the database owner login"
+
+`POSTGRES_PASSWORD` is set in the worker's environment. Take it out; only the
+database container and the bootstrap use it.
 
 ### "Cannot connect to Docker daemon"
 

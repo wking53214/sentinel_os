@@ -341,7 +341,7 @@ def test_the_command_refuses_before_it_touches_the_ledger(marked_ledger, monkeyp
 
 
 def test_the_command_has_no_default_credentials(monkeypatch):
-    monkeypatch.delenv("POSTGRES_PASSWORD", raising=False)
+    monkeypatch.delenv("ICEBERG_LEDGER_RUNTIME_PASSWORD", raising=False)
     with pytest.raises(SystemExit):
         _command().main(["--floor", "lens", "--show"])
 

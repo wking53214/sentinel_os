@@ -9,12 +9,11 @@ violation rather than stopping at the first, and exits non-zero if any.
     python3 scripts/verify_ledger.py                 # POSTGRES_* env
     python3 scripts/verify_ledger.py --db ledger_verify_123
 
-Connection: POSTGRES_HOST/PORT/DB/USER (defaults localhost:5432
-iceberg/iceberg) and POSTGRES_PASSWORD (required, no default); --db overrides
-POSTGRES_DB. The ledger opens as the restricted runtime role --
+Connection: POSTGRES_HOST/PORT/DB (defaults localhost:5432 iceberg); --db
+overrides POSTGRES_DB. The ledger opens as the restricted runtime role --
 ICEBERG_LEDGER_RUNTIME_USER (default `ledger_reader`) /
-ICEBERG_LEDGER_RUNTIME_PASSWORD (required) -- because it refuses to start as a
-superuser.
+ICEBERG_LEDGER_RUNTIME_PASSWORD (required). No owner login is read or needed,
+and nothing in the database is changed.
 """
 import argparse
 import os
@@ -32,10 +31,6 @@ def main() -> int:
     host = os.environ.get("POSTGRES_HOST", "localhost")
     port = int(os.environ.get("POSTGRES_PORT", "5432"))
     dbname = args.db or os.environ.get("POSTGRES_DB", "iceberg")
-    user = os.environ.get("POSTGRES_USER", "iceberg")
-    password = os.environ.get("POSTGRES_PASSWORD")
-    if not password:
-        ap.error("POSTGRES_PASSWORD is not set")
     os.environ.setdefault("ICEBERG_LEDGER_RUNTIME_USER", "ledger_reader")
     if not os.environ.get("ICEBERG_LEDGER_RUNTIME_PASSWORD"):
         ap.error("ICEBERG_LEDGER_RUNTIME_PASSWORD is not set")
@@ -43,7 +38,6 @@ def main() -> int:
     from governance.ledger_postgres import PostgreSQLLedger
 
     ledger = PostgreSQLLedger(host=host, port=port, dbname=dbname,
-                              user=user, password=password,
                               append_policy_marker=False, read_only=True)
     try:
         # non-strict: collect every violation instead of raising on the first

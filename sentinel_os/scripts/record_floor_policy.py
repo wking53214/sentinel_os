@@ -24,9 +24,8 @@ unscreened decision written AFTER the marker will fail verification, so a
 deployment that still runs one node both with and without a lens deck should
 fix that first.
 
-Connection: POSTGRES_HOST/PORT/DB/USER (defaults localhost:5432
-iceberg/iceberg) and POSTGRES_PASSWORD (required, no default); --db overrides
-POSTGRES_DB. The ledger opens as the restricted runtime role --
+Connection: POSTGRES_HOST/PORT/DB (defaults localhost:5432 iceberg); --db
+overrides POSTGRES_DB. No owner login is read. The ledger opens as the restricted runtime role --
 ICEBERG_LEDGER_RUNTIME_USER / ICEBERG_LEDGER_RUNTIME_PASSWORD (both required
 here, no default: this script writes).
 """
@@ -54,9 +53,6 @@ def main(argv=None) -> int:
     if args.level and not (args.by and args.by.strip()):
         ap.error("--by is required: a floor moved by no one is the act this row rules out")
 
-    password = os.environ.get("POSTGRES_PASSWORD")
-    if not password:
-        ap.error("POSTGRES_PASSWORD is not set")
     if not os.environ.get("ICEBERG_LEDGER_RUNTIME_USER"):
         ap.error("ICEBERG_LEDGER_RUNTIME_USER is not set")
     if not os.environ.get("ICEBERG_LEDGER_RUNTIME_PASSWORD"):
@@ -68,8 +64,6 @@ def main(argv=None) -> int:
         host=os.environ.get("POSTGRES_HOST", "localhost"),
         port=int(os.environ.get("POSTGRES_PORT", "5432")),
         dbname=args.db or os.environ.get("POSTGRES_DB", "iceberg"),
-        user=os.environ.get("POSTGRES_USER", "iceberg"),
-        password=password,
         # --show must not append anything, not even the boot-time
         # attestation marker; a write appends it as any writer would.
         append_policy_marker=not args.show)

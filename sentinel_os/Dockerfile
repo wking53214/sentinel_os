@@ -28,9 +28,13 @@ COPY . /app
 ENV PYTHONUNBUFFERED=1
 ENV FORTRESS_ENV=production
 
-# Run as a non-root user
+# Run as a non-root user. The head anchor's directory is made here because
+# Docker gives a new named volume the ownership of the directory it covers:
+# without it docker-compose.yml's ledger_anchor volume belongs to root, and the
+# worker refuses to start on an anchor it cannot write.
 RUN useradd --create-home --uid 1000 iceberg \
-    && chown -R iceberg:iceberg /app
+    && mkdir -p /var/lib/sentinel/anchor \
+    && chown -R iceberg:iceberg /app /var/lib/sentinel/anchor
 USER iceberg
 
 # Port follows the default CMD (see the end of this file): the image's

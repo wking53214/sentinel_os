@@ -19,9 +19,8 @@ writes nothing.
                 written (the ledger seals the roster's hash, not its names)
     --show      list who is revoked for --lens and write nothing
 
-Connection: POSTGRES_HOST / POSTGRES_PORT / POSTGRES_DB / POSTGRES_USER,
-POSTGRES_PASSWORD (required, no default), and
-ICEBERG_LEDGER_RUNTIME_USER / ICEBERG_LEDGER_RUNTIME_PASSWORD (both required
+Connection: POSTGRES_HOST / POSTGRES_PORT / POSTGRES_DB (no owner login is
+read), and ICEBERG_LEDGER_RUNTIME_USER / ICEBERG_LEDGER_RUNTIME_PASSWORD (both required
 here, no default: this script writes).
 """
 import argparse
@@ -71,9 +70,6 @@ def main(argv=None) -> int:
                      f"{args.roster!r}: a revocation of a name no roster declares "
                      f"revokes no one")
 
-    password = os.environ.get("POSTGRES_PASSWORD")
-    if not password:
-        ap.error("POSTGRES_PASSWORD is not set")
     if not os.environ.get("ICEBERG_LEDGER_RUNTIME_USER"):
         ap.error("ICEBERG_LEDGER_RUNTIME_USER is not set")
     if not os.environ.get("ICEBERG_LEDGER_RUNTIME_PASSWORD"):
@@ -85,8 +81,6 @@ def main(argv=None) -> int:
         host=os.environ.get("POSTGRES_HOST", "localhost"),
         port=int(os.environ.get("POSTGRES_PORT", "5432")),
         dbname=args.db or os.environ.get("POSTGRES_DB", "iceberg"),
-        user=os.environ.get("POSTGRES_USER", "iceberg"),
-        password=password,
         # --show must not append anything, not even the boot-time
         # attestation marker; a write appends it as any writer would.
         append_policy_marker=not args.show)

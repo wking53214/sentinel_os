@@ -7,9 +7,9 @@
 | `POSTGRES_HOST` | `localhost` | Ledger database host |
 | `POSTGRES_PORT` | `5432` | |
 | `POSTGRES_DB` | `iceberg` | |
-| `POSTGRES_USER` | `iceberg` | |
-| `POSTGRES_PASSWORD` | none (required) | The worker, the operator scripts, the ingress's human-review routes and docker-compose refuse to start without it. `obligation_sweep.py` reads it when `--sealed-channel-password` is not given. `PostgreSQLLedger`, `SealedDemographicChannel` and `GovernanceHarness` (with `postgres_host` set) have no default password either |
-| `ICEBERG_LEDGER_RUNTIME_PASSWORD` | none (required) | Password of the restricted runtime role. The role name comes from `ICEBERG_LEDGER_RUNTIME_USER`, which has no default in the ledger and is required (docker-compose sets `ledger_reader`; `scripts/verify_ledger.py` defaults to it). The ledger, `scripts/verify_ledger.py`, `scripts/ledger_backup_verify.sh` and docker-compose refuse to start without it |
+| `POSTGRES_USER` | `iceberg` | The database **owner**. Read by `scripts/bootstrap_ledger.py` (see [Provisioning the ledger database](#provisioning-the-ledger-database)), `scripts/ledger_backup_verify.sh` and `obligation_sweep.py`. The worker, the twin shipper and the other ledger commands never use it. |
+| `POSTGRES_PASSWORD` | none | The owner's password, needed by the same three programs and by the database container. Never give it to the worker: with `FORTRESS_ENV=production` the ledger refuses to open in a process where it is set. Outside production, a program that passes an owner login to `PostgreSQLLedger` itself still sets the database up in-process (the tests do, and so does GSA-815). |
+| `ICEBERG_LEDGER_RUNTIME_PASSWORD` | none (required) | Password of the restricted runtime role, the one login the worker, the human-review routes, the shipper and the operator commands use. The role name comes from `ICEBERG_LEDGER_RUNTIME_USER`, which has no default in the ledger and is required (docker-compose sets `ledger_reader`; `scripts/verify_ledger.py` defaults to it). Nothing that opens the ledger starts without it |
 | `FORTRESS_AUDIT_KEY` | unset | Secret that signs the `sage_k` audit log (`FORTRESS_AUDIT_LOG`). Unset → a random key held only by that process, with a warning, so the log cannot be verified after a restart. The literal `development-key` is a published value: warned about everywhere, refused in production. A record that cannot be written to `FORTRESS_AUDIT_LOG` raises `RuntimeError` and stops the cycle; it is never dropped silently. |
 | `FORTRESS_ENV` | unset | Set to exactly `production` to make `sage_k` refuse to import without a unique `FORTRESS_AUDIT_KEY`, `GsaUniversalAdapter` refuse to start without a GSA chain key, `api_key_auth` (imported by the ingress, `api_server_v2.py`) refuse to start without `ICEBERG_API_KEYS` instead of generating a development key, and the ledger (`PostgreSQLLedger`) refuse to start without `ICEBERG_LEDGER_ANCHOR_PATH` and refuse to start with either developer-only override set (`ICEBERG_LEDGER_CONSERVATION_DEV_OVERRIDE`, `ICEBERG_LEDGER_ATTESTATION_DEV_OVERRIDE`). The Docker image sets it to `production`, and the compose file states it for the ingress and the worker. Any other program run from the image (an audit script, say) is a production profile too and needs the anchor path. |
 | `GSA_CHAIN_KEY` | unset | Secret that HMAC-signs the `sage_k` GSA hash chain when no `chain_key` is passed to `GsaUniversalAdapter`. Unset outside production: the chain is unkeyed and a sender can forge it. Required in production. Use a distinct key per environment. |
@@ -268,11 +268,79 @@ variables above. CI installs PostgreSQL natively on the runner (so
 `test_twin_live.py` can use Unix-socket peer auth; see
 `.github/workflows/tests.yml`); that is a test setup, not a production one.
 
-For a non-local Postgres, set a real `POSTGRES_PASSWORD` and
-`ICEBERG_LEDGER_RUNTIME_PASSWORD` in your environment before bringing up
-`docker-compose.yml`. The app connects as a restricted
-runtime role (`ICEBERG_LEDGER_RUNTIME_USER`, see above); the ledger refuses to
-start if that role is a superuser or the table owner.
+### Provisioning the ledger database
+
+Two logins, two jobs:
+
+- **The owner** creates the table, the append-only triggers and the restricted
+  account. It can also undo all of them, so it is used for that and nothing else.
+- **The runtime account** (`ICEBERG_LEDGER_RUNTIME_USER`, `ledger_reader` in
+  docker-compose) reads and adds rows. The worker holds only this one.
+
+A person, or a deploy pipeline, provisions once. Nothing does it for you:
+
+```bash
+docker compose run --rm ledger-bootstrap     # the compose file
+python3 scripts/bootstrap_ledger.py          # anywhere else; see its header for the variables
+docker compose up -d
+```
+
+Use `--rm`: without it the finished container stays on the host with the owner
+password in its settings. The command changes only what is missing, so it is safe
+to run again, and prints a JSON record of who ran it and what it changed. Keep
+that with your deployment records. It writes no ledger row and signs nothing.
+
+Run it **before the first start, before the first start of a new version, after a
+restore, and to change the runtime password** (set the new value, run it, restart
+the workers). A worker that finds the database not ready stops and names what is
+missing and this section. It holds no right to fix it.
+
+Keep the owner password out of the worker's reach: not in its environment, its
+image, or a file it can open. In production the ledger checks its own environment
+for `POSTGRES_PASSWORD` and refuses. It cannot see a copy kept somewhere else.
+
+**What this stops.** Someone who takes over the worker can no longer change or
+delete a row, switch the triggers off, or change what the runtime account may do.
+**What it does not stop.** They can still add false rows, and still hold the
+signing key and the anchor file. And nobody who is the database owner, or who
+administers the database's host or Docker on it, is held back at all. See
+`docs/architecture/OUTSTANDING_SEPARATE_SIGNER_v1.md`.
+
+#### Upgrading a deployment whose worker held the owner password
+
+1. Stop the worker (`docker compose stop worker`), and the ingress if it has
+   ledger credentials. Jobs wait in the queue.
+2. Run `python3 scripts/verify_ledger.py` with the old version, and take a backup.
+3. Install the new version and rebuild the images. An image built earlier with a
+   `.env` beside the Dockerfile **has that file inside it**, owner password and
+   signing key included, and the ingress runs the same image. Delete those images
+   and containers, in registries too, and replace every secret that was in the
+   file. Changing the signing key has its own steps (see the key rows above). Take `POSTGRES_USER` and `POSTGRES_PASSWORD` out of
+   the worker's environment, and out of the environment of anything else that opens
+   the ledger.
+4. **Change the owner password.** The old worker held it, so treat it as known:
+   `docker compose exec ledger psql -U iceberg -d iceberg_ledger -c '\password'`,
+   then set `POSTGRES_PASSWORD` to the same value. Editing `.env` alone does not
+   change it on a database that already exists.
+5. Run the bootstrap with a new `ICEBERG_LEDGER_RUNTIME_PASSWORD`, then **read the
+   `review` list it prints**: other superusers, extra triggers, functions that run
+   with their owner's rights. It lists them and does not judge or remove them. An
+   intruder who had the old worker could have left one, and it would outlive this
+   upgrade. If you suspect one did, compare the ledger with the customer's twin and
+   restore into a new database server instead.
+6. Start the worker, then run `scripts/verify_ledger.py`.
+
+If you never changed the anchor volume's owner by hand, the worker in the older
+compose file could not write its anchor and never started. The image now creates
+that directory for its own user, which fixes a new or still-empty volume. For a
+volume that already has files in it, check they belong to user 1000.
+
+**Going back.** The old version starts on a bootstrapped database: nothing was
+removed or renamed. It needs the owner password in the worker again, which gives
+back the weakness this closes. Stop the worker, restore the old image and compose
+file, set both variables, start.
+
+### What the ledger checks at every start
 
 At every start the ledger proves its append-only protection from the
 database's own records, and refuses to start, naming the fact that failed, when:
@@ -280,12 +348,14 @@ database's own records, and refuses to start, naming the fact that failed, when:
 - one of the three append-only triggers is missing from the ledger table in the
   `public` schema, switched off, made conditional, or no longer runs the function
   text shipped in `ledger_immutability.sql`, or the session is in replication mode
-  (which skips ordinary triggers). An absent trigger is installed, as on a first
-  start; one that is present but altered is refused and never repaired silently.
+  (which skips ordinary triggers). The bootstrap installs an absent trigger; one
+  that is present but altered is refused there too, never repaired silently.
 - the connected runtime role holds more than read and add on the ledger table,
   directly or through any role it can act as: ownership of the table, the schema
-  or a trigger function, `CREATEROLE`, or an update, delete, truncate or trigger
-  right.
+  or a trigger function, `CREATEROLE`, `REPLICATION`, the server's file and program
+  roles, the right to create objects in the ledger's schema, or an update, delete,
+  truncate or trigger right.
+- the table, a column, an index or a grant this version needs is not there.
 
 `verify_chain()` makes the same checks and reports `Ledger: UNLOCKED (...)`, and
 `scripts/verify_ledger.py` opens such a ledger, read-only, so that it can report it.
@@ -308,8 +378,9 @@ scripts/ledger_backup_verify.sh  [OUTFILE]
 ```
 
 It needs both `POSTGRES_PASSWORD` and `ICEBERG_LEDGER_RUNTIME_PASSWORD` and checks
-for them before dumping anything. It `pg_dump`s the ledger, restores into a throwaway database, runs
-`scripts/verify_ledger.py` (a thin CLI over `PostgreSQLLedger.verify_chain()`)
+for them before dumping anything, so it is a job for an administrator's machine, not
+the worker's. It `pg_dump`s the ledger, restores into a throwaway database, runs the
+bootstrap there, runs `scripts/verify_ledger.py` (a thin CLI over `PostgreSQLLedger.verify_chain()`)
 against the restored copy, and drops the throwaway database. Exit 0 means the
 dump restores and its chain verifies clean. Wire it into the job that ships
 backups offsite, so a bad backup fails loudly instead of sitting unnoticed

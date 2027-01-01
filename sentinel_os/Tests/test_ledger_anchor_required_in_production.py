@@ -22,11 +22,23 @@ _PG = dict(host="localhost", port=5432, dbname="iceberg",
 _NO_DATABASE = dict(_PG, host="127.0.0.1", port=1)
 
 
-def _fresh_ledger(**overrides):
+def _drop():
     conn = psycopg2.connect(connect_timeout=2, **_PG)
     conn.autocommit = True
     conn.cursor().execute("DROP TABLE IF EXISTS ledger_entries CASCADE;")
     conn.close()
+
+
+def _provisioned():
+    """An empty ledger set up by the separate owner step: a production writer
+    is refused the owner login."""
+    _drop()
+    PostgreSQLLedger.provision(**_PG, runtime_user=os.environ["ICEBERG_LEDGER_RUNTIME_USER"],
+                               runtime_password=os.environ["ICEBERG_LEDGER_RUNTIME_PASSWORD"])
+
+
+def _fresh_ledger(**overrides):
+    _drop()
     return PostgreSQLLedger(**dict(_PG, **overrides))
 
 
@@ -55,11 +67,12 @@ def test_production_without_an_anchor_refuses_to_start(monkeypatch, anchor_value
 
 def test_production_with_an_anchor_starts_and_anchors_its_head(tmp_path, monkeypatch):
     path = tmp_path / "ledger.anchor"
+    _provisioned()
     monkeypatch.setenv("FORTRESS_ENV", "production")
     monkeypatch.setenv(HEAD_ANCHOR_ENV, str(path))
     # A production profile refuses the dev override the suite's conftest sets.
     monkeypatch.delenv("ICEBERG_LEDGER_CONSERVATION_DEV_OVERRIDE", raising=False)
-    ledger = _fresh_ledger()
+    ledger = PostgreSQLLedger(host=_PG["host"], port=_PG["port"], dbname=_PG["dbname"])
     try:
         assert ledger.append("threshold_adjust", "billing_queue", 0.5, 0.6,
                              "production anchor test", {"why": "anchor"})

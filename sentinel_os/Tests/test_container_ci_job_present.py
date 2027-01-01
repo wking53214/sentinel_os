@@ -31,3 +31,7 @@ def test_the_container_job_checks_the_bare_run_and_the_baked_switch():
     assert "icebergkey_" in text
     assert "docker run --rm sentinel-os-ci" in text
     assert "import api_server_v2" in text
+
+
+def test_the_container_job_runs_the_compose_boundary_check():
+    assert "sentinel_os/scripts/check_compose_boundary.sh" in _container_steps_text()
