@@ -36,7 +36,7 @@ RECORDED_CODE_HASHES = {
 # The same promise for the lens this repo ships with a label of its own. The
 # Binding Precedent lens has none: whoever configures it names its version.
 RECORDED_LENS_CODE_HASHES = {
-    "regulatory:cfpb-ecoa-reg-b:1.0.2": "1afba3438dda962a069eeffcf973ee95c2666ae2b9cfe9ec1225c1478cce46e9",
+    "regulatory:cfpb-ecoa-reg-b:1.0.3": "d1b660b2150fe5b4db3ee6e174a294f7f9750652d9d17a654f249bd08d6eb3d5",
 }
 
 _CASSETTE_DIR = Path(__file__).resolve().parent.parent / "cassettes"

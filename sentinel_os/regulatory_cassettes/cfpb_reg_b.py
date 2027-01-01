@@ -204,6 +204,11 @@ CFPB_REG_B_PROFILE = RegulationCheckProfile(
         "score threshold",
         "overall profile",
     ),
+    # "Other" alone, or with its "specify" line left empty, names no reason.
+    # "Other: recent bankruptcy" names one and does not match.
+    placeholder_patterns=RegulationCheckProfile.placeholder_patterns + (
+        r"^others?(\s+reasons?)?([\s:,(-]*(please\s+)?specify[\s:_)]*)?[\s.:]*$",
+    ),
     # Prohibited bases appearing DIRECTLY as input variable names.
     # ECOA 701(a) list; age and public assistance carry limited
     # permitted uses, which is exactly why the finding is a flag for
@@ -281,12 +286,14 @@ class CFPBRegBLens(RegulatoryCassette):
     def __init__(self, block_on_placeholder: bool = False,
                  enable_input_authorization_tier_screen: bool = False,
                  enable_narrative_legitimacy_screen: bool = False,
-                 version: str = "1.0.2"):
+                 version: str = "1.0.3"):
         # 1.0.0 -> 1.0.1: the shared code-hash surface moved (fingerprint scope
         # 2, see any cassette's version comments), and a ledger that bound this
         # lens as 1.0.0 would refuse it. What the lens screens is UNCHANGED.
         # 1.0.1 -> 1.0.2: it moved again (governance_harness.py, a refused swap
         # leaves the current cassette governing). What it screens is UNCHANGED.
+        # 1.0.2 -> 1.0.3: what it screens CHANGED: "Other" with nothing after
+        # it is a placeholder reason.
         self._block_on_placeholder = bool(block_on_placeholder)
         self._enable_tier_screen = bool(enable_input_authorization_tier_screen)
         self._enable_narrative_screen = bool(enable_narrative_legitimacy_screen)
