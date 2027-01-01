@@ -42,6 +42,7 @@ from canonical_fields import (CONTRACT_CANONICAL_FIELDS,
                               gate_record)
 from cns.gate import subject_digest as cns_subject_digest
 import readable_json
+from startup_settings import check_profile, check_settings
 import os as _os_for_anchor  # noqa: E402  (aliased below; see _head_anchor_path)
 from twin_custody import (CustodyError, HEAD_ANCHOR_ENV, MAX_NESTING, SHIPPED_COLUMNS, binding_downgrade,
                           canonical_form, check_anchored_position, check_head_anchor,
@@ -553,6 +554,8 @@ class PostgreSQLLedger:
                 "INSERT only, no UPDATE/DELETE/DDL) so the app connection itself "
                 "cannot UPDATE/DELETE/DROP TRIGGER even if compromised or misused."
             )
+
+        check_profile() if read_only else check_settings()
 
         # Attestation enforcement is opt-in and OFF by default (D3). But if
         # it has been turned ON, a signing key MUST be configured -- there is

@@ -26,7 +26,7 @@ CONFIGURATION
 To check signatures (auditor, twin, writer):
   ICEBERG_LEDGER_SIGNET_REGISTRY      path of the signed registry file
   ICEBERG_LEDGER_SIGNET_ROOT_KEY      the root public key, 64 hex, obtained apart from that file
-  ICEBERG_LEDGER_SIGNET_MIN_VERSION   optional: refuse a registry older than this version
+  ICEBERG_LEDGER_SIGNET_MIN_VERSION   refuse a registry older than this version; required with FORTRESS_ENV=production
 To sign, in addition (the writer only):
   ICEBERG_LEDGER_SIGNET_SOCKET        SIGNET's socket; setting it turns signing through SIGNET on
   ICEBERG_LEDGER_SIGNET_UID           the account number SIGNET runs as; nothing is sent to any other
@@ -44,7 +44,8 @@ When the registry lists the person purpose (label `sentinel-ledger-person/1 <led
 person's act (canonical_fields.PERSON_RECORD_KINDS) holds only under a key of that purpose, and no other row does. In
 SIGNET's config `allowed_uids` then gives that purpose to the accounts the web entrance and the operator's commands run
 under, and not to the worker's, so the worker cannot record an approval in a reviewer's name. It counts for the whole
-ledger, so list the purpose before the first such row: an earlier one, signed as an ordinary row, no longer holds.
+ledger, so list the purpose before the first such row: an earlier one, signed as an ordinary row, no longer holds. A
+production writer that signs through SIGNET does not start without it.
 
 The registry is read again whenever the file changes, so a revocation takes effect without a restart.
 """
@@ -270,6 +271,10 @@ def verifier_from_env() -> Optional[SignetVerifier]:
     try:
         stated = os.environ.get(ENV_MIN_VERSION)
         oldest = int(stated or 1)
+        if os.environ.get("FORTRESS_ENV") == "production" and (not stated or oldest < 1):
+            raise ValueError(f"{ENV_MIN_VERSION} is {stated!r}, and with FORTRESS_ENV=production it must name the "
+                             f"newest version published: without it an older registry, from before a key was revoked, "
+                             f"can be put back")
         found = os.stat(path)
         key = (path, found.st_mtime_ns, found.st_size, found.st_ino, root, oldest,
                os.environ.get(ENV_ROW_PURPOSE), os.environ.get(ENV_HEAD_PURPOSE), os.environ.get(ENV_PERSON_PURPOSE))
@@ -307,4 +312,8 @@ def signer_from_env() -> Optional[SignetKey]:
     if not (uid.isascii() and uid.isdigit()):
         raise RuntimeError(f"{ENV_SOCKET} is set, so {ENV_UID} must be the account number SIGNET runs as: without it "
                            f"any program that takes the socket's place would be asked to sign")
+    if os.environ.get("FORTRESS_ENV") == "production" and verifier.person_purpose is None:
+        raise RuntimeError("SIGNET's registry lists no purpose for what a person did (sentinel-ledger-person), and with "
+                           "FORTRESS_ENV=production it must: without it the worker can sign an approval in anybody's "
+                           "name. See DEPLOYMENT.md")
     return SignetKey(verifier, path, int(uid))

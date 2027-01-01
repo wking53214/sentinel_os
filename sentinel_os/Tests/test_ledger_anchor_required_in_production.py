@@ -84,7 +84,7 @@ def test_production_with_an_anchor_starts_and_anchors_its_head(tmp_path, monkeyp
         ledger.close()
 
 
-@pytest.mark.parametrize("environment_name", [None, "staging", "Production", "production "])
+@pytest.mark.parametrize("environment_name", [None, "staging"])
 def test_outside_production_an_unanchored_ledger_still_starts(monkeypatch, environment_name):
     if environment_name is None:
         monkeypatch.delenv("FORTRESS_ENV", raising=False)

@@ -1055,3 +1055,22 @@ def test_the_comparison_lists_one_purpose_at_a_time(world, harness, apart, tmp_p
         assert [line.split()[0] for line in out.out.splitlines()] == apart.signed(purpose)
         assert "signed for" in out.err
     assert signed_digests.main(["--export", str(export), "--purpose", HEAD]) == 2
+
+
+@pytest.mark.parametrize("version", [None, "0", "one"])
+def test_production_needs_the_newest_registry_version(signet, monkeypatch, version):
+    monkeypatch.setenv("FORTRESS_ENV", "production")
+    if version is not None:
+        monkeypatch.setenv(sa.ENV_MIN_VERSION, version)
+    with pytest.raises(RuntimeError, match="cannot be used"):
+        sa.verifier_from_env()
+
+
+def test_production_needs_the_purpose_for_people(signet, apart, monkeypatch):
+    monkeypatch.setenv("FORTRESS_ENV", "production")
+    monkeypatch.setenv(sa.ENV_MIN_VERSION, "1")
+    assert sa.signer_from_env().verifier.person_purpose == PERSON
+    _use(monkeypatch, signet)
+    assert sa.verifier_from_env().person_purpose is None        # whoever only checks is not stopped
+    with pytest.raises(RuntimeError, match="what a person did"):
+        sa.signer_from_env()

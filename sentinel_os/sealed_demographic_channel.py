@@ -42,6 +42,7 @@ from psycopg2.extras import Json
 from psycopg2.pool import SimpleConnectionPool
 
 from governance.ledger_locks import account_problems
+from startup_settings import check_profile
 
 DEFAULT_RUNTIME_USER = "sealed_channel_writer"
 HOW_TO_PROVISION = ("set SEALED_CHANNEL_RUNTIME_PASSWORD and run "
@@ -137,6 +138,7 @@ class SealedDemographicChannel:
                 "ledger_entries or anything else)."
             )
 
+        check_profile()
         if os.getenv("FORTRESS_ENV") == "production":
             held = [name for name in ("POSTGRES_PASSWORD", "PGPASSWORD")
                     if os.getenv(name) and os.getenv(name) != runtime_password]

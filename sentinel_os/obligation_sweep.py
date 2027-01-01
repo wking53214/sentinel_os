@@ -72,6 +72,7 @@ from regulatory_checks import (
     check_geographic_outcome_equity,
     check_statistical_outcome_equity,
 )
+from startup_settings import check_profile
 
 _log = logging.getLogger(__name__)
 
@@ -684,6 +685,7 @@ def main() -> None:
                  "every twin route this script calls is auth-gated (AC-13)")
 
     # This job only reads the ledger.
+    check_profile()
     if os.environ.get("FORTRESS_ENV") == "production":
         ledger_conn = readonly_account.connect(dsn=args.ledger_dsn)
     else:
