@@ -12,12 +12,14 @@ from typing import Any, Dict
 
 import psycopg2.extras
 
+from twin_custody import NOT_READ
+
 
 def readable_json(text: str) -> Any:
     try:
         return json.loads(text)
     except (ValueError, RecursionError) as exc:
-        return [f"JSON this program cannot read ({type(exc).__name__})"]
+        return [f"{NOT_READ} read ({type(exc).__name__})"]
 
 
 def writable_row(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -28,7 +30,7 @@ def writable_row(row: Dict[str, Any]) -> Dict[str, Any]:
             try:
                 json.dumps(value, indent=1, default=str)
             except (ValueError, RecursionError) as exc:
-                row[name] = [f"JSON this program cannot write ({type(exc).__name__})"]
+                row[name] = [f"{NOT_READ} write ({type(exc).__name__})"]
     return row
 
 

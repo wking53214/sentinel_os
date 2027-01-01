@@ -557,11 +557,40 @@ def canonical_form(row: Dict[str, Any]) -> Dict[str, Any]:
     return canonical
 
 
-def unhashed_claims(row: Dict[str, Any]) -> List[str]:
-    """Optional forensic columns this row fills and its hash does not cover.
-    No writer leaves one, and one could be changed without a trace."""
+#: How deep a JSON body may be nested. No case comes near it. Python versions
+#: give up at different depths, so without one number two checkers would read
+#: one row two ways.
+MAX_NESTING = 200
+
+#: How readable_json.py marks a body it could not read or write out again.
+NOT_READ = "JSON this program cannot"
+
+
+def too_deep(value: Any) -> bool:
+    """Whether a JSON value is nested more than MAX_NESTING deep."""
+    level = [value]
+    for _ in range(MAX_NESTING + 1):
+        level = [item for body in level if isinstance(body, (dict, list, tuple))
+                 for item in (body.values() if isinstance(body, dict) else body)
+                 if isinstance(item, (dict, list, tuple))]
+        if not level:
+            return False
+    return True
+
+
+def no_writer_leaves(row: Dict[str, Any]) -> Optional[str]:
+    """Why no writer of this ledger left this row, whatever its hash says, or
+    None. An optional column that is filled and not covered by the hash could
+    be changed without a trace. A body nested too deep cannot be exported."""
     canonical = canonical_form(row)
-    return [name for name in _OPTIONAL_HASHED_FIELDS if row.get(name) and name not in canonical]
+    loose = [name for name in _OPTIONAL_HASHED_FIELDS if row.get(name) and name not in canonical]
+    if loose:
+        return f"it fills {', '.join(loose)}, which no {row.get('record_kind') or 'legacy'} row's hash covers"
+    for name in ("data", "input_data", "policy_parameters", "decision_output", "ai_cost"):
+        body = row.get(name)
+        if too_deep(body) or (isinstance(body, list) and str(body[:1]).startswith(f"['{NOT_READ}")):
+            return f"its {name} is nested more than {MAX_NESTING} deep, or is JSON no program here can read"
+    return None
 
 
 def recompute_current_hash(row: Dict[str, Any]) -> str:
@@ -1149,10 +1178,9 @@ def deep_verify_row(row: Dict[str, Any], keys: Any = None) -> Tuple[bool, Option
     if recomputed != row.get("current_hash"):
         return False, (f"{VIOLATION_TAMPERED}: hash-mismatch: recomputed {recomputed[:16]}.. "
                        f"!= stored {str(row.get('current_hash'))[:16]}..")
-    loose = unhashed_claims(row)
+    loose = no_writer_leaves(row)
     if loose:
-        return False, (f"{VIOLATION_TAMPERED}: it fills {', '.join(loose)}, which no "
-                       f"{row.get('record_kind') or 'legacy'} row's hash covers")
+        return False, f"{VIOLATION_TAMPERED}: {loose}"
     ok, detail = verify_subject_binding(row)
     if not ok:
         return ok, detail

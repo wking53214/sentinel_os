@@ -16,6 +16,7 @@ import psycopg2
 import pytest
 
 import bar_proofs as bpf
+import readable_json
 import twin_custody as tc
 from Tests.conftest import PG_CONFIG
 from Tests.test_anchor_guard import _KEY, world  # noqa: F401  (fixture)
@@ -310,6 +311,55 @@ def test_a_subject_nested_too_deep_is_a_finding_everywhere(world, decided):  # n
     assert _first_named(world, decided.ledger) == (forged, forged, forged)
 
 
+@pytest.mark.parametrize("body", ['{"a":' * 300 + "1" + "}" * 300, "[" * 3000 + "]" * 3000, '{"n": ' + "1" * 5000 + "}"])
+@pytest.mark.parametrize("column", ["policy_parameters", "data"])
+def test_a_body_no_program_can_read_is_a_finding_everywhere(world, decided, body, column):  # noqa: F811
+    """Also in a column the row's hash does not cover, and after the export has replaced it."""
+    _, run, anchor = world
+    last = _rows(run)[-1]
+    row = {**dict.fromkeys(tc.SHIPPED_COLUMNS), "action_type": "x", "previous_hash": last["current_hash"],
+           column: readable_json.readable_json(body)}
+    row["current_hash"] = tc.recompute_current_hash(row)
+    forged = _insert_as_the_writer(world[0].dbname, {**row, column: body})
+    sent = [json.loads(json.dumps(readable_json.writable_row(dict(r)), default=str)) for r in _rows(run)]
+    keys = att.KeySet(_KEY.encode())
+    primary = decided.ledger.verify_chain(mode="audit")["violations"]
+    assert primary[0].startswith(f"Entry {forged}:")
+    assert tc.verify_rows(sent, keys)[0] == forged
+    assert verify_receipts.verify(sent, tc.read_head_anchor(str(anchor)), keys)[1] == forged
+
+
+@pytest.mark.parametrize("column", ["input_data", "policy_parameters", "decision_output"])
+def test_a_body_that_is_not_an_object_reads_the_same_everywhere(world, decided, column):  # noqa: F811
+    """A bare JSON number or text is stored as given. The primary tried to parse it a second time."""
+    _, run, _ = world
+    row = {**dict.fromkeys(tc.SHIPPED_COLUMNS), "action_type": "x", "data": {"note": "older"},
+           "previous_hash": _rows(run)[-1]["current_hash"], column: 1.5}
+    row["current_hash"] = tc.recompute_current_hash(row)
+    forged = _insert_as_the_writer(world[0].dbname, {**row, column: "1.5"})
+    named = [v for v in decided.ledger.verify_chain(mode="audit")["violations"] if v.startswith(f"Entry {forged}:")]
+    found = tc.verify_rows(_rows(run), att.KeySet(_KEY.encode()))
+    assert bool(named) == bool(found), (named, found)
+
+
+# -- many false rows -----------------------------------------------------------------------------
+
+def test_many_false_rows_do_not_cost_a_query_each(world, decided, monkeypatch):  # noqa: F811
+    for n in range(12):
+        _false_decision(world, f"F-{n}")
+    calls, check = [], decided.ledger._decisions_written_here
+    monkeypatch.setattr(decided.ledger, "_decisions_written_here", lambda *a: calls.append(1) or check(*a))
+    assert [d["input_data"]["episode_id"] for d in decided.ledger.get_decisions(limit=1)] == ["S-1"]
+    assert len(calls) == 2
+
+
+def test_the_window_of_one_queue_holds_no_false_decision(world, decided):  # noqa: F811
+    real = [r for r in _rows(world[1]) if r["record_kind"] == "governance_decision"][0]
+    _false_decision(world)
+    found = decided.ledger.get_decisions_by_node_in_window(real["node"], "2000-01-01", "2100-01-01")
+    assert [d["input_data"]["episode_id"] for d in found] == ["S-1"]
+
+
 # -- what goes in is what comes out --------------------------------------------------------------
 
 @pytest.mark.parametrize("value", [-0.0, 1e-7, 0.1 + 0.2, 9999999999999998.0])
@@ -342,6 +392,16 @@ def test_a_number_the_database_would_change_is_refused_by_every_writer(world, de
         with pytest.raises(ValueError, match="would not be stored as given"):
             write()
     assert len(_rows(world[1])) == before and ledger.verify_chain()["ok"]
+
+
+def test_a_body_nested_too_deep_is_refused_before_it_is_written(world, decided):  # noqa: F811
+    real, deep = decided.ledger.get_decisions()[0], 1
+    for _ in range(tc.MAX_NESTING + 2):
+        deep = {"d": deep}
+    before = len(_rows(world[1]))
+    with pytest.raises(ValueError, match="nested more than"):
+        decided.ledger.supersede_decision(real["id"], "ann", "appeal", deep)
+    assert len(_rows(world[1])) == before
 
 
 def test_a_digest_that_is_not_one_is_refused_before_it_is_written(world, decided, monkeypatch):  # noqa: F811

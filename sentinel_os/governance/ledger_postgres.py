@@ -43,10 +43,10 @@ from canonical_fields import (CONTRACT_CANONICAL_FIELDS,
 from cns.gate import subject_digest as cns_subject_digest
 import readable_json
 import os as _os_for_anchor  # noqa: E402  (aliased below; see _head_anchor_path)
-from twin_custody import (CustodyError, HEAD_ANCHOR_ENV, SHIPPED_COLUMNS, binding_downgrade,
+from twin_custody import (CustodyError, HEAD_ANCHOR_ENV, MAX_NESTING, SHIPPED_COLUMNS, binding_downgrade,
                           canonical_form, check_anchored_position, check_head_anchor,
                           nameless_row, read_head_anchor, outdated_signature, note_signet_key, unsigned_binding,
-                          unhashed_claims, unsigned_decision, unsigned_evidence,
+                          no_writer_leaves, too_deep, unsigned_decision, unsigned_evidence,
                           verify_gate_record, verify_subject_binding, write_head_anchor)
 from .human_selection_v1 import HUMAN_SELECTIONS
 from .floor_policy import (KNOWN_FLOORS, LEVEL_REPORT, LEVELS as FLOOR_LEVELS,
@@ -400,6 +400,8 @@ def jsonb_stored_form(value: Any, field: str, what: str = "Governance decision")
     Every other value is returned as given (a fresh copy, so the caller's
     mapping is never modified).
     """
+    if too_deep(value):
+        raise ValueError(f"{what} rejected: {field} is nested more than {MAX_NESTING} deep")
     unfaithful = jsonb_unfaithful(value)
     if unfaithful:
         raise ValueError(
@@ -418,7 +420,6 @@ _VERIFIED_COLUMNS = (
     "decision_output", "cassette_hash", "cassette_code_hash", "model_identity", "authorized_by",
     "supersedes_id", "supersedes_hash", "outcome_obligation", "replaces_hash", "ai_cost",
     "shadow_run_hash", "decision_hash", "authorized_by_sig", "subject_digest", "shuffle_seed")
-_JSON_COLUMNS = ("data", "input_data", "policy_parameters", "decision_output", "ai_cost")
 
 def _stored(value: Any, field: str, what: str) -> Any:
     """jsonb_stored_form for a body a caller may have built from Python values:
@@ -4415,8 +4416,10 @@ class PostgreSQLLedger:
                 params.append(cassette_version)
             query += " ORDER BY id DESC LIMIT %s"
             found, before = [], 2 ** 62
+            size = limit
             while limit is None or len(found) < limit:
-                cursor.execute(query, (before, *params, None if limit is None else limit - len(found)))
+                cursor.execute(query, (before, *params, size))
+                size = None if limit is None else max(limit, 500)  # many false rows cost few queries
                 page = cursor.fetchall()
                 if not page:
                     break
@@ -4425,7 +4428,7 @@ class PostgreSQLLedger:
                 found.extend(row for row in page if row[0] in written)
 
             decisions = []
-            for row in found:
+            for row in found[:limit]:
                 decisions.append({
                     "id": row[0],
                     "timestamp": row[1].isoformat() if row[1] else None,
@@ -4453,7 +4456,7 @@ class PostgreSQLLedger:
         again by this ledger object under the same keys: rows are not changed,
         and verify_chain is what looks for one that was."""
         keys = attestation_keyset()
-        held = (frozenset(keys.trusted), frozenset(keys.retired), id(keys.signet))
+        held = (frozenset(keys.trusted), frozenset(keys.retired), keys.signet)
         if getattr(self, "_counted_under", None) != held:
             self._counted_under, self._counted_ids = held, set()
         new = [i for i in ids if i not in self._counted_ids]
@@ -4473,22 +4476,32 @@ class PostgreSQLLedger:
         from get_decisions() (which has no time or node filter) rather than
         overloading that method's existing contract -- this one exists for
         one purpose, aggregation over the result is the caller's job, not
-        this method's.
+        this method's. A decision this ledger did not write is left out.
         """
         conn = self.pool.getconn()
         try:
             cursor = conn.cursor()
-            cursor.execute("""
-                SELECT id, timestamp, node, input_data, decision_output
-                FROM ledger_entries
-                WHERE record_kind = 'governance_decision'
-                  AND node = %s
-                  AND timestamp >= %s AND timestamp < %s
-                ORDER BY id ASC
-                LIMIT %s
-            """, (node, since_iso, until_iso, limit))
+            found: List[Any] = []
+            after = 0
+            while len(found) < limit:
+                cursor.execute("""
+                    SELECT id, timestamp, node, input_data, decision_output
+                    FROM ledger_entries
+                    WHERE record_kind = 'governance_decision'
+                      AND node = %s
+                      AND timestamp >= %s AND timestamp < %s
+                      AND id > %s
+                    ORDER BY id ASC
+                    LIMIT %s
+                """, (node, since_iso, until_iso, after, max(limit, 500)))
+                page = cursor.fetchall()
+                if not page:
+                    break
+                after = page[-1][0]
+                written = self._decisions_written_here(cursor, [row[0] for row in page])
+                found.extend(row for row in page if row[0] in written)
             rows = []
-            for row in cursor.fetchall():
+            for row in found[:limit]:
                 rows.append({
                     "id": row[0],
                     "timestamp": row[1].isoformat() if row[1] else None,
@@ -4784,17 +4797,13 @@ class PostgreSQLLedger:
                     # The witness's own rebuild, kind by kind, so the two cannot
                     # read one row two ways (twin_custody.canonical_form).
                     whole = dict(zip(_VERIFIED_COLUMNS, row))
-                    for name in _JSON_COLUMNS:
-                        whole[name] = self._as_json(whole[name])
                     canonical_entry = canonical_form(whole)
                     # The content pre-hash an abv3 signature covers: the
                     # entry without the signature.
                     row_prehash = _content_prehash(canonical_entry)
-                    loose = unhashed_claims(whole)
+                    loose = no_writer_leaves(whole)
                     if loose:
-                        violations.append(
-                            f"Entry {row_id}: TAMPERED (it fills {', '.join(loose)}, which no "
-                            f"{record_kind or 'legacy'} row's hash covers)")
+                        violations.append(f"Entry {row_id}: TAMPERED ({loose})")
 
                     # Recompute hash from canonical form
                     recomputed_hash = hashlib.sha256(
@@ -4826,7 +4835,7 @@ class PostgreSQLLedger:
                     if record_kind == "governance_decision":
                         gate_row = {"record_kind": record_kind,
                                     "cassette_version": cassette_version,
-                                    "decision_output": self._as_json(decision_output),
+                                    "decision_output": decision_output,
                                     "subject_digest": subject_digest}
                         gate_ok, gate_detail = verify_gate_record(gate_row)
                         if not gate_ok:
