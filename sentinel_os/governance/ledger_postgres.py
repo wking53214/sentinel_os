@@ -5604,6 +5604,40 @@ class PostgreSQLLedger:
         finally:
             self.pool.putconn(conn)
 
+    def said_about_decision(self, decision_hash: str, episode_id: str) -> Dict[str, List[Dict[str, Any]]]:
+        """What other rows say about one decision, for somebody about to act
+        on it. `contested`: a supersession of it, or a person's override or
+        escalation. Counted whoever wrote the row and whatever its signature
+        says: a false one stops an action, and a real one left out would let
+        it go. `disclosed`: every finding a live lens put on the chain for
+        this episode, those of an earlier attempt that failed included. Each
+        row comes with its signature status."""
+        conn = self.pool.getconn()
+        try:
+            cursor = conn.cursor()
+            cursor.execute(
+                f"SELECT {', '.join(SHIPPED_COLUMNS)} FROM ledger_entries "  # nosec B608 (fixed names)
+                "WHERE (record_kind = 'decision_supersession' AND supersedes_hash = %s) "
+                "OR (record_kind = 'human_selection' AND decision_hash = %s "
+                "    AND data->>'human_selection' IS DISTINCT FROM 'concur') "
+                "OR (record_kind = 'regulatory_disclosure' AND data->>'subject' = %s) ORDER BY id;",
+                (decision_hash, decision_hash, episode_id))
+            rows = [dict(zip(SHIPPED_COLUMNS, values)) for values in cursor.fetchall()]
+            keys = attestation_keyset()
+            found: Dict[str, List[Dict[str, Any]]] = {"contested": [], "disclosed": []}
+            for row in rows:
+                data = row["data"] or {}
+                disclosed = row["record_kind"] == "regulatory_disclosure"
+                found["disclosed" if disclosed else "contested"].append({
+                    "id": row["id"], "record_kind": row["record_kind"], "by": row["authorized_by"],
+                    "signature": self._checked_here(cursor, row, keys)[0],
+                    **({"lens": row["cassette_version"], "check": data.get("check"), "action": data.get("action"),
+                        "finding": row["decision_output"]} if disclosed
+                       else {"said": data.get("human_selection") or "superseded"})})
+            return found
+        finally:
+            self.pool.putconn(conn)
+
     def episode_decision_exists(self, episode_id: str) -> bool:
         """Check whether a governance_decision for this episode_id has
         already been recorded.

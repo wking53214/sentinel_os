@@ -76,6 +76,7 @@ def test_an_approved_letter_leaves_exactly_as_written(harness, send, mailed):
     assert result.released and mailed == [LETTER]
     assert shown == [result.checked] and result.checked.decision_hash == harness.ledger.latest_episode_decision_hash("L-1")
     assert result.checked.decision_hash in result.checked.scope
+    assert result.checked.outcome["outcome"] == "denied" and result.checked.governed is True
 
 
 @pytest.mark.parametrize("approve", [
@@ -119,6 +120,79 @@ def test_a_letter_must_match_the_decision_in_force(harness, send, mailed):
     assert mailed == []
 
 
+@pytest.mark.parametrize("line", [
+    "Reason: {}", "- {}.", "1. {};", "(2) {}", "   {}", "Principal reason for the decision: {}."])
+def test_a_reason_stands_on_its_own_line(line):
+    assert lr._states("The application was denied.\n" + line.format("2 late payments and income of $3,150"),
+                      "2 late payments and income of $3,150")
+
+
+@pytest.mark.parametrize("line", [
+    "1{}", "$1{}", "-{}", "0.{}", "1:{}", "{},000", "{}0", "{}.50", "{}%", "{} million", "{} was not the reason.",
+    "You do not have {}", "{}, as reported by nobody"])
+def test_a_reason_changed_by_what_it_touches_is_not_the_reason(line):
+    """EXECUTED before this check: a recorded "2 late payments ... $3,150" left as "12 late payments ... $3,150,000"."""
+    assert not lr._states("The application was denied.\n" + line.format("2 late payments and income of $3,150"),
+                          "2 late payments and income of $3,150")
+
+
+@pytest.mark.parametrize("hidden", ["<!-- {} -->", "<span style='display:none'>{}</span>", "{}&nbsp;"])
+def test_a_letter_with_markup_is_refused(harness, send, mailed, hidden):
+    decide(harness)
+    refused(lr.NOT_PLAIN_TEXT, send, letter=f"The application was denied.\n{REASON}.\n" + hidden.format("more"))
+    assert mailed == []
+
+
+def _supersede(harness, row):
+    harness.ledger.supersede_decision(row["id"], "credit-officer", "wrong income", {"outcome": "approved"})
+
+
+def _select(what):
+    return lambda harness, row: harness.ledger.record_human_selection(row["current_hash"], what, "reviewer-1")
+
+
+@pytest.mark.parametrize("act", [_supersede, _select("override"), _select("escalate")])
+@pytest.mark.parametrize("when", ["before", "while the approver reads"])
+def test_a_decision_a_person_went_against_is_not_announced(harness, send, mailed, act, when):
+    decide(harness)
+    row = harness.ledger.decision_in_force("L-1")[0]
+    if when == "before":
+        act(harness, row)
+        refused(lr.CONTESTED, send)
+    else:
+        result = send(approve=lambda checked, candidate: (act(harness, row), mint(candidate))[1])
+        assert not result.released and result.reason == lr.DECISION_CHANGED
+    assert mailed == []
+    about, issues = episode(reason=REASON.replace("48.2", "44.0"))       # the way forward: a corrected decision
+    assert harness.process(about, issues, replaces_hash=row["current_hash"])["decision_recorded"]
+    assert send(letter=LETTER.replace("48.2", "44.0"), about=about).released
+
+
+def test_a_person_who_agreed_does_not_stop_the_letter(harness, send, mailed):
+    decide(harness)
+    _select("concur")(harness, harness.ledger.decision_in_force("L-1")[0])
+    assert send().released
+
+
+def test_an_unsigned_claim_against_the_decision_still_stops_the_letter(harness, send, mailed):
+    """Somebody with the database login and no key can hold a letter back this way. They cannot send one."""
+    decide(harness)
+    row = harness.ledger.decision_in_force("L-1")[0]
+    _insert_forged(harness, record_kind="decision_supersession", supersedes_id=row["id"],
+                   supersedes_hash=row["current_hash"], authorized_by=None, authorized_by_sig=None, newest=False)
+    refused(lr.CONTESTED, send)
+
+
+def test_the_approver_is_shown_every_finding_on_the_ledger_for_the_case(harness, send):
+    """Also one a failed attempt left behind, which the decision finally recorded says nothing about."""
+    harness.ledger.record_regulatory_disclosure(
+        "regulatory:case-facts-review:1", "Internal rule", "case_facts_review", "flag", "L-1", {"classification": "concern"})
+    decide(harness)
+    [found] = send().checked.disclosed
+    assert (found["check"], found["finding"], found["signature"]) == (
+        "case_facts_review", {"classification": "concern"}, STATUS_OK)
+
+
 def test_a_recorded_reason_may_wrap_onto_the_next_line(harness, send, mailed):
     decide(harness)
     letter = LETTER.replace("is above the", "is above\nthe")
@@ -143,7 +217,7 @@ def test_a_decision_corrected_while_the_approver_was_reading_is_not_announced(ha
     assert not result.released and result.reason == lr.DECISION_CHANGED and mailed == []
 
 
-def _insert_forged(harness, **changed):
+def _insert_forged(harness, newest=True, **changed):
     """A newer row for this episode, written by somebody who can insert but holds no key: real content, a right hash,
     posing as a correction because the database refuses a second original."""
     row, status = harness.ledger.decision_in_force("L-1")
@@ -151,12 +225,14 @@ def _insert_forged(harness, **changed):
     row = {**row, **changed, "id": row["id"] + 1, "previous_hash": row["current_hash"],
            "replaces_hash": row["current_hash"]}
     row["current_hash"] = recompute_current_hash(row)
+    if not newest:
+        row["replaces_hash"] = None
     conn = psycopg2.connect(host="localhost", port=5432, dbname="iceberg", user="iceberg", password="iceberg")
     with conn, conn.cursor() as cursor:
         cursor.execute(f"INSERT INTO ledger_entries ({', '.join(row)}) VALUES ({', '.join(['%s'] * len(row))})",
                        [Json(value) if isinstance(value, (dict, list)) else value for value in row.values()])
     conn.close()
-    assert harness.ledger.latest_episode_decision_hash("L-1") == row["current_hash"]
+    assert not newest or harness.ledger.latest_episode_decision_hash("L-1") == row["current_hash"]
 
 
 @pytest.mark.parametrize("change", [
