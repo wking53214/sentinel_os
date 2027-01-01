@@ -179,7 +179,11 @@ class IvrCassette(Cassette, TelephonyIngest, RoutingTopology,
             # regulatory_cassette_interface.py (a lens block is recorded as a
             # decision). This cassette's own behaviour is UNCHANGED. 2.0.11 is
             # new in this repo; GSA-815 must not have used it under this name.
-            version="2.0.11",
+            # 2.0.11 -> 2.0.13: governance_harness.py changed (a refused swap leaves the
+            # current cassette governing), so the code hash moved. This
+            # cassette's own behaviour is UNCHANGED. 2.0.13 and not
+            # 2.0.12, which GSA-815's IVR cassette has used.
+            version="2.0.13",
             description="Traditional call center IVR",
             domain="ivr"
         )

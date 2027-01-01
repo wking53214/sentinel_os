@@ -293,7 +293,10 @@ class MortgageCassette(Cassette, OutcomeObligations, InterpretationTestable):
             # and two files already covered changed, regulatory_deck.py and
             # regulatory_cassette_interface.py (a lens block is recorded as a
             # decision). This cassette's own behaviour is UNCHANGED.
-            version="1.0.4",
+            # 1.0.4 -> 1.0.5: governance_harness.py changed (a refused swap leaves the
+            # current cassette governing), so the code hash moved. This
+            # cassette's own behaviour is UNCHANGED.
+            version="1.0.5",
             description="Residential mortgage lending",
             domain="mortgage",
         )

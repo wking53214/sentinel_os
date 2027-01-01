@@ -128,7 +128,10 @@ class BankingCassette(Cassette, RoutingTopology, SelfHealing):
             # and two files already covered changed, regulatory_deck.py and
             # regulatory_cassette_interface.py (a lens block is recorded as a
             # decision). This cassette's own behaviour is UNCHANGED.
-            version="2.0.8",
+            # 2.0.8 -> 2.0.9: governance_harness.py changed (a refused swap leaves the
+            # current cassette governing), so the code hash moved. This
+            # cassette's own behaviour is UNCHANGED.
+            version="2.0.9",
             description="Financial services & banking",
             domain="banking"
         )
