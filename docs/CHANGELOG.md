@@ -25,6 +25,10 @@ full detail; this is the skim version.
   writer cannot choose a row's number or time, and an event no signed decision lists is reported. Upgrade
   the checkers first, then run the bootstrap, then start the worker. Whoever holds the signing key
   can still forge. Delivery record: `APPLY_signed_evidence.md`.
+- **A refused cassette swap leaves the current cassette governing.** The harness used to keep the
+  refused one. Nothing in this repository swaps while running; a program of its own that calls
+  `swap_cassette` could have been affected. Every cassette and the Reg B lens have a new version
+  label. Delivery record: `APPLY_refused_swap.md`.
 
 ## 2026-12-31
 

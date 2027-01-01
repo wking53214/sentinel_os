@@ -200,7 +200,7 @@ class GovernanceHarness:
                 "dev/offline run."
             )
         if self.ledger is not None:
-            self._bind_current_cassette()
+            self._bind_cassette(cassette)
             if service_identity:
                 self.ledger.require_signed_decisions(service_identity)
 
@@ -222,12 +222,14 @@ class GovernanceHarness:
         """Replace the governing cassette. Read at decision time, not
         cached -- the very next process() call sees it. Refuses (and
         does not replace the current cassette) exactly as construction
-        does: telephony rejected, an invalid cassette rejected."""
+        does: telephony rejected, an invalid cassette rejected, one the
+        ledger will not bind rejected. The binding comes first, so whatever
+        stops it leaves the current cassette governing."""
         self._refuse_if_telephony(cassette)
         validate_cassette(cassette)
-        self.cassette = cassette
         if self.ledger is not None:
-            self._bind_current_cassette()
+            self._bind_cassette(cassette)
+        self.cassette = cassette
 
     # ---- ledger connection / binding ----
 
@@ -265,11 +267,11 @@ class GovernanceHarness:
                 ) from exc
             return None
 
-    def _bind_current_cassette(self) -> None:
-        params = validate_cassette(self.cassette)
+    def _bind_cassette(self, cassette: Cassette) -> None:
+        params = validate_cassette(cassette)
         snapshot = serialize_cassette_for_ledger(params)
         cassette_hash = compute_cassette_hash(snapshot)
-        code_hash = compute_cassette_code_hash(self.cassette)
+        code_hash = compute_cassette_code_hash(cassette)
         self.ledger.bind_cassette_version(
             params.cassette_version, cassette_hash, code_hash)
 

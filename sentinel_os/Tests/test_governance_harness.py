@@ -257,7 +257,7 @@ def test_harness_binds_cassette_on_construction():
                "cassette_hash, cassette_code_hash, authorized_by, authorized_by_sig "
                "FROM ledger_entries WHERE record_kind='cassette_binding' "
                "AND cassette_version=%s ORDER BY id DESC LIMIT 1",
-               ("mortgage:mortgage-v1:1.0.4",))
+               ("mortgage:mortgage-v1:1.0.5",))
     row = cur.fetchone()
     assert row is not None, "expected a cassette_binding row for mortgage"
     # The stored current_hash must actually be what the canonical entry
@@ -349,3 +349,36 @@ def test_content_reused_version_string_is_refused_at_load():
     with pytest.raises(ValueError, match="binding conflict"):
         GovernanceHarness(PG_CONFIG, V2Different())
     harness_a.shutdown()
+
+
+@requires_pg
+@pytest.mark.parametrize("stopped_by", ["changed rules under a used label", "the ledger write failed"])
+def test_a_swap_the_ledger_does_not_bind_keeps_the_current_cassette(monkeypatch, stopped_by):
+    """The refused cassette would skip the review: its trigger is 50, the bound one's is 1."""
+    tag = uuid.uuid4().hex[:8]
+
+    class Bound(MortgageCassette):
+        def get_config(self):
+            from cassette_interface import CassetteConfig
+            return CassetteConfig(name=f"swap-{tag}", version="1.0.0",
+                                  description="d", domain="mortgage")
+
+    class Refused(Bound):
+        def get_governance_parameters(self):
+            params = super().get_governance_parameters()
+            params["governance_trigger"]["value"] = 50
+            return params
+
+    current = Bound()
+    harness = GovernanceHarness(PG_CONFIG, current)
+    harness.decider = StubDecider()
+    with monkeypatch.context() as patched:
+        if stopped_by == "the ledger write failed":
+            def fail(*args, **kwargs):
+                raise ConnectionError("no answer")
+            patched.setattr(harness.ledger, "bind_cassette_version", fail)
+        with pytest.raises((ValueError, ConnectionError)):
+            harness.swap_cassette(Refused())
+    assert harness.cassette is current
+    assert harness.process(_clean_episode(f"E-{tag}", mismatch=True), issue_count=1)["governed"] is True
+    harness.shutdown()
