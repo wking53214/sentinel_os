@@ -18,7 +18,7 @@ from canonical_fields import (CONTRACT_CANONICAL_FIELDS,
                               CONTRACT_KINDS_WITH_FINDING,
                               apply_optional_hashed_fields,
                               event_v1_to_body,
-                              observed_event_canonical,
+                              observed_event_canonical, observed_event_digest,
                               ATTESTATION_POLICY_RECORD_KIND,
                               FLOOR_POLICY_RECORD_KIND,
                               REVIEWER_REVOCATION_RECORD_KIND,
@@ -37,7 +37,7 @@ from canonical_fields import (CONTRACT_CANONICAL_FIELDS,
                               DECISION_READING_GATE,
                               DECISION_READING_KEY,
                               SUBMISSION_JOB_ID_KEY,
-                              RECORDED_EVENTS_KEY,
+                              RECORDED_EVENT_DIGESTS_KEY, RECORDED_EVENTS_KEY,
                               declaration_fault,
                               gate_outcome_of,  # noqa: F401  (re-exported: its home before canonical_fields)
                               gate_record)
@@ -57,6 +57,7 @@ from .floor_policy import (KNOWN_FLOORS, LEVEL_REPORT, LEVELS as FLOOR_LEVELS,
 from .ledger_locks import (HOW_TO_RESTORE, LOCKS, SCHEMA_OPEN, account_problems,
                            lock_problems)
 from .lens_floor import UNSCREENED as LENS_FLOOR_UNSCREENED, lens_floor_findings
+from .event_coverage import EventWalk
 from .evidence_floor import UNEVIDENCED as EVIDENCE_FLOOR_UNEVIDENCED, evidence_floor_findings
 from .strictness_floor import DOWNGRADED as STRICTNESS_FLOOR_DOWNGRADED, strictness_floor_findings
 from .counted_rows import COUNTED, NOT_OURS, SIGNED_BY, UNCHECKED, UNKNOWN_KEY, RowJudge, whole_rows
@@ -2650,7 +2651,8 @@ class PostgreSQLLedger:
                 raise ValueError(
                     f"Governance decision rejected: output already carries a "
                     f"'{stamped}' entry; the ledger records the bar heads itself")
-        for stamped in (DECISION_READING_KEY, SUBMISSION_JOB_ID_KEY, RECORDED_EVENTS_KEY):
+        for stamped in (DECISION_READING_KEY, SUBMISSION_JOB_ID_KEY, RECORDED_EVENTS_KEY,
+                        RECORDED_EVENT_DIGESTS_KEY):
             if stamped in record.output:
                 raise ValueError(
                     f"Governance decision rejected: output already carries a "
@@ -2699,6 +2701,7 @@ class PostgreSQLLedger:
                     f"one episode"
                 )
             output[RECORDED_EVENTS_KEY] = [body["event_id"] for body in event_bodies]
+            output[RECORDED_EVENT_DIGESTS_KEY] = [observed_event_digest(body) for body in event_bodies]
 
         # MANDATORY CONSERVATION BOUNDARY (see the docstring). Fail-closed and
         # before any connection is taken: no durable state without verification.
@@ -4864,6 +4867,7 @@ class PostgreSQLLedger:
             # on an unbound decision is TRANSPLANTED (twin_custody.binding_downgrade).
             bound_from_row = None
             unbound: List[Any] = []
+            events_walk = EventWalk()
 
             for row in rows:
                 (row_id, record_kind, stored_prev, stored_current,
@@ -5012,6 +5016,10 @@ class PostgreSQLLedger:
                     if late:
                         not_ours.add(row_id)
                         violations.append(f"Entry {row_id}: UNATTESTED ({late})")
+                    stray = events_walk.see(whole)
+                    if stray:
+                        not_ours.add(stray[0])
+                        violations.append(f"Entry {stray[0]}: UNATTESTED ({stray[1]})")
                     note_signet_key(whole, _att_keys, signet_firsts_seen)
                     if record_kind == DECISION_ATTESTATION_RECORD_KIND and signed_from_row is None:
                         signed_from_row = row_id

@@ -96,6 +96,7 @@ from governance.authorized_by_attestation import (
     verify_authorized_by_signature as _verify_authorized_by_signature,
     verify_shuffle_seed as _verify_shuffle_seed,
 )
+from governance.event_coverage import EventWalk
 
 from cryptography.exceptions import InvalidSignature, InvalidTag
 from cryptography.hazmat.primitives import hashes, serialization
@@ -916,7 +917,9 @@ def verify_rows(rows: List[Dict[str, Any]], keys: Any = None
     or disclosure row after an evidence_attestation row, and a
     row naming no one of a kind that always does (UNATTESTED), and, once a
     row's SIGNET signature has held, a row signed with the shared key or with
-    a SIGNET key that another has replaced (UNATTESTED). Rows before the markers are untouched.
+    a SIGNET key that another has replaced (UNATTESTED), and, once a decision
+    has sealed what its events say, an event row that no decision sealed
+    (UNATTESTED). Rows before the markers are untouched.
     """
     prev = "genesis"
     policy_from = None
@@ -925,6 +928,7 @@ def verify_rows(rows: List[Dict[str, Any]], keys: Any = None
     evidence_signed_from = None
     bound_from = None
     signet_firsts: Dict[str, Any] = {}
+    events = EventWalk()
     for row in rows:
         row_id = row.get("id")
         if row.get("previous_hash") != prev:
@@ -958,6 +962,9 @@ def verify_rows(rows: List[Dict[str, Any]], keys: Any = None
         nameless = nameless_row(row, policy_from)
         if nameless:
             return (row_id, VIOLATION_UNATTESTED, nameless)
+        stray = events.see(row)
+        if stray:
+            return (stray[0], VIOLATION_UNATTESTED, stray[1])
         note_signet_key(row, keys, signet_firsts)
         if row.get("record_kind") == _DECISION_ATTESTATION_RECORD_KIND and signed_from is None:
             signed_from = row_id
