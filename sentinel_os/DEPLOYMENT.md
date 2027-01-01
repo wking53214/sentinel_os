@@ -38,6 +38,7 @@
 | `TRANSMISSION_REDIS_URL` | `redis://localhost:6379/0` | Redis for the transmission queue (ingress and worker). |
 | `TRANSMISSION_NAMESPACE` | `sq:<queue id>` | Key prefix for the queue. |
 | `SENTINEL_QUEUE_ID` | `v12` | Queue id. The worker also accepts `SENTINEL_QUEUE_NAME` as an explicit override. |
+| `SENTINEL_CASSETTE` | `mortgage` | The rule pack the worker governs with (`cassettes/<name>_cassette.py`). One per worker, each on its own queue. |
 | `SENTINEL_TRANSMISSION_QUEUE_CAPACITY` | `10000` | Queue size at which the ingress delay reaches its 2 second maximum. `0` turns the delay off. |
 | `TWIN_TARGETS_FILE` | `twin_targets.json` (in the shipper's working directory) | Routing table the twin shipper reads: one target per replica site. COMPLIANCE.md describes the twin as off by default. |
 | `SENTINEL_REDIS_URL` | `redis://localhost:6379/0` | Redis used by the twin shipper and sync worker. |
