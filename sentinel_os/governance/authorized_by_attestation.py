@@ -55,6 +55,11 @@ hash chain through the ``OPTIONAL_HASHED_FIELDS`` contract like every other
 optional forensic field (locked decision D5): a signature stripped from a row
 changes that row's recomputed ``current_hash`` and breaks the chain.
 
+A ledger that signs through SIGNET writes a fourth form, ``abv4.<SIGNET key id>.<Ed25519 signature>``, over the same
+four values as v3 behind a label that names the ledger. See governance/signet_attestation.py. With SIGNET configured
+there is no key in this process: attestation_key() returns the way to ask for a signature, and setting a shared
+signing key as well is refused.
+
 Two on-disk forms coexist; verification accepts both:
 
   * v1 (legacy) -- a bare 64-hex HMAC digest. Every row written before key
@@ -172,6 +177,9 @@ import json
 import os
 from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 
+from governance.signet_attestation import (
+    SignetKey, SignetVerifier, signer_from_env, verifier_from_env)
+
 # Environment configuration. Names mirror the existing ICEBERG_* convention
 # (ICEBERG_LEDGER_RUNTIME_USER, ICEBERG_REQUIRE_API_KEYS); the _FILE forms
 # mirror CERT_FILE / KEY_FILE in api_server_resilient.py.
@@ -207,6 +215,9 @@ _KEYFP_LEN = 16
 _DOMAIN_TAG_V3 = b"sentinel_os.authorized_by.v3"
 _ENVELOPE_TAG_V3 = "abv3"
 
+# v4: "abv4.<SIGNET key id>.<signature>", made by SIGNET, not by this process.
+_ENVELOPE_TAG_V4 = "abv4"
+
 # Canonical column / canonical-form key name for the signature. Added to
 # canonical_fields.OPTIONAL_HASHED_FIELDS so it enters the hash chain the
 # same way as cassette_hash, authorized_by, ai_cost, etc.
@@ -219,8 +230,11 @@ _TRUTHY = {"1", "true", "yes", "on"}
 # key resolution
 # ---------------------------------------------------------------------------
 
-def attestation_key() -> Optional[bytes]:
+def attestation_key() -> Union[bytes, SignetKey, None]:
     """The configured current signing key as bytes, or None if not configured.
+    With signing through SIGNET on, a SignetKey: no key, a way to ask for a
+    signature. A shared signing key set beside it raises, because the point
+    of SIGNET is that this process does not hold one.
 
     Resolution order:
       1. ``ICEBERG_LEDGER_ATTESTATION_KEY`` -- used verbatim if set and non-empty.
@@ -236,6 +250,16 @@ def attestation_key() -> Optional[bytes]:
     same thing as "no key" -- failing loudly here is deliberate, so a
     deployment that meant to sign does not silently write unattested rows.
     """
+    signer = signer_from_env()
+    if signer is not None:
+        held = [name for name in (ENV_KEY, ENV_KEY_FILE) if os.environ.get(name)]
+        if held:
+            raise RuntimeError(
+                f"this ledger signs through SIGNET, but {' and '.join(held)} is still set. A "
+                f"writer that holds a signing key of its own can sign without SIGNET knowing. "
+                f"Remove it. To keep checking rows it signed, list it in {ENV_KEYS_PREVIOUS}.")
+        return signer
+
     raw = os.environ.get(ENV_KEY)
     if raw:
         return raw.encode("utf-8")
@@ -283,11 +307,13 @@ def _keys_from(env_name: str, file_env_name: str) -> List[bytes]:
     return [s.strip().encode("utf-8") for s in items if s.strip()]
 
 
-def key_fingerprint(key: bytes) -> str:
+def key_fingerprint(key: Union[bytes, SignetKey]) -> str:
     """Short, stable, non-reversible id for a key: 16 hex chars of
     ``sha256(domain || key)``. Used to tag a v2 signature with its key and to
-    pick the right key at verify time.
+    pick the right key at verify time. For SIGNET, ``signet:<key id>``.
     """
+    if isinstance(key, SignetKey):
+        return key.fingerprint
     return hashlib.sha256(_KEYID_DOMAIN + b"\x00" + bytes(key)).hexdigest()[:_KEYFP_LEN]
 
 
@@ -296,14 +322,19 @@ class KeySet:
     signing key + PREVIOUS list -- a match is STATUS_OK) and ``retired``
     (RETIRED list -- a match is STATUS_RETIRED_KEY). Order within ``trusted``
     is current-key-first. Duplicates are collapsed; a key present in both
-    trusted and retired counts only as trusted.
+    trusted and retired counts only as trusted. ``signet`` checks the
+    signatures SIGNET made; a SignetKey given as ``current`` brings its own.
     """
 
-    __slots__ = ("trusted", "retired", "_trusted_by_fp", "_retired_by_fp")
+    __slots__ = ("trusted", "retired", "signet", "_trusted_by_fp", "_retired_by_fp")
 
-    def __init__(self, current: Optional[bytes],
+    def __init__(self, current: Union[bytes, SignetKey, None],
                  previous: Iterable[bytes] = (),
-                 retired: Iterable[bytes] = ()):
+                 retired: Iterable[bytes] = (),
+                 signet: Optional[SignetVerifier] = None):
+        if isinstance(current, SignetKey):
+            signet, current = current.verifier, None
+        self.signet = signet
         trusted: List[bytes] = []
         for k in ([current] if current else []) + [bytes(x) for x in previous]:
             if k and k not in trusted:
@@ -319,7 +350,7 @@ class KeySet:
         self._retired_by_fp = {key_fingerprint(k): k for k in ret}
 
     def is_empty(self) -> bool:
-        return not self.trusted and not self.retired
+        return not self.trusted and not self.retired and self.signet is None
 
     def trusted_key(self, fp: str) -> Optional[bytes]:
         return self._trusted_by_fp.get(fp)
@@ -338,6 +369,7 @@ def attestation_keyset() -> KeySet:
         current=attestation_key(),
         previous=_keys_from(ENV_KEYS_PREVIOUS, ENV_KEYS_PREVIOUS_FILE),
         retired=_keys_from(ENV_KEYS_RETIRED, ENV_KEYS_RETIRED_FILE),
+        signet=verifier_from_env(),
     )
 
 
@@ -429,9 +461,9 @@ def content_prehash(canonical_entry: Dict[str, Any]) -> str:
         json.dumps(entry, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
 
-def _payload_v3(authorized_by: str, previous_hash: Optional[str],
-                record_kind: Optional[str], prehash: str) -> bytes:
-    body = json.dumps(
+def _content_body(authorized_by: str, previous_hash: Optional[str],
+                  record_kind: Optional[str], prehash: str) -> bytes:
+    return json.dumps(
         {
             "authorized_by": authorized_by,
             "content_prehash": prehash,
@@ -442,7 +474,23 @@ def _payload_v3(authorized_by: str, previous_hash: Optional[str],
         separators=(",", ":"),
         default=str,
     ).encode("utf-8")
-    return _DOMAIN_TAG_V3 + b"\x00" + body
+
+
+def _payload_v3(authorized_by: str, previous_hash: Optional[str],
+                record_kind: Optional[str], prehash: str) -> bytes:
+    return _DOMAIN_TAG_V3 + b"\x00" + _content_body(
+        authorized_by, previous_hash, record_kind, prehash)
+
+
+def signet_row_payload(label: bytes, authorized_by: str, previous_hash: Optional[str],
+                       record_kind: Optional[str], prehash: str) -> bytes:
+    """The exact bytes SIGNET signs for a row: its label, which names the
+    ledger, then the values an abv3 signature covers."""
+    return label + _content_body(authorized_by, previous_hash, record_kind, prehash)
+
+
+def signed_by_signet(sig: Any) -> bool:
+    return isinstance(sig, str) and sig.startswith(f"{_ENVELOPE_TAG_V4}.")
 
 
 def _split_envelope(sig: str) -> Tuple[Optional[str], Optional[str], str]:
@@ -456,7 +504,7 @@ def _split_envelope(sig: str) -> Tuple[Optional[str], Optional[str], str]:
 
 def sign_authorized_by(authorized_by: Optional[str], previous_hash: Optional[str],
                        record_kind: Optional[str],
-                       key: Optional[bytes],
+                       key: Union[bytes, SignetKey, None],
                        content_prehash: Optional[str] = None) -> Optional[str]:
     """Return the signature envelope for an ``authorized_by`` claim, or None
     when there is nothing to sign (no claim) or no key is configured.
@@ -472,6 +520,12 @@ def sign_authorized_by(authorized_by: Optional[str], previous_hash: Optional[str
     """
     if not authorized_by or not key:
         return None
+    if isinstance(key, SignetKey):
+        if not content_prehash:
+            raise ValueError("a row signed by SIGNET is signed over its content: "
+                             "no content pre-hash was given")
+        return f"{_ENVELOPE_TAG_V4}." + key.sign_row(signet_row_payload(
+            key.verifier.row_label, authorized_by, previous_hash, record_kind, content_prehash))
     if content_prehash:
         digest = _hmac_hex(bytes(key), _payload_v3(
             authorized_by, previous_hash, record_kind, content_prehash))
@@ -549,6 +603,20 @@ def verify_authorized_by_signature(row: Dict[str, Any],
     ks = _as_keyset(keys)
     if ks.is_empty():
         return (STATUS_UNVERIFIABLE, None)
+
+    if signed_by_signet(sig):
+        if ks.signet is None:
+            return (STATUS_UNKNOWN_KEY, "signed by SIGNET, whose registry this verifier was not given")
+        if not content_prehash:
+            return (STATUS_INVALID,
+                    "abv4 signature covers the row content, but no content "
+                    "pre-hash was given to check it against")
+        held, why = ks.signet.status(
+            ks.signet.row_purpose, str(sig)[len(_ENVELOPE_TAG_V4) + 1:],
+            signet_row_payload(ks.signet.row_label, authorized_by, row.get("previous_hash"),
+                               row.get("record_kind"), content_prehash))
+        return ({True: STATUS_OK, False: STATUS_INVALID, None: STATUS_UNKNOWN_KEY}[held],
+                why or None)
 
     tag, keyfp, digest = _split_envelope(str(sig))
     if tag == _ENVELOPE_TAG_V3:

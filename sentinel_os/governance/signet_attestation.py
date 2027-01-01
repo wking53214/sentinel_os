@@ -1,0 +1,235 @@
+"""
+signet_attestation -- row signatures and the head anchor, signed by SIGNET.
+
+With the shared key (ICEBERG_LEDGER_ATTESTATION_KEY) the program that writes the ledger also holds the key that signs
+it, and everybody who can check a signature can make one. SIGNET (https://github.com/wking53214/SIGNET) is a separate
+program, under its own account, that holds the key and writes down every signature it makes. This module is the
+connection. It is off unless configured, and then the writer holds no key at all.
+
+WHAT IT CHANGES
+
+* The writer asks SIGNET for each signature over a Unix socket. No answer, no row: there is no local fallback.
+* A signature is Ed25519. A checker needs only SIGNET's registry file and the root public key it pinned, neither of
+  which can sign anything.
+* Every signature is a line in SIGNET's own log, in a file the writer cannot touch. tools/signed_digests.py lists what
+  the ledger says was signed, and `signet match-log` compares the two. A ledger rebuilt and signed again passes
+  verify_chain; the first signatures are still in that log.
+
+WHAT IT DOES NOT CHANGE
+
+* A writer that was taken over can still ask for a signature on a false row. It is recorded, not refused.
+* SIGNET does not know where the chain ends. It signs any head it is asked to. The log comparison is the check.
+* SIGNET serves one machine. Whoever administers that machine controls both programs.
+
+CONFIGURATION
+
+To check signatures (auditor, twin, writer):
+  ICEBERG_LEDGER_SIGNET_REGISTRY      path of the signed registry file
+  ICEBERG_LEDGER_SIGNET_ROOT_KEY      the root public key, 64 hex, obtained apart from that file
+  ICEBERG_LEDGER_SIGNET_MIN_VERSION   optional: refuse a registry older than this version
+To sign, in addition (the writer only):
+  ICEBERG_LEDGER_SIGNET_SOCKET        SIGNET's socket; setting it turns signing through SIGNET on
+  ICEBERG_LEDGER_SIGNET_UID           the account number SIGNET runs as; nothing is sent to any other
+Optional, for a registry that serves several ledgers:
+  ICEBERG_LEDGER_SIGNET_ROW_PURPOSE   default sentinel-ledger-row
+  ICEBERG_LEDGER_SIGNET_HEAD_PURPOSE  default sentinel-ledger-head
+
+Each purpose's label names the ledger, `sentinel-ledger-row/1 <ledger name>` and `sentinel-ledger-head/1 <ledger
+name>`, and the label is at the front of everything signed, so one ledger's signature never holds on another.
+
+The registry is read again whenever the file changes, so a revocation takes effect without a restart.
+"""
+
+from __future__ import annotations
+
+import base64
+import os
+from typing import Any, Dict, Optional, Tuple
+
+ENV_SOCKET = "ICEBERG_LEDGER_SIGNET_SOCKET"
+ENV_UID = "ICEBERG_LEDGER_SIGNET_UID"
+ENV_REGISTRY = "ICEBERG_LEDGER_SIGNET_REGISTRY"
+ENV_ROOT_KEY = "ICEBERG_LEDGER_SIGNET_ROOT_KEY"
+ENV_MIN_VERSION = "ICEBERG_LEDGER_SIGNET_MIN_VERSION"
+ENV_ROW_PURPOSE = "ICEBERG_LEDGER_SIGNET_ROW_PURPOSE"
+ENV_HEAD_PURPOSE = "ICEBERG_LEDGER_SIGNET_HEAD_PURPOSE"
+
+ROW_LABEL = b"sentinel-ledger-row/1 "
+HEAD_LABEL = b"sentinel-ledger-head/1 "
+FINGERPRINT_PREFIX = "signet:"
+
+#: The signer answers inside the ledger's append lock, so a writer waits at most this long for each signature.
+TIMEOUT_S = 5.0
+
+
+class SignerUnavailable(RuntimeError):
+    """SIGNET gave no signature, so nothing was written. `refused`: it answered, and its answer was no, which waiting
+    does not change. Otherwise it may answer later."""
+
+    def __init__(self, message: str, refused: bool = False) -> None:
+        super().__init__(message)
+        self.refused = refused
+
+
+def encode_signature(envelope: bytes) -> str:
+    """SIGNET's `key id:64 bytes` as text, `<key id>.<base64url without padding>`. A key id may hold a dot, the
+    base64url alphabet has none, so the last dot divides them."""
+    key_id, _, raw = envelope.partition(b":")
+    return f"{key_id.decode('ascii')}.{base64.urlsafe_b64encode(raw).decode('ascii').rstrip('=')}"
+
+
+def decode_signature(text: str) -> Optional[bytes]:
+    """The envelope again, or None for anything encode_signature would not have written exactly so."""
+    key_id, dot, body = text.rpartition(".")
+    if not dot or not key_id or len(body) != 86:
+        return None
+    try:
+        envelope = key_id.encode("ascii") + b":" + base64.b64decode(body + "==", altchars=b"-_", validate=True)
+    except ValueError:
+        return None
+    return envelope if encode_signature(envelope) == text else None
+
+
+def _ledger_named(label: bytes, prefix: bytes, purpose: str) -> bytes:
+    name = label[len(prefix):-1]
+    if not label.startswith(prefix) or not name.strip():
+        raise RuntimeError(
+            f"SIGNET's registry gives purpose {purpose!r} the label {label!r}; this ledger needs "
+            f"{prefix.decode()!r} followed by the ledger's name")
+    return name
+
+
+class SignetVerifier:
+    """Checks row and head signatures against one registry. Holds nothing that can sign."""
+
+    def __init__(self, registry: Any, row_purpose: str, head_purpose: str) -> None:
+        from signet.verify import verifier  # lazy: only a configured ledger needs the package
+        for purpose in (row_purpose, head_purpose):
+            if purpose not in registry.purposes:
+                raise RuntimeError(f"SIGNET's registry does not list the purpose {purpose!r}")
+        self.registry = registry
+        self.row_purpose, self.head_purpose = row_purpose, head_purpose
+        self.row_label = registry.purposes[row_purpose]
+        self.head_label = registry.purposes[head_purpose]
+        self.ledger = _ledger_named(self.row_label, ROW_LABEL, row_purpose)
+        if _ledger_named(self.head_label, HEAD_LABEL, head_purpose) != self.ledger:
+            raise RuntimeError("SIGNET's registry names two different ledgers in the row label and the head label")
+        self._checks = {p: verifier(registry, p) for p in (row_purpose, head_purpose)}
+
+    def status(self, purpose: str, text: str, data: bytes) -> Tuple[Optional[bool], str]:
+        """(True, "") when the signature holds; (False, why) when it does not; (None, why) when its key is not one
+        the registry trusts for this purpose, so this checker can say nothing about it."""
+        envelope = decode_signature(text)
+        if envelope is None:
+            return False, "the signature is not in SIGNET's form"
+        key_id = envelope.partition(b":")[0].decode("ascii")
+        entry = self.registry.entry(key_id)
+        if entry is None or entry.purpose != purpose:
+            return None, f"signed by SIGNET key {key_id}, which the registry does not list for {purpose}"
+        if entry.status == "revoked":
+            return None, f"signed by SIGNET key {key_id}, which the registry revoked"
+        if self._checks[purpose](data, envelope):
+            return True, ""
+        return False, f"the signature does not hold under SIGNET key {key_id}"
+
+
+class SignetKey:
+    """What a writer holds where it used to hold a key: a way to ask for a signature. Every answer is checked against
+    the registry before it is used, so a row no checker would accept is never written."""
+
+    def __init__(self, verifier: SignetVerifier, socket_path: str, uid: int) -> None:
+        self.verifier = verifier
+        self.socket_path, self.uid = socket_path, uid
+
+    @property
+    def fingerprint(self) -> str:
+        entry = self.verifier.registry.current(self.verifier.row_purpose)
+        if entry is None:
+            raise RuntimeError(f"SIGNET's registry has no current key for {self.verifier.row_purpose!r}")
+        return FINGERPRINT_PREFIX + entry.key_id
+
+    def _ask(self, purpose: str, data: bytes) -> str:
+        from signet.client import SignetError, SignetRefused, request
+        try:
+            envelope, _seq = request(self.socket_path, purpose, data, timeout=TIMEOUT_S, expected_uid=self.uid)
+        except SignetError as exc:
+            raise SignerUnavailable(
+                f"no signature, so nothing was written: {exc}",
+                refused=isinstance(exc, SignetRefused) and exc.code != "busy") from exc
+        text = encode_signature(envelope)
+        held, why = self.verifier.status(purpose, text, data)
+        if held is not True:
+            raise SignerUnavailable(
+                f"SIGNET answered, but its signature does not check out here ({why}). Is "
+                f"{os.environ.get(ENV_REGISTRY)} the registry it serves under?", refused=True)
+        return text
+
+    def sign_row(self, data: bytes) -> str:
+        return self._ask(self.verifier.row_purpose, data)
+
+    def sign_head(self, data: bytes) -> str:
+        return self._ask(self.verifier.head_purpose, data)
+
+
+def signer_answers(socket_path: str) -> bool:
+    """Is a program listening on the socket? For a caller that was just told no and is waiting: SIGNET logs the
+    connection as one refused request, so this is not for routine health checks."""
+    import socket
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+        probe.settimeout(1.0)
+        try:
+            probe.connect(socket_path)
+        except OSError:
+            return False
+    return True
+
+
+_cache: Dict[Tuple[Any, ...], SignetVerifier] = {}
+
+
+def verifier_from_env() -> Optional[SignetVerifier]:
+    """The configured verifier, or None. A half-made or broken configuration raises: it is not the same as none."""
+    path, root = os.environ.get(ENV_REGISTRY), os.environ.get(ENV_ROOT_KEY)
+    if not path and not root:
+        return None
+    if not path or not root:
+        raise RuntimeError(f"{ENV_REGISTRY} and {ENV_ROOT_KEY} go together: a registry is checked with a root key "
+                           f"that did not come from it")
+    try:
+        from signet.registry import load_registry
+    except ImportError as exc:
+        raise RuntimeError("SIGNET is configured for this ledger, but the signet package is not installed "
+                           "(pip install -r requirements.txt)") from exc
+    try:
+        oldest = int(os.environ.get(ENV_MIN_VERSION) or 1)
+        found = os.stat(path)
+        key = (path, found.st_mtime_ns, found.st_size, found.st_ino, root, oldest,
+               os.environ.get(ENV_ROW_PURPOSE), os.environ.get(ENV_HEAD_PURPOSE))
+        if key not in _cache:
+            with open(path, "rb") as handle:
+                registry = load_registry(handle.read(), root, min_version=oldest)
+            made = SignetVerifier(registry, os.environ.get(ENV_ROW_PURPOSE) or "sentinel-ledger-row",
+                                  os.environ.get(ENV_HEAD_PURPOSE) or "sentinel-ledger-head")
+            _cache.clear()
+            _cache[key] = made
+        return _cache[key]
+    except KeyError:  # another thread cleared it in between
+        return verifier_from_env()
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"{ENV_REGISTRY}={path!r} cannot be used: {exc}") from exc
+
+
+def signer_from_env() -> Optional[SignetKey]:
+    """The configured signer, or None when this process does not sign through SIGNET."""
+    path = os.environ.get(ENV_SOCKET)
+    if not path:
+        return None
+    verifier = verifier_from_env()
+    if verifier is None:
+        raise RuntimeError(f"{ENV_SOCKET} is set without {ENV_REGISTRY} and {ENV_ROOT_KEY}: a writer checks every "
+                           f"signature it is given")
+    uid = os.environ.get(ENV_UID, "")
+    if not (uid.isascii() and uid.isdigit()):
+        raise RuntimeError(f"{ENV_SOCKET} is set, so {ENV_UID} must be the account number SIGNET runs as: without it "
+                           f"any program that takes the socket's place would be asked to sign")
+    return SignetKey(verifier, path, int(uid))
