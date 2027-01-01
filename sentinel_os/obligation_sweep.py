@@ -635,6 +635,7 @@ def main() -> None:
     import httpx
     import psycopg2 as _psycopg2
 
+    from governance import readonly_account
     from regulatory_cassettes.cfpb_reg_b import CFPB_REG_B_PROFILE
     from sealed_demographic_channel import SealedDemographicChannel
 
@@ -642,7 +643,9 @@ def main() -> None:
         description="Run one C2 cohort-fairness sweep (dimensions 4/5/6) "
                     "and record the results on the twin.")
     ap.add_argument("--ledger-dsn", required=True,
-                    help="psycopg2 DSN for the primary's own ledger")
+                    help="psycopg2 DSN for the primary's own ledger. Use the "
+                         "read-only account; with FORTRESS_ENV=production any "
+                         "login that could write is refused")
     ap.add_argument("--receiver-url", required=True,
                     help="Base URL of the twin's receiver API")
     ap.add_argument("--replica-id", required=True)
@@ -655,13 +658,13 @@ def main() -> None:
     ap.add_argument("--sealed-channel-host", default="localhost")
     ap.add_argument("--sealed-channel-port", type=int, default=5432)
     ap.add_argument("--sealed-channel-dbname", default="iceberg")
-    ap.add_argument("--sealed-channel-user", default="iceberg")
-    ap.add_argument("--sealed-channel-password",
-                    default=os.environ.get("POSTGRES_PASSWORD"),
-                    help="owner password for the sealed channel's database "
-                         "(falls back to the POSTGRES_PASSWORD env var). "
-                         "No default: SealedDemographicChannel refuses to "
-                         "start without one.")
+    ap.add_argument("--sealed-channel-user", default=None,
+                    help="the sealed channel's restricted account (falls back "
+                         "to the SEALED_CHANNEL_RUNTIME_USER env var). Never "
+                         "the database owner: it is refused.")
+    ap.add_argument("--sealed-channel-password", default=None,
+                    help="that account's password (falls back to the "
+                         "SEALED_CHANNEL_RUNTIME_PASSWORD env var)")
     ap.add_argument("--domain", default=None,
                     help="Restrict the sweep to one domain's cohorts "
                          "(default: every domain with resolved obligations)")
@@ -678,14 +681,18 @@ def main() -> None:
         ap.error("--ship-token is required (or set SENTINEL_TWIN_SHIP_TOKEN) -- "
                  "every twin route this script calls is auth-gated (AC-13)")
 
-    ledger_conn = _psycopg2.connect(args.ledger_dsn)
+    # This job only reads the ledger.
+    if os.environ.get("FORTRESS_ENV") == "production":
+        ledger_conn = readonly_account.connect(dsn=args.ledger_dsn)
+    else:
+        ledger_conn = _psycopg2.connect(args.ledger_dsn)
     twin_client = httpx.Client(
         base_url=args.receiver_url, timeout=30.0,
         headers={"Authorization": f"Bearer {args.ship_token}"})
     channel = SealedDemographicChannel(
         host=args.sealed_channel_host, port=args.sealed_channel_port,
-        dbname=args.sealed_channel_dbname, user=args.sealed_channel_user,
-        password=args.sealed_channel_password)
+        dbname=args.sealed_channel_dbname, runtime_user=args.sealed_channel_user,
+        runtime_password=args.sealed_channel_password)
 
     try:
         reviews = sweep(twin_client, args.replica_id, ledger_conn, channel,

@@ -25,11 +25,11 @@ just convention):
    holds for actor_report, extended to protected-characteristic data:
    recorded, walled off, never read by judgment.
 
-Same construction posture as PostgreSQLLedger, deliberately: an owner
-connection creates/migrates the schema and role once, then is discarded;
-every read/write after that goes through the restricted runtime role,
-fail-closed if unset, with an explicit post-connection check that the
-resolved identity is not privileged.
+Same construction posture as PostgreSQLLedger, deliberately: the owner's
+login is used once, by scripts/bootstrap_ledger.py through `provision`, to
+create the table, its locks and the role. A program that opens the channel
+holds only the restricted role's login, and opening fails when that role
+can do more than it should or the table is not set up.
 """
 
 from __future__ import annotations
@@ -40,6 +40,13 @@ from typing import Any, Dict, List, Optional
 
 from psycopg2.extras import Json
 from psycopg2.pool import SimpleConnectionPool
+
+from governance.ledger_locks import account_problems
+
+DEFAULT_RUNTIME_USER = "sealed_channel_writer"
+HOW_TO_PROVISION = ("set SEALED_CHANNEL_RUNTIME_PASSWORD and run "
+                    "scripts/bootstrap_ledger.py as the database owner")
+_LOCKS = ("prevent_pce_update", "prevent_pce_delete", "prevent_pce_truncate")
 
 _SCHEMA_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                             "sealed_demographic_channel.sql")
@@ -65,35 +72,57 @@ class ProtectedCharacteristicEstimate:
     recorded_at: Any = field(default=None)
 
 
+def _problems(cursor: Any, account: str) -> List[str]:
+    """Every reason `account` can do more than add and read estimates, counting
+    every role it can act as."""
+    out = account_problems(cursor, account)
+    cursor.execute("""
+        SELECT r.rolname,
+               l.oid IS NOT NULL AND has_any_column_privilege(r.oid, l.oid, 'SELECT, INSERT'),
+               r.oid = c.relowner OR has_any_column_privilege(r.oid, c.oid, 'UPDATE')
+               OR has_table_privilege(r.oid, c.oid, 'DELETE, TRUNCATE, TRIGGER')
+        FROM pg_catalog.pg_roles r
+        JOIN pg_catalog.pg_class c
+          ON c.oid = to_regclass('public.protected_characteristic_estimates')
+        LEFT JOIN pg_catalog.pg_class l ON l.oid = to_regclass('public.ledger_entries')
+        WHERE pg_has_role(%s, r.oid, 'MEMBER')
+        ORDER BY r.rolname;
+    """, (account,))
+    for role, ledger, change in cursor.fetchall():
+        if ledger:
+            out.append(f"able to use ledger_entries (as {role})")
+        if change:
+            out.append(f"able to change or erase recorded estimates (as {role})")
+    return out
+
+
+def _refusal(account: str, problems: List[str]) -> str:
+    return (f"Refusing the account '{account}' for the sealed demographic channel: it is "
+            f"{'; and '.join(problems)}. Use the restricted account "
+            f"({DEFAULT_RUNTIME_USER}): {HOW_TO_PROVISION}.")
+
+
 class SealedDemographicChannel:
     """The only writer/reader for protected_characteristic_estimates.
 
-    `owner_user`/`owner_password` must be privileged enough to create
-    the table/role/triggers (run once at construction, then discarded --
-    never reused for reads/writes, same as PostgreSQLLedger's owner
-    connection). `runtime_user`/`runtime_password` (or
-    SEALED_CHANNEL_RUNTIME_USER / SEALED_CHANNEL_RUNTIME_PASSWORD) are
-    what every record/read after that actually connects as -- required,
-    fail-closed, no privileged fallback, same posture as
+    `runtime_user`/`runtime_password` (or SEALED_CHANNEL_RUNTIME_USER /
+    SEALED_CHANNEL_RUNTIME_PASSWORD) are what every record/read connects
+    as -- required, fail-closed, no privileged fallback, same posture as
     ICEBERG_LEDGER_RUNTIME_USER.
+
+    `user`/`password` are the owner's login. Leave them out: `provision`
+    is the step that needs it. Outside production, a caller that passes
+    them still sets the table up in-process (the tests do); with
+    FORTRESS_ENV=production that is refused, and so is a process that
+    holds the owner's password in its environment.
     """
 
-    # The owner password has no default (a well-known one would let a
-    # misconfigured caller connect with a guessable credential); this channel
-    # is fail-closed with no privileged fallback (see the class docstring).
     def __init__(self, host: str = "localhost", port: int = 5432,
                  dbname: str = "iceberg", user: str = "iceberg",
                  password: Optional[str] = None, min_connections: int = 1,
                  max_connections: int = 5,
                  runtime_user: Optional[str] = None,
                  runtime_password: Optional[str] = None):
-        if not password:
-            raise RuntimeError(
-                "SealedDemographicChannel needs the owner password "
-                "(password=...). There is no default: a well-known fallback "
-                "would let a misconfigured deployment connect with a "
-                "guessable credential."
-            )
         runtime_user = runtime_user or os.getenv("SEALED_CHANNEL_RUNTIME_USER")
         runtime_password = runtime_password or os.getenv("SEALED_CHANNEL_RUNTIME_PASSWORD")
         if not runtime_user:
@@ -108,23 +137,75 @@ class SealedDemographicChannel:
                 "ledger_entries or anything else)."
             )
 
-        owner_pool = SimpleConnectionPool(1, 1, host=host, port=port,
-                                          database=dbname, user=user, password=password)
-        try:
-            self._apply_schema(owner_pool)
-            if runtime_password:
-                self._provision_runtime_password(owner_pool, runtime_user, runtime_password)
-        finally:
-            owner_pool.closeall()
+        if os.getenv("FORTRESS_ENV") == "production":
+            held = [name for name in ("POSTGRES_PASSWORD", "PGPASSWORD")
+                    if os.getenv(name) and os.getenv(name) != runtime_password]
+            if password or held:
+                raise RuntimeError(
+                    "Security Exception: a production profile (FORTRESS_ENV=production) "
+                    "does not accept the database owner login in a process that opens the "
+                    "sealed demographic channel" + (f" ({' and '.join(held)} is set)" if held else "")
+                    + f". Remove it and {HOW_TO_PROVISION}. Refusing to start."
+                )
+        if password:
+            self._set_up(runtime_user, runtime_password, host=host, port=port,
+                         database=dbname, user=user, password=password)
 
         self.pool = SimpleConnectionPool(
             min_connections, max_connections,
             host=host, port=port, database=dbname,
             user=runtime_user, password=runtime_password,
         )
-        self._verify_runtime_user_is_not_privileged(runtime_user, dbname)
+        try:
+            self._verify_runtime_user_is_not_privileged(runtime_user, dbname)
+        except BaseException:
+            self.pool.closeall()
+            raise
 
-    def _apply_schema(self, owner_pool: SimpleConnectionPool) -> None:
+    @classmethod
+    def provision(cls, *, runtime_user: str, runtime_password: str, host: str,
+                  port: int, dbname: str, user: str, password: str) -> None:
+        """Create the table, its locks and the restricted role, set the
+        role's password, and prove the channel opens with it. `user` and
+        `password` are the owner's. scripts/bootstrap_ledger.py calls this;
+        safe to run again."""
+        if runtime_user == user or runtime_password == password:
+            raise RuntimeError("Provisioning refused: the sealed channel's login is the "
+                               "owner's, or shares its password.")
+        owner = dict(host=host, port=port, database=dbname, user=user, password=password)
+        cls._set_up(runtime_user, None, **owner)
+        # Asked before the account is given a password: a wrong name here could
+        # otherwise reset the ledger writer's.
+        owner_pool = SimpleConnectionPool(1, 1, **owner)
+        try:
+            cursor = owner_pool.getconn().cursor()
+            cursor.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (runtime_user,))
+            problems = _problems(cursor, runtime_user) if cursor.fetchone() else []
+            if problems:
+                raise RuntimeError(_refusal(runtime_user, problems))
+        finally:
+            owner_pool.closeall()
+        cls._set_up(runtime_user, runtime_password, **owner)
+        channel = cls.__new__(cls)
+        channel.pool = SimpleConnectionPool(1, 1, host=host, port=port, database=dbname,
+                                            user=runtime_user, password=runtime_password)
+        try:
+            channel._verify_runtime_user_is_not_privileged(runtime_user, dbname)
+        finally:
+            channel.pool.closeall()
+
+    @classmethod
+    def _set_up(cls, runtime_user: str, runtime_password: Optional[str], **owner: Any) -> None:
+        owner_pool = SimpleConnectionPool(1, 1, **owner)
+        try:
+            cls._apply_schema(owner_pool)
+            if runtime_password:
+                cls._provision_runtime_password(owner_pool, runtime_user, runtime_password)
+        finally:
+            owner_pool.closeall()
+
+    @staticmethod
+    def _apply_schema(owner_pool: SimpleConnectionPool) -> None:
         with open(_SCHEMA_PATH) as f:
             schema_sql = f.read()
         conn = owner_pool.getconn()
@@ -135,12 +216,10 @@ class SealedDemographicChannel:
         finally:
             owner_pool.putconn(conn)
 
-    def _provision_runtime_password(self, owner_pool: SimpleConnectionPool,
+    @staticmethod
+    def _provision_runtime_password(owner_pool: SimpleConnectionPool,
                                     runtime_user: str, runtime_password: str) -> None:
-        """As PostgreSQLLedger._provision_runtime_password, but still
-        self-provisioned every startup using the still-open owner
-        connection, so a fresh deployment works the moment both env vars
-        are set."""
+        """As PostgreSQLLedger._provision_runtime_password."""
         from psycopg2 import sql
         conn = owner_pool.getconn()
         try:
@@ -169,7 +248,9 @@ class SealedDemographicChannel:
     def _verify_runtime_user_is_not_privileged(self, runtime_user: str, dbname: str) -> None:
         """Same hard floor as PostgreSQLLedger's identically-named check:
         refuse to run if the resolved runtime identity is a superuser or
-        the table owner, even when explicitly configured that way."""
+        the table owner, even when explicitly configured that way, or can
+        reach more than INSERT and SELECT on this one table. Also refuses
+        a database that is not set up."""
         conn = self.pool.getconn()
         try:
             cursor = conn.cursor()
@@ -197,6 +278,21 @@ class SealedDemographicChannel:
                     "or exfiltrated through a privileged path, even if the app is "
                     "compromised or misused."
                 )
+            if table_owner is None:
+                raise RuntimeError(
+                    f"The sealed demographic channel is not set up on database '{dbname}': "
+                    f"its table is not there. {HOW_TO_PROVISION[0].upper()}{HOW_TO_PROVISION[1:]}.")
+            problems = _problems(cursor, runtime_user)
+            cursor.execute("""
+                SELECT tgname FROM pg_catalog.pg_trigger
+                WHERE tgrelid = to_regclass('public.protected_characteristic_estimates')
+                  AND NOT tgisinternal AND tgenabled IN ('O', 'A');
+            """)
+            on = {name for (name,) in cursor.fetchall()}
+            problems += [f"on a table whose lock {name} is missing or off"
+                         for name in _LOCKS if name not in on]
+            if problems:
+                raise RuntimeError(_refusal(runtime_user, problems))
         finally:
             self.pool.putconn(conn)
 
