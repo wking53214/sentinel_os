@@ -400,6 +400,9 @@ def ledger_checkpoint_copies(feed_dsn: str, replica_id: str) -> list:
     """The checkpoint copies Sentinel's side kept on the primary ledger
     (custodian_checkpoint rows), read over the same feed the detector reads."""
     import psycopg2  # lazy, as in twin_detector: only the probe run needs it
+
+    import readable_json
+    readable_json.register()  # one row nobody can read must not stop the rest
     conn = psycopg2.connect(feed_dsn)
     try:
         with conn.cursor() as cur:

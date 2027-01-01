@@ -135,7 +135,8 @@ from episode import (
 from event_v1 import EventIntegrityError, EventV1, assemble_episode, make_event
 from governance_harness import GovernanceHarness, episode_digest
 from issue_count import count_issues
-from governance.ledger_postgres import DecisionBlockedError, LedgerAnchorError, recording_job
+from governance.ledger_postgres import (DecisionBlockedError, LedgerAnchorError, UnvouchedRowError,
+                                        recording_job)
 from governance.signet_attestation import ENV_SOCKET, SignerUnavailable, signer_answers
 from operational_resilience import setup_logging
 
@@ -146,6 +147,7 @@ logger = setup_logging("SentinelWorker")
 
 #: How long a worker that got no signature waits before it looks for the signer again.
 SIGNER_RETRY_S = 5.0
+SIGNER_RETRY_MAX_S = 60.0
 
 # How long one case waits for the AI reviewer before the review counts as failed.
 AI_REVIEW_TIMEOUT_S = 20.0
@@ -518,6 +520,8 @@ def _payload_to_episode(cassette: Cassette, payload: Dict) -> Tuple[Episode, int
 # A resubmission under a recorded episode id whose content differs from what
 # that id's decision sealed (GovernanceHarnessJobAdapter.process_call).
 EPISODE_CONFLICT = "episode_conflict"
+# The only decision under this id is one the ledger cannot say it wrote.
+EPISODE_UNVOUCHED = "episode_not_vouched"
 # A payload carrying this key set to true, under an episode id already
 # recorded with other content, is recorded as a correction: a new decision
 # whose replaces_hash names the newest one recorded under that id.
@@ -583,6 +587,10 @@ class GovernanceHarnessJobAdapter:
         try:
             already_done = (self.harness.ledger is not None
                             and self.harness.ledger.episode_decision_exists(episode.episode_id))
+        except UnvouchedRowError as exc:
+            # Somebody put a decision there under this id. Acked as done, the
+            # real job would vanish; retried, it would wait for ever.
+            return {"error": EPISODE_UNVOUCHED, "detail": str(exc), "sid": episode.episode_id}
         except Exception:
             return {
                 "error": None,
@@ -659,6 +667,8 @@ class GovernanceHarnessJobAdapter:
                                               **extra)
             else:
                 result = self.harness.process(episode, issue_count, **extra)
+        except UnvouchedRowError as exc:
+            return {"error": EPISODE_UNVOUCHED, "detail": str(exc), "sid": episode.episode_id}
         except DecisionBlockedError:
             # Another worker's write for this episode (or for the decision
             # this one corrects) landed between the pre-check above and the
@@ -761,6 +771,7 @@ class SentinelWorker:
         self.acked = 0
         self.failed = 0
         self._signer_silent = False  # handle_one got no signature; take no job until one can be had
+        self._unsigned_since = False  # and no job has been signed since
 
     # ------------------------------------------------------- lifecycle --
     def start_reaper(self) -> None:
@@ -845,7 +856,7 @@ class SentinelWorker:
         self._current_job = job
         try:
             with recording_job(job.id):
-                result = self.harness.process_call(job.payload)
+                result = self._process_when_signed(job, log_ctx)
         except LedgerAnchorError as exc:
             # The chain and its head anchor disagree: every further row would
             # land on a ledger nobody has looked at. Give the job back (its
@@ -863,7 +874,7 @@ class SentinelWorker:
             # take no more until the signer answers (run_forever). When it
             # answered and refused, waiting changes nothing: stop.
             self.failed += 1
-            self._signer_silent = True
+            self._signer_silent = self._unsigned_since = True
             logger.critical("No signature from SIGNET; worker %s",
                             "stopping" if exc.refused else "pausing",
                             extra={"extra_data": {**log_ctx, "error": str(exc)}})
@@ -955,6 +966,24 @@ class SentinelWorker:
         )
         self.acked += 1
         return outcome
+
+    def _process_when_signed(self, job: ClaimedJob, log_ctx: Dict[str, Any]) -> Dict[str, Any]:
+        """process_call. The first job to get no signature is given back and
+        pays one attempt (handle_one). When SIGNET then answers and still does
+        not sign, because it is at its rate for one, the next job is held here,
+        its lease kept by the reaper, so that an outage costs no more attempts."""
+        pause = SIGNER_RETRY_S
+        while True:
+            try:
+                result = self.harness.process_call(job.payload)
+                self._unsigned_since = False
+                return result
+            except SignerUnavailable as exc:
+                if exc.refused or not self._unsigned_since or self._stop.wait(pause):
+                    raise
+                logger.warning("Still no signature from SIGNET; holding the job",
+                               extra={"extra_data": {**log_ctx, "error": str(exc)}})
+                pause = min(pause * 2, SIGNER_RETRY_MAX_S)
 
     # -------------------------------------------------------- run loop --
     def run_forever(self) -> None:

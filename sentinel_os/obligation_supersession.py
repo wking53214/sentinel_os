@@ -59,8 +59,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
-import psycopg2.extras
-
+from governance.counted_rows import COUNTED, HOLD_A_KEY, judge_over, whole_rows
 from outcome_v1 import (
     MaturationRule,
     OUTCOME_ABANDONED,
@@ -94,6 +93,8 @@ class ReplacementCandidate:
     replaces_hash: str
     domain: str
     decided_at: Optional[float]
+    #: why this row is not one to close an obligation on, or None when it is
+    not_counted: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -146,6 +147,12 @@ def resolve_candidate(candidate: ReplacementCandidate,
         return SupersessionOutcome(
             candidate.new_decision_hash, candidate.replaces_hash, old_obligation_id,
             status, detail, decided_at=candidate.decided_at)
+
+    if candidate.not_counted:
+        return outcome(
+            None, STATUS_UNRESOLVABLE,
+            f"the replacing decision is not one this job can say the ledger wrote "
+            f"({candidate.not_counted}), and a closed obligation is never reopened")
 
     if old_decision_row is None:
         return outcome(
@@ -230,24 +237,23 @@ def fetch_replacement_candidates(ledger_conn, domain: Optional[str] = None,
     carry domain directly.
     """
     result: List[ReplacementCandidate] = []
-    with ledger_conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-        cur.execute("""
-            SELECT current_hash, replaces_hash, cassette_version, timestamp
-            FROM ledger_entries
-            WHERE replaces_hash IS NOT NULL AND record_kind = 'governance_decision'
-        """)
-        for row in cur.fetchall():
-            row_domain = domain_from_cassette_version(row.get("cassette_version"))
-            if domain is not None and row_domain != domain:
-                continue
-            decided_at = (row["timestamp"].timestamp()
-                         if row.get("timestamp") is not None else None)
-            result.append(ReplacementCandidate(
-                new_decision_hash=str(row["current_hash"]),
-                replaces_hash=str(row["replaces_hash"]),
-                domain=row_domain or "unknown",
-                decided_at=decided_at,
-            ))
+    with ledger_conn.cursor() as cur:
+        rows = whole_rows(cur, "replaces_hash IS NOT NULL AND record_kind = 'governance_decision'", ())
+    verdicts = judge_over(ledger_conn, rows)
+    for row in rows:
+        row_domain = domain_from_cassette_version(row.get("cassette_version"))
+        if domain is not None and row_domain != domain:
+            continue
+        decided_at = (row["timestamp"].timestamp()
+                     if row.get("timestamp") is not None else None)
+        answer, why = verdicts[row["id"]]
+        result.append(ReplacementCandidate(
+            new_decision_hash=str(row["current_hash"]),
+            replaces_hash=str(row["replaces_hash"]),
+            domain=row_domain or "unknown",
+            decided_at=decided_at,
+            not_counted=None if answer == COUNTED else why or HOLD_A_KEY,
+        ))
     return result
 
 
@@ -262,14 +268,10 @@ def fetch_old_decision_rows(ledger_conn, decision_hashes: set,
     if not decision_hashes:
         return {}
     result: Dict[str, Dict[str, Any]] = {}
-    with ledger_conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-        cur.execute("""
-            SELECT current_hash, outcome_obligation
-            FROM ledger_entries
-            WHERE current_hash = ANY(%s) AND record_kind = 'governance_decision'
-        """, (list(decision_hashes),))
-        for row in cur.fetchall():
-            result[row["current_hash"]] = dict(row)
+    with ledger_conn.cursor() as cur:
+        for row in whole_rows(cur, "current_hash = ANY(%s) AND record_kind = 'governance_decision'",
+                              (list(decision_hashes),)):
+            result[row["current_hash"]] = row
     return result
 
 

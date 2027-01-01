@@ -68,6 +68,7 @@ How to read them:
 | [`APPLY_signed_evidence.md`](APPLY_signed_evidence.md) | Contract, deletion and disclosure records are signed over their content, the twin shipper can only read, and an event no decision lists is reported |
 | [`APPLY_signet_connection.md`](APPLY_signet_connection.md) | Row signatures and the head anchor made by SIGNET, opt-in |
 | [`APPLY_submission_job_ids.md`](APPLY_submission_job_ids.md) | The submission check matches the job ids the worker seals, names corrections apart, and one request cannot fill the custodian log |
+| [`APPLY_trust_review.md`](APPLY_trust_review.md) | The trust review: no program acts on a row this ledger did not write, every checker agrees, and how to upgrade |
 | [`APPLY_twin_read_token.md`](APPLY_twin_read_token.md) | Twin receiver read token (AC-13 follow-up) |
 | [`APPLY_verdict_receipts.md`](APPLY_verdict_receipts.md) | Verdict receipts (TACK Layer 5, Blueprint B) |
 | [`APPLY_why_explainer_and_hardcode_ratchet.md`](APPLY_why_explainer_and_hardcode_ratchet.md) | Self-heal reasons and a governance-hardcode ratchet |

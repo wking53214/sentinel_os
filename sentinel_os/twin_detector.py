@@ -80,6 +80,7 @@ from typing import Any, Dict, List, Optional
 import httpx
 import psycopg2
 
+import readable_json
 from twin_custody import CustodyError, deep_verify_row, hashed_job_id, open_envelope, sign
 
 
@@ -116,6 +117,7 @@ def fetch_primary_feed(feed_dsn: str) -> List[Dict[str, Any]]:
     """`call_sid` is the id of the job a row answers for: the column, or for a
     decision that has none what twin_custody.hashed_job_id reads. `corrects` is
     the episode_id of a correction that does not say which job it records."""
+    readable_json.register()  # one row nobody can read must not stop the rest
     conn = psycopg2.connect(feed_dsn)
     try:
         with conn.cursor() as cur:

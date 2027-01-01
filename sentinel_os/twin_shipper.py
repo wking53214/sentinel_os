@@ -36,6 +36,7 @@ from typing import Any, Dict, List
 import psycopg2.extras
 import redis
 
+import readable_json
 from governance import readonly_account
 from queue_schema import TransmissionQueue
 from twin_custody import SHIPPED_COLUMNS, canonical_json, domain_from_cassette_version, seal
@@ -98,6 +99,7 @@ def ship_available(queue: TransmissionQueue, r: redis.Redis,
                    targets: List[Dict[str, Any]], batch: int = 200) -> Dict[str, int]:
     """Ship every committed row past each target's cursor. Returns per-target counts."""
     shipped: Dict[str, int] = {}
+    readable_json.register()  # one row nobody can read must not stop the rest
     conn = _ledger_conn()
     try:
         for target in targets:
@@ -108,7 +110,7 @@ def ship_available(queue: TransmissionQueue, r: redis.Redis,
                 cur.execute(
                     f"SELECT {', '.join(SHIPPED_COLUMNS)} FROM ledger_entries "  # nosec B608 -- SHIPPED_COLUMNS is a fixed, code-defined column list, never external input; cursor_val/batch below use real %s parameterization
                     f"WHERE id > %s ORDER BY id ASC LIMIT %s", (cursor_val, batch))
-                rows = [dict(x) for x in cur.fetchall()]
+                rows = [readable_json.writable_row(dict(x)) for x in cur.fetchall()]
             count = 0
             max_id = cursor_val
             for row in rows:

@@ -5,8 +5,11 @@ every byte it was sent, so what leaves is read off the wire and not off the code
 
 Run: pytest Tests/test_case_facts_review.py -q
 """
+import dataclasses
 import json
+import sys
 import threading
+import types
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
@@ -15,6 +18,7 @@ import uai
 import sentinel_worker as sw
 from cassette_forensics import compute_cassette_code_hash
 from cassettes.mortgage_cassette import MortgageCassette
+from governance.ledger_postgres import jsonb_unfaithful
 from governance_harness import GovernanceHarness
 from regulatory_cassette_interface import DecisionMaterial
 from regulatory_cassettes import case_facts_review as cf
@@ -26,7 +30,7 @@ MODEL = "stand-in-model"
 
 # The label names one code hash, as for the shipped lenses in test_cassette_version_labels.py. When this fails, give
 # the lens a new LENS_VERSION and record the new pair here.
-RECORDED = ("1.0.0", "c399b209df43a2bcb5811d79585d6384112321c26d34dbc31ef15fc30e2002da")
+RECORDED = ("1.1.0", "76e2325a1fbf427737057a74421cbb79ad456de13134ce1afb7daa9746b81560")
 
 
 class StubDecider:
@@ -125,6 +129,47 @@ def test_anything_but_a_clean_pass_is_a_finding(provider, says, status, action):
     assert len(provider.sent) == 1                       # one decision is one question
 
 
+@pytest.mark.parametrize("says", [
+    answer("pass", ["a\u0000b"]), answer("retry", ["a\u0000b"]), answer("retry", ["\u001b[2Jok"]),
+    answer("retry", ["\u202edevorppa"])])
+def test_an_answer_that_does_not_print_is_a_failed_review(provider, says):
+    provider.says = says
+    [finding] = cf.CaseFactsReviewLens(provider.connect(), FIELDS).review(case())
+    assert (finding.classification, finding.evidence["because"]) == (cf.STATUS_FAILED, "unprintable_answer")
+    assert jsonb_unfaithful(finding.evidence) is None
+
+
+def test_a_model_name_that_does_not_print_is_a_failed_review(provider, monkeypatch):
+    lens = cf.CaseFactsReviewLens(provider.connect(), FIELDS)
+    monkeypatch.setattr(sys.modules[__name__], "MODEL", "m\u0000")            # the stand-in reports this one
+    [finding] = lens.review(case())
+    assert finding.evidence["because"] == "unprintable_answer" and jsonb_unfaithful(finding.evidence) is None
+
+
+@pytest.mark.parametrize("requested", [{"amount": 300000.0}, None])
+def test_a_denial_nobody_wrote_a_request_for_is_reviewed(provider, requested):
+    unnamed = dataclasses.replace(case(), requested=requested, mismatched_fields=())
+    lens = cf.CaseFactsReviewLens(provider.connect(), ("outcome.outcome", "reasons"))
+    assert lens.annotate(unnamed)["status"] == cf.STATUS_NO_CONCERN and len(provider.sent) == 1
+
+
+def test_two_threads_sharing_one_lens_keep_their_own_answers(provider):
+    lens = cf.CaseFactsReviewLens(provider.connect(), FIELDS)
+    provider.says = answer("retry", ["look"])
+    lens.annotate(case())
+    provider.says = answer("pass")
+    other = threading.Thread(target=lens.annotate, args=(case(dti_ratio=0.2),))
+    other.start()
+    other.join()
+    assert [f.classification for f in lens.review(case())] == [cf.STATUS_CONCERN] and len(provider.sent) == 2
+
+
+def test_a_changed_reader_is_a_new_lens(provider, monkeypatch):
+    before = cf.CaseFactsReviewLens(provider.connect(), FIELDS).get_config().version
+    monkeypatch.setattr(cf, "_source_hash", lambda *packages: "another release")
+    assert cf.CaseFactsReviewLens(provider.connect(), FIELDS).get_config().version != before
+
+
 def test_a_provider_that_is_down_or_refuses_is_a_finding_without_its_text(provider):
     lens = cf.CaseFactsReviewLens(provider.connect(timeout_s=2), FIELDS)
     provider.status = 500
@@ -144,6 +189,8 @@ def test_a_missing_or_nested_listed_field_is_flagged_and_nothing_is_sent(provide
 
 @pytest.mark.parametrize("name", [
     "input.applicant_race", "input.age", "input.sex", "input.zip_code", "input.last_name", "requested.postal_code",
+    "input.ethnicity", "input.date_of_birth", "input.ssn", "input.applicant_name", "input.property_address",
+    "input.citizenship", "input.postcode", "input.disability_status", "input.social_security_number",
     "input", "input.", "dti_ratio", "attributes.dti_ratio", "input.DTI"])
 def test_a_protected_or_unaddressed_field_is_refused(provider, name):
     with pytest.raises(ValueError):
@@ -245,3 +292,20 @@ def test_a_missing_package_says_what_to_install(monkeypatch):
     monkeypatch.setitem(sys.modules, "uai", None)
     with pytest.raises(RuntimeError, match="requirements-connections.txt"):
         sw._connection_lenses_from_env()
+
+
+@pytest.mark.parametrize("answer_given", [
+    None, types.SimpleNamespace(verdict="pass", reasons=None), types.SimpleNamespace(verdict=None, reasons=[]),
+    types.SimpleNamespace(verdict="retry", reasons=[7])])
+def test_an_answer_of_the_wrong_shape_is_a_failed_review_and_not_a_lost_decision(provider, answer_given):
+    lens = cf.CaseFactsReviewLens(provider.connect(), FIELDS)
+    lens._judge = lambda *_: answer_given
+    [finding] = lens.review(case())
+    assert finding.classification == cf.STATUS_FAILED and finding.evidence["sent"] is True
+
+
+def test_the_whole_review_has_one_limit(provider, monkeypatch):
+    monkeypatch.setattr(cf, "CALL_LIMIT_S", 0.2)
+    lens = cf.CaseFactsReviewLens(provider.connect(), FIELDS)
+    lens._judge = lambda *_: threading.Event().wait(3)
+    assert lens.annotate(case())["because"] == "TimeoutError"

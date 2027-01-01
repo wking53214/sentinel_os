@@ -72,12 +72,20 @@ VERDICTS = ("VERIFIED", tc.VIOLATION_TAMPERED, tc.VIOLATION_TRANSPLANTED,
             tc.VIOLATION_SEED_FORGED, tc.VIOLATION_TRUNCATED, tc.VIOLATION_UNATTESTED)
 
 
+def _once_each(pairs: List[Any]) -> Dict[str, Any]:
+    """A JSON object that names nothing twice. A reader sees the first value and the check would use the last."""
+    found = dict(pairs)
+    if len(found) != len(pairs):
+        raise ValueError("an object in it names one field twice")
+    return found
+
+
 def load_export(path: str) -> List[Dict[str, Any]]:
     """The export's rows in id order. Anything that is not an export of rows
     with ids raises ValueError, so each command prints a verdict and never a
     traceback (round 6, R6-6)."""
     with open(path, "r", encoding="utf-8") as fh:
-        export = json.load(fh)
+        export = json.load(fh, object_pairs_hook=_once_each)
     if not isinstance(export, dict) or export.get("format") != EXPORT_FORMAT:
         raise ValueError(f"{path}: not a {EXPORT_FORMAT} export")
     rows = export.get("rows")
@@ -86,7 +94,7 @@ def load_export(path: str) -> List[Dict[str, Any]]:
     if not all(isinstance(r, dict) for r in rows):
         raise ValueError(f"{path}: a row is not an object")
     try:
-        return sorted(rows, key=lambda r: int(r["id"]))
+        return sorted(({**r, "id": int(r["id"])} for r in rows), key=lambda r: r["id"])
     except (KeyError, TypeError, ValueError) as exc:
         raise ValueError(f"{path}: a row has no usable id ({type(exc).__name__})") from exc
 

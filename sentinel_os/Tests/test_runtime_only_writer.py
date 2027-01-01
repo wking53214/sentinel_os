@@ -561,6 +561,21 @@ def test_the_secrets_file_stays_out_of_the_image():
         assert ".env" in listed.read().split("\n")
 
 
+@pytest.mark.parametrize("lock", ["ledger_entries", "ledger_anchor_boot"])
+def test_a_start_behind_a_lock_nobody_lets_go_of_says_so_and_stops(db, monkeypatch, lock):
+    """EXECUTED before this check: with the writer's own login holding the append lock, a start waited for ever."""
+    from governance import ledger_postgres
+    monkeypatch.setattr(ledger_postgres, "BOOT_LOCK_WAIT_S", 0.3)
+    holder = _writer(db[0])
+    cur = holder.cursor()
+    cur.execute("SELECT pg_advisory_lock(hashtext(%s)), pg_backend_pid()", (lock,))
+    pid = cur.fetchone()[1]
+    with pytest.raises(RuntimeError, match=f"Refusing to start. Held by database process {pid}"):
+        _open(db[0])
+    holder.close()
+    _open(db[0]).close()
+
+
 # --- operators and readers ----------------------------------------------------
 
 def test_the_operator_commands_need_no_owner_login(db, tmp_path):

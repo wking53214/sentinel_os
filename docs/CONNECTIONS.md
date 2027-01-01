@@ -1,4 +1,4 @@
-# Connections: a denial the applicant can check
+# Connections: a denial held to the file, a second reviewer, and the letter
 
 Four sibling repositories can be joined to Sentinel. Each is **off until configured**, and with none configured nothing here changes: no package is imported, no call is made and no row differs.
 
@@ -9,7 +9,9 @@ Four sibling repositories can be joined to Sentinel. Each is **off until configu
 | [ZTS](https://github.com/wking53214/ZTS) with [Enforcer](https://github.com/wking53214/Enforcer) | The letter leaves only as written, for the decision in force, with a one-time grant for that text | `letter_release.py` | Your sending program calls it |
 | Binding Precedent (already here) | The applicant checks alone whether a weaker case was approved | `regulatory_cassettes/binding_precedent.py`, `bar_proofs.py` | See the runbook |
 
-`Tests/test_connections_first_light.py` runs all four on two made-up denials. The honest one goes out and its applicant's check is clean. The false one is flagged three ways, no letter leaves, and its applicant's own check says `BREAK`.
+`Tests/test_connections_first_light.py` runs all four on two made-up denials. The honest one goes out and its applicant's check is clean. The false one is flagged three ways, no letter leaves, and its applicant's own check says `BREAK`, because a weaker case was approved.
+
+**What the applicant can check alone is precedent, and nothing else.** Their check says `CLEAN` about a denial built on an invented figure. HERALD and the AI reviewer flag that one, inside, where the applicant does not look.
 
 ## Install
 
@@ -31,7 +33,7 @@ SENTINEL_HERALD_KEYS=/etc/sentinel/herald.pem      # one or more PEM public keys
 SENTINEL_HERALD_FACTORS=dti_ratio,ltv_ratio        # optional: recorded factors to compare as well
 ```
 
-Everything it finds is a flag; it never blocks. It flags an adverse outcome with no usable handoff, a figure in a reason that is nowhere in the file, and a listed factor that is nowhere in the file.
+Everything it finds is a flag; it never blocks. It flags an adverse outcome with no usable handoff, a figure in a reason that is nowhere in the file, and a listed factor that is nowhere in the file. Each figure is compared with figures of its own kind, a ratio with percentages only. Numbers it could not read, words such as "fifty percent" included, are listed in the sealed entry.
 
 What it cannot do: say whether the document is real, or whether a figure is used for the right thing. HERALD reads money, percentages, durations and counts with a unit. **It does not read a bare credit score**, so "score of 612" is counted as not read, and a credit score must not be listed as a factor. A figure worded as a limit ("over 72%") is listed in the sealed entry and not flagged.
 
@@ -49,18 +51,18 @@ UAI_MODEL=<model name>
 GEMINI_API_KEY=<key>                               # the provider's own variable
 ```
 
-- **These values leave your systems** and go to that provider, for every case whose outcome differs from what was asked for. Check your agreement with the provider, and your privacy duties, first. The case id is not sent. `reasons` is sent as written.
-- A field named like a protected characteristic or a known proxy (race, age, ZIP code) is refused at start. That reads the name, not the content.
-- It can only raise a concern. "pass" approves nothing. Anything else, a failed call included, is a finding. With `block`, a provider outage therefore withholds every denial it was asked about.
+- **These values leave your systems** and go to that provider, for every case whose outcome differs from what was asked for, or whose request named no outcome. Check your agreement with the provider, and your privacy duties, first. The case id is not sent. `reasons` is sent as written.
+- A field named like a protected characteristic or a known proxy (race, age, ZIP code) is refused at start. So are fields named like a date of birth, an address or an identity number. That reads the name, not the content.
+- It can only raise a concern. "pass" approves nothing. Anything else, a failed call or an answer of the wrong shape included, is a finding. With `block`, a provider outage therefore withholds every denial it was asked about.
 - The ledger keeps the names of the fields, the verdict and the model's reasons, which may quote a value. Nothing on the ledger can be erased.
-- One call for each such case, up to 20 seconds.
+- One call for each such case, up to 20 seconds between bytes and 60 seconds in all. When the ledger write fails after the answer, the retry asks again and the second answer is the one sealed with the decision. The first stays on the ledger as its own disclosure row if it was a concern.
 - Like the precedent lens, it records every case it screens, so the decision count and the open outcome obligations rise to the full volume.
 
 ## ZTS: the letter
 
-Sentinel sends no letters. The program that does calls `letter_release.release_letter` with the ledger, a ZTS tower that requires Enforcer, the episode, the letter, its own identity and an `approve` function. That function is given what every check sealed with the decision, and returns a grant from your authority or nothing. Who signs grants is your decision; the repository has only a test signer.
+Sentinel sends no letters. The program that does calls `letter_release.release_letter` with the ledger, a ZTS tower that requires Enforcer, the episode, the letter, its own identity and an `approve` function. That function is given the recorded outcome, whether a governor looked, every finding disclosed about this decision and what every check sealed with it. It returns a grant from your authority or nothing. Who signs grants is your decision; the repository has only a test signer.
 
-A letter is refused when the decision is missing, unsigned, withheld, corrected meanwhile or about another episode; when a recorded reason is not in it word for word; and when ZTS would reword it. ZTS removes wording such as "Thank you" and "We are", so write "The application was denied", not "We are unable to approve".
+A letter is refused when the decision is missing, unsigned, withheld, corrected meanwhile, superseded, overridden or escalated by a person, or about another episode; when a recorded reason is not in it word for word, as a line or paragraph of its own; when it holds markup, since the letter must be plain text; and when ZTS would reword it. ZTS removes wording such as "Thank you" and "We are", so write "The application was denied", not "We are unable to approve".
 
 The release is recorded in ZTS's ledger, under the decision's hash, and not in Sentinel's. Each grant works once, and a second grant sends a second letter.
 

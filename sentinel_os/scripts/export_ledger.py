@@ -22,8 +22,12 @@ EXPORT_FORMAT = "sentinel_os.ledger_export.v1"
 
 
 def export_rows(conn):
-    """The export dict for an open psycopg2 connection."""
+    """The export dict for an open psycopg2 connection. JSON that Python cannot
+    read or write comes out as a list that says so, which makes that row a
+    finding for the verifier and leaves every other row in the export."""
+    import readable_json
     from twin_custody import SHIPPED_COLUMNS
+    readable_json.register()
     cur = conn.cursor()
     cur.execute(  # nosec B608 -- SHIPPED_COLUMNS is a fixed, code-defined column list
         f"SELECT {', '.join(SHIPPED_COLUMNS)} FROM ledger_entries ORDER BY id ASC")
@@ -33,7 +37,7 @@ def export_rows(conn):
         for k, v in row.items():
             if isinstance(v, dt.datetime):
                 row[k] = v.isoformat()
-        rows.append(row)
+        rows.append(readable_json.writable_row(row))
     return {"format": EXPORT_FORMAT, "columns": list(SHIPPED_COLUMNS), "rows": rows}
 
 

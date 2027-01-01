@@ -80,6 +80,7 @@ messages are left out of the summary; they stay on the returned decision.
 """
 from __future__ import annotations
 
+import logging
 import os
 from typing import Any, Dict, List, Optional
 
@@ -171,7 +172,12 @@ def current_mode(mode: Optional[str] = None) -> str:
     silently switch the kernel into refusing decisions, nor crash it.
     """
     resolved = (mode or os.environ.get(MODE_ENV_VAR) or MODE_RECORD).strip().lower()
-    return resolved if resolved in _VALID_MODES else MODE_RECORD
+    if resolved not in _VALID_MODES:
+        logging.getLogger(__name__).warning(
+            "%s is %r, which is none of %s: running as %r, which refuses nothing",
+            MODE_ENV_VAR, resolved, sorted(_VALID_MODES), MODE_RECORD)
+        return MODE_RECORD
+    return resolved
 
 
 def gate_reasoning(reasoning: Optional[str]) -> Dict[str, Any]:
@@ -201,7 +207,7 @@ def gate_reasoning(reasoning: Optional[str]) -> Dict[str, Any]:
 
     if verdict.terminal:
         status = STATUS_BREACH
-    elif not verdict.passed:
+    elif verdict.passed is not True:
         status = STATUS_FLAGGED
     else:
         status = STATUS_PASS

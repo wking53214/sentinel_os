@@ -5,6 +5,7 @@ Real HERALD, real signatures, real ledger, through the worker's own payload pars
 Run: pytest Tests/test_stated_figures.py -q
 """
 import copy
+import dataclasses
 import json
 
 import pytest
@@ -29,7 +30,7 @@ FILE = ("Gross income $3,150 per month. 18 months employed. Debt-to-income ratio
 
 # The label names one code hash, as for the shipped lenses in test_cassette_version_labels.py. When this fails, give
 # the lens a new LENS_VERSION and record the new pair here.
-RECORDED = ("1.0.0", "875f43ccc36697c99f533674a16f930467bec47f573ad3ab2129300cc339f710")
+RECORDED = ("1.1.0", "ec1ae70de9742cd8886b313d82a368557db4507f3f17a4480d3bd270c878d18d")
 
 
 class StubDecider:
@@ -127,7 +128,43 @@ def test_an_approval_with_no_file_is_not_flagged_but_a_bad_file_still_is(lens):
 
 def test_what_herald_does_not_read_is_counted_not_flagged(lens):
     case = material("Credit score of 612 is too low", herald_handoff(), **GOOD)
-    assert flags(lens, case) == [] and lens.annotate(case)["numbers_not_read"] == 1
+    assert flags(lens, case) == [] and lens.annotate(case)["numbers_not_read"] == ["612"]
+
+
+@pytest.mark.parametrize("reason, listed", [
+    ("Three bankruptcies and nine missed payments", ["Three", "nine"]),
+    ("Ratio of fifty-three percent", ["fifty-three"]), ("Ratio of 53\uff05", ["53"]), ("Ratio of 0.53.", ["0.53"]),
+    ("Income of two hundred and five thousand", ["two hundred and five thousand"]), ("No one second look", [])])
+def test_a_number_in_words_or_an_unread_form_is_listed(lens, reason, listed):
+    assert lens.annotate(material(reason, herald_handoff(), **GOOD))["numbers_not_read"] == listed
+
+
+@pytest.mark.parametrize("line", ["Employed 1 year.", "Savings $0.", "1 account open.", "Employed 61 months."])
+def test_a_factor_is_not_matched_to_a_figure_of_another_kind(lens, line):
+    """EXECUTED before this check: 0.61 rounds to 1, so "Employed 1 year" hid a false debt ratio."""
+    case = material("Debt too high", herald_handoff(FILE + " " + line), dti_ratio=0.61, ltv_ratio=0.97)
+    assert flags(lens, case) == [(sf.CHECK_FACTORS, "factor_not_in_file")]
+
+
+def test_a_factor_that_is_an_amount_is_matched_as_written():
+    lens = sf.StatedFiguresLens(KEYS, ("income",))
+    for income, held in ((3150, True), (3150.0, True), (3150.4, False), (31.5, False)):
+        assert (flags(lens, material("x", herald_handoff(), income=income)) == []) is held, income
+
+
+def test_a_figure_the_file_only_hedges_is_told_apart_from_one_it_does_not_hold(lens):
+    sent = herald_handoff("Debt-to-income ratio is approximately 30%. Loan-to-value 97%. Ratio 43.5%.")
+    case = material("Debt-to-income ratio of 30% too high", sent, **GOOD)
+    assert flags(lens, case) == [(sf.CHECK_REASONS, "figure_unclear_in_file")]
+    entry = lens.annotate(case)
+    assert entry["figures_unclear_in_file"] == ["30%"] and entry["figures_not_in_file"] == []
+
+
+@pytest.mark.parametrize("requested", [{"amount": 300000.0}, {}, None])
+def test_a_denial_nobody_wrote_a_request_for_is_not_read_as_granted(lens, requested):
+    """EXECUTED before this check: such a denial, with no file at all, was sealed with no finding."""
+    case = dataclasses.replace(material("Ratio of 99%", None, **GOOD), requested=requested, mismatched_fields=())
+    assert flags(lens, case) == [(sf.CHECK_SOURCE, "none_sent")]
 
 
 def test_a_false_figure_worded_as_a_limit_is_listed_but_not_flagged(lens):

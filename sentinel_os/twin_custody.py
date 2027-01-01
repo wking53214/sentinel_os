@@ -65,6 +65,7 @@ from canonical_fields import (
     DECISION_ATTESTATION_RECORD_KIND as _DECISION_ATTESTATION_RECORD_KIND,
     DECISION_READING_GATE,
     DECISION_READING_KEY,
+    OPTIONAL_HASHED_FIELDS as _OPTIONAL_HASHED_FIELDS,
     apply_optional_hashed_fields,
     attestation_policy_canonical as _attestation_policy_canonical,
     declaration_fault,
@@ -81,6 +82,8 @@ from governance.authorized_by_attestation import (
     _ENVELOPE_TAG_V3,
     SignetKey as _SignetKey,
     signed_by_signet as _signed_by_signet,
+    signet_key_id as _signet_key_id,
+    signet_key_of_row as _signet_key_of_row,
     STATUS_RETIRED_KEY as _ATT_RETIRED_KEY,
     STATUS_UNVERIFIABLE as _ATT_UNVERIFIABLE,
     _as_keyset,
@@ -554,6 +557,42 @@ def canonical_form(row: Dict[str, Any]) -> Dict[str, Any]:
     return canonical
 
 
+#: How deep a JSON body may be nested. No case comes near it. Python versions
+#: give up at different depths, so without one number two checkers would read
+#: one row two ways.
+MAX_NESTING = 200
+
+#: How readable_json.py marks a body it could not read or write out again.
+NOT_READ = "JSON this program cannot"
+
+
+def too_deep(value: Any) -> bool:
+    """Whether a JSON value is nested more than MAX_NESTING deep."""
+    level = [value]
+    for _ in range(MAX_NESTING + 1):
+        level = [item for body in level if isinstance(body, (dict, list, tuple))
+                 for item in (body.values() if isinstance(body, dict) else body)
+                 if isinstance(item, (dict, list, tuple))]
+        if not level:
+            return False
+    return True
+
+
+def no_writer_leaves(row: Dict[str, Any]) -> Optional[str]:
+    """Why no writer of this ledger left this row, whatever its hash says, or
+    None. An optional column that is filled and not covered by the hash could
+    be changed without a trace. A body nested too deep cannot be exported."""
+    canonical = canonical_form(row)
+    loose = [name for name in _OPTIONAL_HASHED_FIELDS if row.get(name) and name not in canonical]
+    if loose:
+        return f"it fills {', '.join(loose)}, which no {row.get('record_kind') or 'legacy'} row's hash covers"
+    for name in ("data", "input_data", "policy_parameters", "decision_output", "ai_cost"):
+        body = row.get(name)
+        if too_deep(body) or (isinstance(body, list) and str(body[:1]).startswith(f"['{NOT_READ}")):
+            return f"its {name} is nested more than {MAX_NESTING} deep, or is JSON no program here can read"
+    return None
+
+
 def recompute_current_hash(row: Dict[str, Any]) -> str:
     """Recompute what current_hash must be for a shipped/decrypted row."""
     return hashlib.sha256(_ledger_dumps(canonical_form(row))).hexdigest()
@@ -631,9 +670,9 @@ def verify_subject_binding(row: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
         return True, None
     try:
         expected = _cns_subject_digest(row.get("input_data") or {})
-    except TypeError as exc:
+    except (TypeError, ValueError, RecursionError) as exc:
         return False, (f"{VIOLATION_TRANSPLANTED}: stored input_data is not "
-                       f"canonically encodable ({exc})")
+                       f"canonically encodable ({type(exc).__name__}: {exc})")
     if expected != stored:
         return False, (f"{VIOLATION_TRANSPLANTED}: subject_digest {str(stored)[:16]}.. "
                        f"was not issued for this row's input_data "
@@ -795,13 +834,52 @@ def shared_key_after_signet(row: Dict[str, Any], signet_from: Any) -> Optional[s
             f"row {signet_from}")
 
 
-def signet_switch_row(rows: List[Dict[str, Any]], keys: Any) -> Any:
-    """The id of the first row whose SIGNET signature checks out, or None."""
+def signet_row_key(row: Dict[str, Any], keys: Any) -> Optional[str]:
+    """The id of the listed SIGNET key this row's signature holds under, or
+    None. A revoked key counts: what it signed is not trusted, but SIGNET was
+    signing by then."""
     keyset = _as_keyset(keys)
-    if keyset.signet is None:
+    if keyset.signet is None or not _signed_by_signet(row.get(_SIGNATURE_FIELD)):
         return None
-    return next((row.get("id") for row in rows if _signed_by_signet(row.get(_SIGNATURE_FIELD))
-                 and verify_row_attestation(row, keyset)[0] == _SEED_OK), None)
+    try:
+        return _signet_key_of_row(row, keyset.signet, content_prehash_of(row))
+    except Exception:    # a row of any shape
+        return None
+
+
+def note_signet_key(row: Dict[str, Any], keys: Any, firsts: Dict[str, Any]) -> None:
+    """Keep `firsts`, {SIGNET key id: the first row it signed}, up to date with
+    this row. For a walk in id order."""
+    if _signet_key_id(row.get(_SIGNATURE_FIELD)) in firsts:
+        return
+    key_id = signet_row_key(row, keys)
+    if key_id is not None:
+        firsts[key_id] = row.get("id")
+
+
+def outdated_signature(row: Dict[str, Any], firsts: Dict[str, Any], keys: Any) -> Optional[str]:
+    """Why this row's key was no longer the one in use when it was written, or
+    None. Each key has one stretch of the chain: the shared key until SIGNET
+    first signed, a SIGNET key until its successor first signed. Whoever still
+    has the old key can make a signature that holds, and no honest row carries
+    one: a writer does not sign with a key that was replaced, so an operator who
+    wants the old one back makes a new one. `firsts` is note_signet_key's."""
+    if not firsts:
+        return None
+    late = shared_key_after_signet(row, min(
+        (first for first in firsts.values() if first < row.get("id")), default=None))
+    key_id = _signet_key_id(row.get(_SIGNATURE_FIELD))
+    if late or key_id not in firsts:
+        return late
+    taken_over = min(((first, other) for other, first in firsts.items()
+                      if firsts[key_id] < first < row.get("id")), default=None)
+    return taken_over and (f"signed with SIGNET key {key_id}, which {taken_over[1]} replaced at row "
+                           f"{taken_over[0]}")
+
+
+def signet_switch_row(rows: List[Dict[str, Any]], keys: Any) -> Any:
+    """The id of the first row SIGNET signed, or None."""
+    return next((row.get("id") for row in rows if signet_row_key(row, keys) is not None), None)
 
 
 def verify_shuffle_seed_row(row: Dict[str, Any], keys: Any = None) -> Tuple[bool, Optional[str]]:
@@ -834,8 +912,8 @@ def verify_rows(rows: List[Dict[str, Any]], keys: Any = None
     for a cassette binding after a binding_attestation row and for a contract
     or disclosure row after an evidence_attestation row, and a
     row naming no one of a kind that always does (UNATTESTED), and, once a
-    row's SIGNET signature has held, a row signed with the shared key
-    (UNATTESTED). Rows before the markers are untouched.
+    row's SIGNET signature has held, a row signed with the shared key or with
+    a SIGNET key that another has replaced (UNATTESTED). Rows before the markers are untouched.
     """
     prev = "genesis"
     policy_from = None
@@ -843,7 +921,7 @@ def verify_rows(rows: List[Dict[str, Any]], keys: Any = None
     bindings_signed_from = None
     evidence_signed_from = None
     bound_from = None
-    signet_from = None
+    signet_firsts: Dict[str, Any] = {}
     for row in rows:
         row_id = row.get("id")
         if row.get("previous_hash") != prev:
@@ -871,14 +949,13 @@ def verify_rows(rows: List[Dict[str, Any]], keys: Any = None
         unsigned = (unsigned_decision(row, signed_from)
                     or unsigned_binding(row, bindings_signed_from)
                     or unsigned_evidence(row, evidence_signed_from)
-                    or shared_key_after_signet(row, signet_from))
+                    or outdated_signature(row, signet_firsts, keys))
         if unsigned:
             return (row_id, VIOLATION_UNATTESTED, unsigned)
         nameless = nameless_row(row, policy_from)
         if nameless:
             return (row_id, VIOLATION_UNATTESTED, nameless)
-        if signet_from is None:
-            signet_from = signet_switch_row([row], keys)
+        note_signet_key(row, keys, signet_firsts)
         if row.get("record_kind") == _DECISION_ATTESTATION_RECORD_KIND and signed_from is None:
             signed_from = row_id
         if (row.get("record_kind") == _BINDING_ATTESTATION_RECORD_KIND
@@ -1019,6 +1096,8 @@ def verify_head_anchor(anchor: Dict[str, Any], keys: Any) -> Tuple[str, Optional
         return ({True: _SEED_OK, False: _ATT_INVALID, None: _ATT_UNKNOWN_KEY}[held],
                 f"anchor {why}" if why else None)
     fp = str(anchor.get("key_fingerprint"))
+    if type(anchor.get("entries")) is not int or not str(anchor.get("hmac")).isascii():
+        return (_ATT_INVALID, "anchor holds a row count or an HMAC no writer puts there")
     if "name" in anchor and not anchor["name"]:
         return (_ATT_INVALID, "anchor carries an empty name field, which nothing signed")
     payload = head_anchor_payload(str(anchor.get("head")), int(anchor.get("entries") or 0),
@@ -1066,7 +1145,9 @@ def check_anchored_position(anchor: Dict[str, Any], keys: Any, count: int,
         return (None, VIOLATION_TRUNCATED, f"anchor cannot be trusted: {detail}")
     entries = int(anchor.get("entries") or 0)
     if entries <= 0:
-        return None
+        # Over a chain with rows no writer seals one: it would vouch for any chain at all.
+        return None if not count else (last.get("id"), VIOLATION_TRUNCATED, (
+            f"anchor cannot be trusted: it seals {entries} rows, and the chain holds {count}"))
     if count < entries:
         return (last.get("id") if last else None, VIOLATION_TRUNCATED,
                 f"the chain holds {count} row(s) but the anchor sealed "
@@ -1099,6 +1180,9 @@ def deep_verify_row(row: Dict[str, Any], keys: Any = None) -> Tuple[bool, Option
     if recomputed != row.get("current_hash"):
         return False, (f"{VIOLATION_TAMPERED}: hash-mismatch: recomputed {recomputed[:16]}.. "
                        f"!= stored {str(row.get('current_hash'))[:16]}..")
+    loose = no_writer_leaves(row)
+    if loose:
+        return False, f"{VIOLATION_TAMPERED}: {loose}"
     ok, detail = verify_subject_binding(row)
     if not ok:
         return ok, detail

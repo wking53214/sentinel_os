@@ -7,9 +7,10 @@ it. UAI-2 is provider neutral, so the second model can come from another company
 
 WHAT LEAVES THE BUILDING
 
-Exactly the fields listed in SENTINEL_AI_REVIEW_FIELDS, and only for a case whose outcome differs from what was asked for.
+Exactly the fields listed in SENTINEL_AI_REVIEW_FIELDS, and only for a case that is not shown to have got what it asked for.
 There is no default list. The case id is not sent. A field whose name matches Regulation B's list of protected
-characteristics or their known proxies (race, age, ZIP code) is refused when the worker starts. That check reads names:
+characteristics or their known proxies (race, age, ZIP code), or that plainly names a person (an address, a Social Security
+number), is refused when the worker starts. That check reads names: it is a guard against a slip, not a privacy review, and
 it cannot see what a free-text field holds, so `reasons` is sent as written. A field is named by where it is:
 
     requested.<name>   what was asked for          input.<name>   the recorded inputs and attributes
@@ -17,8 +18,8 @@ it cannot see what a free-text field holds, so `reasons` is sent as written. A f
 
 WHAT ITS ANSWER CAN DO
 
-Nothing but raise a concern. The answer is read strictly (one JSON object, exactly four keys) and anything else is a review
-that failed. "pass" approves nothing: the governor and every other check still decide. Anything but "pass", a failed call, or a
+Nothing but raise a concern. The answer is read strictly (one JSON object, exactly four keys, no characters that do not
+print) and anything else is a review that failed. "pass" approves nothing: the governor and every other check still decide. Anything but "pass", a failed call, or a
 listed field that is missing is a finding. SENTINEL_AI_REVIEW_ON_CONCERN says what a finding does: `flag` (default) leaves it
 for a person, `block` withholds the action too.
 
@@ -28,6 +29,8 @@ WHAT IT DOES NOT SHOW
 * That a provider gave this answer. No provider signs its answers; the entry is this deployment's record of the exchange.
 * The facts that were sent. The entry names the fields, not their values. The model's own reasons are kept as written and
   may quote a value, on a ledger where nothing can be erased.
+* An earlier answer. When a write fails and the case is judged again, the model is asked again and may say something else.
+  The first concern is still on the ledger, as its own disclosure row, and letter_release shows it to the approver.
 
 Every case it screens is recorded (RECORDS_EVERY_DECISION), below the governance trigger too, so no fact leaves without a row
 that says so. Like the precedent lens, that raises the number of decision rows and of open outcome obligations.
@@ -36,30 +39,57 @@ from __future__ import annotations
 
 import hashlib
 import json
+import pathlib
+import re
+import threading
+import unicodedata
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from deadline import within
 from regulatory_cassette_interface import (
     ACTION_BLOCK, ACTION_FLAG, MODE_LIVE, DecisionMaterial, RegulatoryCassette, RegulatoryCassetteConfig,
     RegulatoryFinding,
 )
 from regulatory_cassettes.cfpb_reg_b import CFPB_REG_B_PROFILE
-from regulatory_cassettes.stated_figures import profile_label
+from regulatory_cassettes.stated_figures import granted_as_asked, profile_label
 from regulatory_checks import _name_matches
 
 LENS_NAME = "case-facts-review"
 # Bump it when this file, or any file on the shared code-hash surface, changes: see Tests/test_case_facts_review.py.
-LENS_VERSION = "1.0.0"
+LENS_VERSION = "1.1.0"
 CHECK_NAME = "case_facts_review"
 STATUS_NO_CONCERN = "no_concern"
 STATUS_CONCERN = "concern"
 STATUS_FAILED = "review_failed"
 STATUS_NOT_ASKED = "not_asked"
 REASONS_FIELD = "reasons"
+#: The whole exchange with the model. The connection's own limit starts again with every byte received.
+CALL_LIMIT_S = 60.0
 #: The whole instruction the model is given about this case, beside UAI-2's fixed answer contract.
 QUESTION = ("pass only when the recorded outcome and every recorded reason are consistent with the facts shown, and the "
             "reasons would explain the outcome to the person it is about; otherwise retry, with the reason")
 _RULE = "Internal rule: an adverse outcome is reviewed against the facts of the case (not a regulation)"
 _PLACES = ("requested", "outcome", "input")
+
+# Names beside Regulation B's own that say who somebody is. Matched on whole words of the name.
+_PERSONAL = re.compile(
+    r"(?:^|_)(?:name|ssn|sin|dob|birth\w*|born|address|street|postcode|post_code|email|phone|telephone|ethnic\w*|disab\w*"
+    r"|nationality|citizen\w*|immigration\w*|passport|licen[cs]e_number|tax_id|itin|account_number|veteran\w*|pregnan\w*)"
+    r"(?:_|$)|social_security|date_of_birth")
+
+
+def _prints(text: str) -> bool:
+    """No character of a class that does not print, which PostgreSQL may refuse (U+0000) and a screen may obey."""
+    return not any(unicodedata.category(c).startswith("C") and c not in "\n\t" for c in text)
+
+
+def _source_hash(*packages: Any) -> str:
+    """One hash over the installed source of these packages: what they ask and how they read it can change under a name."""
+    made = hashlib.sha256()
+    for package in packages:
+        for path in sorted(pathlib.Path(package.__file__).parent.rglob("*.py")):
+            made.update(path.name.encode() + b"\0" + path.read_bytes() + b"\0")
+    return made.hexdigest()
 
 
 def field_problem(name: str) -> Optional[str]:
@@ -73,6 +103,8 @@ def field_problem(name: str) -> Optional[str]:
         for pattern, what in patterns.items():
             if _name_matches(pattern, key):
                 return f"{name!r} names {what}, which is never shown to a reviewer"
+    if _PERSONAL.search(key):
+        return f"{name!r} names who somebody is, which is never shown to a reviewer"
     return None
 
 
@@ -82,6 +114,8 @@ class CaseFactsReviewLens(RegulatoryCassette):
 
     def __init__(self, connection: Any, fields: Sequence[str], on_concern: str = ACTION_FLAG) -> None:
         """`connection` is what uai.connect() returned: one provider, one model, its key inside."""
+        import cns_interop
+        import uai
         from cns_interop.manifest import Capability
 
         self._fields = tuple(sorted(set(fields)))
@@ -100,8 +134,8 @@ class CaseFactsReviewLens(RegulatoryCassette):
         # here acts on a pass.
         self._judge: Callable[..., Any] = connection.judge(lambda capability, shown, subject, answer: answer)
         self._profile = {"fields": list(self._fields), "provider": connection.provider, "model": connection.model,
-                         "on_concern": on_concern, "question": QUESTION}
-        self._last: Optional[Tuple[str, Dict[str, Any]]] = None
+                         "on_concern": on_concern, "question": QUESTION, "reader": _source_hash(uai, cns_interop)}
+        self._last = threading.local()  # one lens may serve several threads: each reads back its own answer
 
     def get_config(self) -> RegulatoryCassetteConfig:
         return RegulatoryCassetteConfig(
@@ -138,7 +172,7 @@ class CaseFactsReviewLens(RegulatoryCassette):
     def _ask(self, material: DecisionMaterial) -> Dict[str, Any]:
         entry: Dict[str, Any] = {"fields": list(self._fields), "provider": self._connection.provider,
                                  "model": self._connection.model}
-        if not material.mismatched_fields:
+        if granted_as_asked(material):
             return {**entry, "status": STATUS_NOT_ASKED, "because": "the outcome is what was asked for"}
         shown, missing = self._shown(material)
         if missing:
@@ -146,7 +180,10 @@ class CaseFactsReviewLens(RegulatoryCassette):
         log = self._connection.log.records
         try:
             # The subject names no case: an id is not needed to answer, and would let a provider link its requests.
-            answer = self._judge(self._capability, shown, {"document": "one decision"})
+            answer = within(CALL_LIMIT_S, lambda: self._judge(self._capability, shown, {"document": "one decision"}))
+            verdict, reasons = answer.verdict, [*answer.reasons]
+            if not isinstance(verdict, str) or not all(isinstance(r, str) for r in reasons):
+                raise TypeError("not an answer")
         except Exception as exc:  # the class and UAI-2's short code only: a message could quote the case
             code = getattr(exc, "code", "")
             return {**entry, "status": STATUS_FAILED, "sent": True,
@@ -154,8 +191,10 @@ class CaseFactsReviewLens(RegulatoryCassette):
         finally:
             reported = log[-1].model_reported if log else ""
             del log[:]  # one record per call, kept in memory otherwise for as long as the worker runs
-        return {**entry, "status": STATUS_NO_CONCERN if answer.verdict == "pass" else STATUS_CONCERN, "sent": True,
-                "verdict": answer.verdict, "reasons": list(answer.reasons), "model_reported": reported}
+        if not all(map(_prints, (*reasons, str(reported)))):
+            return {**entry, "status": STATUS_FAILED, "sent": True, "because": "unprintable_answer"}
+        return {**entry, "status": STATUS_NO_CONCERN if verdict == "pass" else STATUS_CONCERN, "sent": True,
+                "verdict": verdict, "reasons": reasons, "model_reported": reported}
 
     @staticmethod
     def _key(material: DecisionMaterial) -> str:
@@ -166,11 +205,13 @@ class CaseFactsReviewLens(RegulatoryCassette):
     def annotate(self, material: DecisionMaterial) -> Dict[str, Any]:
         """Asks. The deck calls this once for a decision, first; the findings and the explanation read the same answer."""
         entry = self._ask(material)
-        self._last = (self._key(material), entry)
+        self._last.held = (self._key(material), entry)
         return entry
 
     def review(self, material: DecisionMaterial) -> List[RegulatoryFinding]:
-        entry = self._last[1] if self._last and self._last[0] == self._key(material) else self.annotate(material)
+        key, entry = getattr(self._last, "held", ("", {}))
+        if key != self._key(material):
+            entry = self.annotate(material)
         if entry["status"] in (STATUS_NO_CONCERN, STATUS_NOT_ASKED):
             return []
         return [RegulatoryFinding(

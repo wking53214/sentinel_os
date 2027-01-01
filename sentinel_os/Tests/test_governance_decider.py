@@ -15,6 +15,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
+import pytest
+
 from governance_decider import GovernanceDecider
 
 
@@ -105,6 +107,22 @@ def test_fails_closed_on_nonbool_safe():
     assert decision["parse_failed"] is True
 
 
+@pytest.mark.parametrize("reasoning", ["in bounds\x00", "in bounds\ud800", {"why": "in bounds"}, ["in bounds"], None, 7])
+def test_fails_closed_on_reasoning_the_ledger_cannot_store(reasoning):
+    """EXECUTED before this check: one such answer lost the decision, and three paused the ledger for everybody."""
+    d = _decider_with(_returns(json.dumps({"safe": True, "reasoning": reasoning})))
+    decision = d.safety_check(ACTION, DETAILS)
+    assert (decision["safe"], decision["governed"], decision["parse_failed"]) == (False, False, True)
+    assert decision["reasoning"] == "'reasoning' is not text the ledger can store"
+
+
+def test_fails_closed_on_a_model_name_the_ledger_cannot_store():
+    def create(*args, **kwargs):
+        return _FakeMessage([_FakeBlock(text=json.dumps({"safe": True, "reasoning": "fine"}))], model="m\x00")
+    decision = _decider_with(create).safety_check(ACTION, DETAILS)
+    assert decision["safe"] is False and decision["model_identity"] is None
+
+
 def test_fails_closed_on_transport_error():
     d = _decider_with(_raises(RuntimeError("boom")))
     decision = d.safety_check(ACTION, DETAILS)
@@ -147,3 +165,14 @@ def test_system_instruction_names_no_domain():
     for word in ("ivr", "call", "queue", "caller", "agent", "telephony",
                  "mortgage", "loan", "bank"):
         assert word not in text, f"domain word '{word}' in system instruction"
+
+
+def test_the_limit_is_on_the_whole_call(monkeypatch):
+    """The client's own limit starts again with every byte, so a slow drip held a worker far past it."""
+    import time
+    monkeypatch.setenv("GOVERNOR_TIMEOUT_S", "0.2")
+    d = _decider_with(lambda **_: time.sleep(3))
+    began = time.monotonic()
+    result = d.safety_check(ACTION, DETAILS)
+    assert time.monotonic() - began < 1.5
+    assert result["safe"] is False and result["reasoning"].startswith("transport_error") and "0.2 s" in result["reasoning"]

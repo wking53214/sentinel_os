@@ -101,7 +101,8 @@ server's files. Without the bootstrap it does not start. Running the bootstrap t
 - **The writer still holds the signing key and the anchor.** Whoever takes it over can add false rows that verify. With
   the owner login from somewhere else as well, they can rewrite history and re-seal it, and only the twin shows it.
 - **The writer can stop the ledger.** It can add a row that does not verify and cannot be removed, change its own
-  password, or hold the lock every writer waits for. Bootstrap resets the password.
+  password, or hold the lock every writer waits for. Bootstrap resets the password,
+  which stops new logins and not a session that is already open: the owner must end that one (`pg_terminate_backend`).
 - **The host holds both.** `.env` has the owner password next to the signing key, and `docker inspect` shows the owner
   password on the database container.
 - `obligation_sweep.py` and `sealed_demographic_channel.py` still use the owner login, for another table. They are a

@@ -175,3 +175,17 @@ def test_boundary_is_wired_into_write_decision():
     assert "verify_governed_decision" in source
     assert "append_decision" in source
     assert source.index("verify_governed_decision") < source.index("append_decision")
+
+
+def test_a_property_the_kernel_could_not_check_is_not_accepted(monkeypatch):
+    """A PASS that says it left something else than wording equivalence unchecked."""
+    import dataclasses
+    from conservation_kernel import IndependentVerifier
+    real = IndependentVerifier.verify
+
+    def unsure(self, *args, **kwargs):
+        return dataclasses.replace(real(self, *args, **kwargs), unverifiable_properties=("who_authorized_it",))
+    monkeypatch.setattr(IndependentVerifier, "verify", unsure)
+    with pytest.raises(ConservationBoundaryRejected) as refused:
+        verify_governed_decision(_episode(), _Record())
+    assert "UNVERIFIABLE_REQUIRED_PROPERTY" in str([r.code for r in refused.value.decision.rejections])

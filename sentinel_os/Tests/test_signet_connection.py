@@ -19,6 +19,7 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 
+import psycopg2
 import pytest
 
 import sentinel_worker
@@ -30,6 +31,7 @@ from Tests.test_signed_decisions import _CONFIG, SERVICE, _decide, _insert, _row
 from Tests.test_signed_evidence import _grant
 from governance import authorized_by_attestation as att
 from governance import signet_attestation as sa
+from governance.counted_rows import COUNTED, NOT_OURS, RowJudge
 from governance_harness import GovernanceHarness
 from governance.ledger_postgres import LedgerAnchorError, PostgreSQLLedger
 from signet.keys import generate
@@ -635,3 +637,263 @@ def test_what_is_signed_is_the_label_and_the_row_and_nothing_of_the_applicant(si
     assert data == label + (b'{"authorized_by":"sentinel_worker:mortgage","content_prehash":"' + b"c" * 64
                             + b'","previous_hash":"' + b"p" * 64 + b'","record_kind":"governance_decision"}')
     assert hashlib.sha256(data).hexdigest() != hashlib.sha256(data[len(label):]).hexdigest()
+
+
+# -- keys that were replaced, revoked or rolled back ----------------------------------------------
+
+def _next_registry(signet, *extra):
+    """Publish the next version in place of the registry in use, as the operator does. Returns the old bytes."""
+    before = signet.registry.read_bytes()
+    os.replace(signet.publish("--previous", str(signet.registry), "--root-key", signet.public["root.1"], *extra),
+               signet.registry)
+    return before
+
+
+def _rotate(signet, *extra):
+    """SIGNET signs rows with row-2 from here on."""
+    generate(signet.keys, "row-2")
+    signet.stop()
+    signet.configure(row_key="row-2")
+    _next_registry(signet, *extra)
+    signet.start()
+
+
+def _add_with_signets_old_key(run, signet, kind, data, key_id="row-1"):
+    """A row signed by somebody who copied row-1's private key before it was replaced."""
+    from signet.keys import load
+    row = {**dict.fromkeys(tc.SHIPPED_COLUMNS), "record_kind": kind, "action_type": kind, "node": "n",
+           "reason": "forged", "cassette_version": "c:1", "data": data, "authorized_by": "compliance",
+           "previous_hash": _rows(run)[-1]["current_hash"]}
+    label = f"{ROW}/1 {signet.ledger}\n".encode()
+    payload = att.signet_row_payload(label, "compliance", row["previous_hash"], kind, tc.content_prehash_of(row))
+    row["authorized_by_sig"] = "abv4." + sa.encode_signature(
+        key_id.encode() + b":" + load(signet.keys, key_id).sign(payload))
+    row["current_hash"] = tc.recompute_current_hash(row)
+    _insert(run, row)
+    return _rows(run)[-1]["id"]
+
+
+DELETED = {"counterparty": "acme-bank", "ingest_id": "I-1", "deleted_at": NOW, "scope": "active",
+           "method": "hard delete", "stamp": "attested"}
+
+
+def test_a_replaced_key_signs_nothing_that_counts(world, harness, signet):  # noqa: F811
+    _, run, _ = world
+    _decide(harness(), "S-1")
+    _rotate(signet)
+    started = harness()
+    _decide(started, "S-2")
+    assert started.ledger.verify_chain()["ok"] and tc.verify_rows(_rows(run), _keys()) is None
+    forged = _add_with_signets_old_key(run, signet, "contract_deletion", DELETED)
+    row = _rows(run)[-1]
+    assert tc.verify_row_attestation(row, _keys())[0] == att.STATUS_OK  # the signature is right
+    assert started.ledger.get_contract_rows("acme-bank") == []
+    violations = started.ledger.verify_chain(mode="audit")["violations"]
+    assert len(violations) == 1 and violations[0].startswith(f"Entry {forged}: UNATTESTED")
+    assert "row-2 replaced" in violations[0]
+    assert tc.verify_rows(_rows(run), _keys())[:2] == (forged, tc.VIOLATION_UNATTESTED)
+    _decide(started, "S-3")  # and the honest row after it is not blamed
+    assert len(started.ledger.verify_chain(mode="audit")["violations"]) == 1
+
+
+def test_a_row_committed_late_still_ends_the_old_keys_time(world, harness, signet):  # noqa: F811
+    """Row ids are handed out before rows are committed. A reader that had looked past the new key's first row kept
+    the old key's row for as long as it ran."""
+    _, run, _ = world
+    started = harness()
+    _decide(started, "S-1")
+    _rotate(signet)
+    run("ALTER TABLE ledger_entries DISABLE TRIGGER USER")
+    [(late,)] = run("SELECT nextval(pg_get_serial_sequence('ledger_entries', 'id'))")
+    forged = _add_with_signets_old_key(run, signet, "contract_deletion", DELETED)
+    assert [r["id"] for r in started.ledger.get_contract_rows("acme-bank")] == [forged]  # nothing says otherwise yet
+    judge, conn = RowJudge(_keys()), psycopg2.connect(**{**PG_CONFIG, "dbname": world[0].dbname})
+    conn.autocommit = True
+    assert judge.judge(conn.cursor(), [forged])[forged][0] == COUNTED
+    first = _add_with_signets_old_key(run, signet, "contract_deletion", {**DELETED, "ingest_id": "I-2"}, "row-2")
+    run("UPDATE ledger_entries SET id = %s WHERE id = %s", late, first)
+    assert [r["id"] for r in started.ledger.get_contract_rows("acme-bank")] == [late]
+    assert judge.judge(conn.cursor(), [forged])[forged][0] == NOT_OURS  # what it remembered is asked again
+    conn.close()
+
+
+def test_a_replaced_key_does_not_come_back(world, harness, signet):  # noqa: F811
+    """Its rows after the change read like those of somebody who copied it, and for good. So none is written:
+    the writer says to make a new key, before SIGNET is asked, and with a new one it goes on."""
+    _, run, _ = world
+    started = harness()
+    _decide(started, "S-1")
+    _rotate(signet)
+    _decide(started, "S-2")
+    signet.stop()
+    signet.configure(row_key="row-1")
+    _next_registry(signet)
+    signet.start()
+    before, signed = len(_rows(run)), len(signet.signed())
+    with pytest.raises(sa.SignerUnavailable, match="make a new one") as caught:
+        _decide(started, "S-3")
+    assert caught.value.refused and len(_rows(run)) == before and len(signet.signed()) == signed
+    generate(signet.keys, "row-3")
+    signet.stop()
+    signet.configure(row_key="row-3")
+    _next_registry(signet)
+    signet.start()
+    _decide(started, "S-3")
+    assert [d["input_data"]["episode_id"] for d in started.ledger.get_decisions()] == ["S-3", "S-2", "S-1"]
+    assert started.ledger.verify_chain()["ok"] and tc.verify_rows(_rows(run), _keys()) is None
+
+
+def test_a_signer_that_answers_and_does_not_sign_costs_one_attempt(monkeypatch):
+    """At its rate SIGNET refuses the probe for another reason, so the worker went on and spent job after job."""
+    monkeypatch.setattr(sentinel_worker, "SIGNER_RETRY_S", 0)
+    monkeypatch.setattr(sentinel_worker, "signer_answers", lambda _path: True)
+    busy = sa.SignerUnavailable("busy")
+    worker, queue = _worker([busy, busy, busy, busy, {"error": None}])
+    worker.run_forever()
+    assert queue.given_back == ["a"] and queue.acked == ["b"]
+
+
+def test_a_signer_that_does_not_sign_does_not_open_the_databases_breaker():
+    from circuit_breaker import CircuitBreaker, CircuitState
+    breaker = CircuitBreaker("ledger", failure_threshold=1, reset_timeout_s=60)
+
+    def silent():
+        raise sa.SignerUnavailable("down")
+    for _ in range(3):
+        with pytest.raises(sa.SignerUnavailable):
+            breaker.call(silent)
+    assert breaker.state is CircuitState.CLOSED
+
+
+def test_revoking_a_signet_key_does_not_bring_the_shared_key_back(world, switched):  # noqa: F811
+    """The switch to SIGNET was the first row whose signature holds today, so a revocation moved it."""
+    _, run, _ = world
+    started, box = switched
+    _add_with_the_old_key(run, "contract_deletion", DELETED)
+    forged = _rows(run)[-1]["id"]
+    assert started.ledger.get_contract_rows("acme-bank") == []
+    _rotate(box, "--revoke", "row-1")
+    assert started.ledger.get_contract_rows("acme-bank") == []
+    assert any(v.startswith(f"Entry {forged}: UNATTESTED") and "shared key" in v
+               for v in started.ledger.verify_chain(mode="audit")["violations"])
+    rows = _rows(run)
+    assert tc.signet_switch_row(rows, _keys()) < forged
+
+
+def test_an_older_registry_put_back_is_refused_by_a_running_process(world, harness, signet):  # noqa: F811
+    started = harness()
+    _decide(started, "S-1")
+    generate(signet.keys, "row-2")
+    signet.configure(row_key="row-2")
+    older = _next_registry(signet, "--revoke", "row-1")
+    assert not started.ledger.verify_chain(mode="audit")["ok"]
+    signet.registry.write_bytes(older)
+    with pytest.raises(RuntimeError, match="an older registry was put back"):
+        sa.verifier_from_env()
+
+
+def test_an_anchor_over_no_rows_vouches_for_none(world, harness, signet):  # noqa: F811
+    open_ledger, run, anchor = world
+    started = harness()
+    _decide(started, "S-1")
+    tc.write_head_anchor(str(anchor), "genesis", 0, att.attestation_key())
+    assert any("it seals 0 rows" in v for v in started.ledger.verify_chain(mode="audit")["violations"])
+    with pytest.raises(LedgerAnchorError, match="seals 0 rows"):
+        open_ledger()
+
+
+# -- a signer that is there and does not answer ---------------------------------------------------
+
+def _listener(path, serve):
+    import socket
+    import threading
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(str(path))
+    server.listen(8)
+
+    def run():
+        while True:
+            try:
+                conn, _ = server.accept()
+            except OSError:
+                return
+            threading.Thread(target=serve, args=(conn,), daemon=True).start()
+    threading.Thread(target=run, daemon=True).start()
+    return server
+
+
+def test_one_limit_holds_for_the_whole_signature(signet, tmp_path, monkeypatch):
+    """One byte at a time is never late for a limit on each read, and the ledger's lock was held throughout."""
+    import time
+
+    def drip(conn):
+        try:
+            for _ in range(200):
+                conn.sendall(b"\0")
+                time.sleep(0.05)
+        except OSError:
+            pass
+    server = _listener(tmp_path / "slow.sock", drip)
+    monkeypatch.setenv(sa.ENV_SOCKET, str(tmp_path / "slow.sock"))
+    monkeypatch.setattr(sa, "TIMEOUT_S", 0.5)
+    began = time.monotonic()
+    with pytest.raises(sa.SignerUnavailable) as failed:
+        sa.signer_from_env().sign_row(b"x")
+    assert not failed.value.refused and time.monotonic() - began < 2
+    assert not sa.signer_answers(str(tmp_path / "slow.sock"))
+    server.close()
+
+
+def test_a_frozen_or_busy_signer_does_not_count_as_back(signet, monkeypatch):
+    import signal
+    monkeypatch.setattr(sa, "TIMEOUT_S", 0.5)
+    signet.proc.send_signal(signal.SIGSTOP)
+    try:
+        assert not sa.signer_answers(str(signet.socket))  # it still accepts the connection
+    finally:
+        signet.proc.send_signal(signal.SIGCONT)
+    assert sa.signer_answers(str(signet.socket))
+    from signet import client
+
+    def busy(*args, **kwargs):
+        raise client.SignetRefused("busy", "try again later")
+    monkeypatch.setattr(client, "request", busy)
+    assert not sa.signer_answers(str(signet.socket))
+
+
+# -- one bad row does not blind the comparison ----------------------------------------------------
+
+def test_no_row_added_with_the_login_alone_stops_the_export_or_the_list(
+        world, harness, signet, tmp_path, monkeypatch, capsys):  # noqa: F811
+    import psycopg2
+    open_ledger, run, anchor = world
+    _decide(harness(), "S-1")
+    real = _rows(run)[-1]
+    _insert(run, {**real, "current_hash": "c" * 64, "call_sid": None,
+                  "input_data": {**real["input_data"], "episode_id": "copy"}})
+    for body in ("1" * 5000, '{"a":' * 3000 + "1" + "}" * 3000, "[1]"):
+        run("INSERT INTO ledger_entries (record_kind, action_type, data, authorized_by, authorized_by_sig, previous_hash,"
+            " current_hash) VALUES ('contract_deletion', 'x', %s::jsonb, 'x', 'abv4.x', 'x', md5(%s))", body, body)
+    monkeypatch.setenv("POSTGRES_DB", open_ledger.dbname)
+    export = tmp_path / "export.json"
+    monkeypatch.setattr(sys, "argv", ["export_ledger.py", "--out", str(export)])
+    from scripts import export_ledger
+    psycopg2.extras.register_default_jsonb(globally=True)  # as in a process that opened no ledger
+    assert export_ledger.main() == 0
+    assert len(json.loads(export.read_text())["rows"]) == len(run("SELECT 1 FROM ledger_entries"))
+    capsys.readouterr()
+    assert signed_digests.main(["--export", str(export)]) == 1
+    said = capsys.readouterr()
+    assert [line.split()[0] for line in said.out.splitlines()] == signet.signed()
+    assert said.err.count("does not hold") == 4
+    offline = verify_receipts.verify(verify_receipts.load_export(str(export)), tc.read_head_anchor(str(anchor)), _keys())
+    assert offline[1] == real["id"] + 1
+
+
+def test_a_new_ledger_has_room_for_more_rows_than_anybody_can_use_up(world):  # noqa: F811
+    """A 32-bit id ran out in about 20 minutes of asking the sequence for numbers, and then nothing could be written."""
+    world[0]()
+    types = dict(world[1]("SELECT attname, format_type(atttypid, atttypmod) FROM pg_attribute "
+                          "WHERE attrelid = 'ledger_entries'::regclass AND attname IN ('id', 'supersedes_id')"))
+    assert types == {"id": "bigint", "supersedes_id": "bigint"}
+    assert world[1]("SELECT seqmax FROM pg_sequence WHERE seqrelid = 'ledger_entries_id_seq'::regclass")[0][0] == 2 ** 63 - 1

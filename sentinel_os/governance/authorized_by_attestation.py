@@ -489,8 +489,26 @@ def signet_row_payload(label: bytes, authorized_by: str, previous_hash: Optional
     return label + _content_body(authorized_by, previous_hash, record_kind, prehash)
 
 
+def signet_key_id(sig: Any) -> Optional[str]:
+    """The id of the SIGNET key an abv4 signature says it was made with."""
+    return sig[len(_ENVELOPE_TAG_V4) + 1:].rpartition(".")[0] if signed_by_signet(sig) else None
+
+
+def signet_key_of_row(row: Dict[str, Any], verifier: SignetVerifier, content_prehash: str) -> Optional[str]:
+    """The listed SIGNET key this row's signature holds under, revoked or not."""
+    return verifier.row_key(str(row.get(SIGNATURE_FIELD))[len(_ENVELOPE_TAG_V4) + 1:], signet_row_payload(
+        verifier.row_label, row.get("authorized_by"), row.get("previous_hash"), row.get("record_kind"),
+        content_prehash))
+
+
 def signed_by_signet(sig: Any) -> bool:
     return isinstance(sig, str) and sig.startswith(f"{_ENVELOPE_TAG_V4}.")
+
+
+def covers_content(sig: Any) -> bool:
+    """Is the signature in a form taken over the whole row, not only over its
+    name, kind and place? Says nothing about whether it holds."""
+    return signed_by_signet(sig) or (isinstance(sig, str) and sig.startswith(f"{_ENVELOPE_TAG_V3}."))
 
 
 def _split_envelope(sig: str) -> Tuple[Optional[str], Optional[str], str]:

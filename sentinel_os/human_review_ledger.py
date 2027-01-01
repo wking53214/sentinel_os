@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from functools import lru_cache
 
 
@@ -15,4 +16,8 @@ def get_human_review_ledger():
     """
     from governance.ledger_postgres import PostgreSQLLedger
 
-    return PostgreSQLLedger()
+    # The worker's three settings and defaults, so both open the same ledger.
+    return PostgreSQLLedger(
+        host=os.getenv("POSTGRES_HOST", "localhost"),
+        port=int(os.getenv("POSTGRES_PORT", "5432")),
+        dbname=os.getenv("POSTGRES_DB", "iceberg"))

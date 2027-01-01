@@ -13,8 +13,9 @@ addressed to another case is not used.
 
 WHAT IT FLAGS. Every finding is a flag for a person; none blocks.
 
-  source_file      an outcome that differs from the request came with no handoff that can be used
-  reason_figures   a figure in a reason is nowhere in the file
+  source_file      a case not shown to have got what it asked for came with no handoff that can be used
+  reason_figures   a figure in a reason is nowhere in the file, or is there only as something HERALD would not vouch for
+                   ("approximately 30%")
   factor_figures   a listed factor's value is nowhere in the file, or is not a number
 
 WHAT IT DOES NOT SHOW
@@ -24,7 +25,8 @@ WHAT IT DOES NOT SHOW
 * A limit ("the 43% maximum") is the lender's own number and is not expected in the file. It is listed in the sealed
   entry, not flagged, so a false figure worded as a limit gets through to that list only.
 * Figures HERALD does not read. It reads money, percentages, durations and counts with a unit. A bare credit score
-  ("score of 612") is not read: it is counted as unread, and a credit score listed as a factor would always be flagged.
+  ("score of 612"), and a number in words ("nine late payments"), are not read: they are listed in the sealed entry as
+  not read, and a credit score listed as a factor would always be flagged.
 
 The sealed entry holds the figures the reasons state, the handoff's id and the document's hash. It holds no text of the
 document and none of its other figures.
@@ -43,7 +45,7 @@ from regulatory_cassette_interface import (
 
 LENS_NAME = "stated-figures"
 # Bump it when this file, or any file on the shared code-hash surface, changes: see Tests/test_stated_figures.py.
-LENS_VERSION = "1.0.0"
+LENS_VERSION = "1.1.0"
 ATTRIBUTE = "herald_handoff"
 CHECK_SOURCE = "source_file"
 CHECK_REASONS = "reason_figures"
@@ -62,6 +64,20 @@ _LIMIT_BEFORE = re.compile(
 _LIMIT_AFTER = re.compile(
     r"^\s*(?:program\s+|allowed\s+|permitted\s+|required\s+)?(?:maximum|minimum|max|min|limit|cap|threshold|requirement)\b",
     re.IGNORECASE)
+
+
+# A number written in digits of any script, or in words. "one" and "second" are left out: they are mostly not numbers.
+_NUMBER = re.compile(
+    r"\d[\d,.]*|\b(?:two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen"
+    r"|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|half|dozen|twice"
+    r"|double|triple)(?:[\s-]+(?:and\s+)?(?:one|two|three|four|five|six|seven|eight|nine|hundred|thousand|million))*\b",
+    re.IGNORECASE)
+
+
+def granted_as_asked(material: DecisionMaterial) -> bool:
+    """Whether the record shows that what was asked for was given. A field of the outcome that the request never named
+    shows nothing, so "denied", when nobody wrote down that approval was asked for, is not read as granted."""
+    return not material.mismatched_fields and set(material.outcome) <= set(material.requested or {})
 
 
 def profile_label(version: str, profile: Mapping[str, Any]) -> str:
@@ -111,16 +127,20 @@ def _figure(kind: Any, value: Any) -> Optional[Tuple[str, Decimal, str]]:
 
 
 def _in_file_as_ratio_or_number(value: Decimal, file: Set[Tuple[str, Decimal, str]]) -> bool:
-    """Whether a factor is one of the file's figures, at the precision the file states it: 0.4349 is its 43.5%."""
+    """Whether a factor is one of the file's figures. A ratio is compared with the file's percentages, at the precision
+    the file states them: 0.4349 is its 43.5%. Anything else has to be the same number, or 0.61 would be "1 year"."""
     for kind, stated, _ in file:
-        for candidate in ((value, value * 100) if kind == "percent" else (value,)):
-            exponent = stated.normalize().as_tuple().exponent
-            step = Decimal(1).scaleb(min(0, exponent if isinstance(exponent, int) else 0))
-            try:
-                if candidate.quantize(step, rounding=ROUND_HALF_UP) == stated:
-                    return True
-            except InvalidOperation:  # too many digits to round: not a figure a file states
-                continue
+        if value == stated:
+            return True
+        if kind != "percent":
+            continue
+        exponent = stated.normalize().as_tuple().exponent
+        step = Decimal(1).scaleb(min(0, exponent if isinstance(exponent, int) else 0))
+        try:
+            if (value * 100).quantize(step, rounding=ROUND_HALF_UP) == stated:
+                return True
+        except InvalidOperation:  # too many digits to round: not a figure a file states
+            continue
     return False
 
 
@@ -178,13 +198,13 @@ class StatedFiguresLens(RegulatoryCassette):
             return None, "addressed_to_another_case"
         return handoff, ""
 
-    def _reason_figures(self, reasons: Sequence[str]) -> Tuple[List[Tuple[Tuple[str, Decimal, str], str]], List[str], int]:
-        """Figures stated as facts, figures stated as limits, and how many numbers HERALD did not read as either."""
+    def _reason_figures(self, reasons: Sequence[str]) -> Tuple[List[Tuple[Tuple[str, Decimal, str], str]], List[str], List[str]]:
+        """Figures stated as facts, figures stated as limits, and the numbers HERALD did not read as either."""
         from herald import SourceDocument, extract
 
         facts: List[Tuple[Tuple[str, Decimal, str], str]] = []
         limits: List[str] = []
-        unread = 0
+        unread: List[str] = []
         for reason in reasons:
             claims = extract.extract(SourceDocument(source_id="reason", text=reason, medium="reason")) if reason.strip() else []
             read = [False] * len(reason)
@@ -198,7 +218,7 @@ class StatedFiguresLens(RegulatoryCassette):
                     limits.append(claim.raw)
                 else:
                     facts.append((figure, claim.raw))
-            unread += sum(1 for m in re.finditer(r"\d[\d,.]*", reason) if not any(read[m.start():m.end()]))
+            unread += [m.group().rstrip(".,") for m in _NUMBER.finditer(reason) if not any(read[m.start():m.end()])]
         return facts, limits, unread
 
     def _assess(self, material: DecisionMaterial) -> Tuple[Dict[str, Any], List[Tuple[str, str, Dict[str, Any]]]]:
@@ -208,23 +228,28 @@ class StatedFiguresLens(RegulatoryCassette):
         handoff, why = self._file(material)
         if handoff is None:
             entry.update(status=STATUS_NO_FILE, because=why)
-            if why == "none_sent" and not material.mismatched_fields:
+            if why == "none_sent" and granted_as_asked(material):
                 return entry, []  # what was asked for was granted: nothing was held against anybody
             return entry, [(CHECK_SOURCE, why.partition(":")[0], {
                 "because": why, "why": "The figures in this decision could not be compared with the applicant's file."})]
 
         document = handoff["document"]
         file = {f for f in (_figure(c.get("kind"), c.get("value")) for c in handoff["admitted"]) if f is not None}
-        absent = [raw for figure, raw in facts if figure not in file]
+        not_vouched = {str(c.get("raw")) for c in handoff.get("refused") or ()}  # in the file, hedged or unclear
+        absent = [raw for figure, raw in facts if figure not in file and raw not in not_vouched]
+        unclear = [raw for figure, raw in facts if figure not in file and raw in not_vouched]
         entry.update(
             status=STATUS_COMPARED, handoff_id=handoff["identity"]["handoff_id"], signed_by=handoff["key_id"],
             document_sha256=document.get("content_hash"), document_standing=document.get("standing"),
             figures_in_file=[raw for figure, raw in facts if figure in file], figures_not_in_file=absent,
-            factors_not_in_file=[])
+            figures_unclear_in_file=unclear, factors_not_in_file=[])
         findings = []
         if absent:
             findings.append((CHECK_REASONS, "figure_not_in_file", {
                 "figures": absent, "why": "A recorded reason states a figure that is nowhere in the applicant's file."}))
+        if unclear:
+            findings.append((CHECK_REASONS, "figure_unclear_in_file", {
+                "figures": unclear, "why": "A recorded reason states as fact a figure the file gives only loosely."}))
         for name in self._factors:
             value = _decimal(material.input_fields.get(name))
             if value is not None and _in_file_as_ratio_or_number(value, file):

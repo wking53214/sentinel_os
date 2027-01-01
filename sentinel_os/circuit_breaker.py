@@ -222,8 +222,12 @@ class CircuitBreaker:
 
         try:
             result = func(*args, **kwargs)
-        except Exception:
-            self._on_failure()
+        except Exception as exc:
+            # This resource answered; what stopped the call was something else.
+            if getattr(exc, "breaker_not_at_fault", False):
+                self._on_success()
+            else:
+                self._on_failure()
             raise
 
         if is_failure is not None and is_failure(result):

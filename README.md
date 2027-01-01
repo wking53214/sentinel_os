@@ -220,7 +220,7 @@ The whole suite, the way CI runs it, is `python3 -m pytest . ../tools` from `sen
 
 ## 9. What is hashed, signed, and neither
 
-For a decision row written by `PostgreSQLLedger.append_decision` (read in `sentinel_os/governance/ledger_postgres.py` and `sentinel_os/canonical_fields.py`, 2026-12-09). Other record kinds build their own canonical form in the same file, so this table is not a statement about them.
+For a decision row written by `PostgreSQLLedger.append_decision` (read in `sentinel_os/governance/ledger_postgres.py` and `sentinel_os/canonical_fields.py`, 2026-12-09). Every other record kind hashes its own list of fields, and its remaining columns are for display only: [`docs/ledger_format_v1.md`](docs/ledger_format_v1.md) lists them all, with everything needed to write an independent checker.
 
 Only a row that carries an `authorized_by` claim is signed, and only when a signing key is configured (see section 10). The decision rows `sentinel_worker.py` writes carry its service name, so each is signed over its whole content; a harness built without `service_identity` (a test, a demo) writes them unnamed and unsigned.
 
@@ -229,7 +229,7 @@ Only a row that carries an `authorized_by` claim is signed, and only when a sign
 | `record_kind`, `action_type`, `node`, `cassette_version`, `input_data`, `policy_parameters`, `reasoning` (column `reason`), `output` (column `decision_output`), `previous_value`, `applied_value`, `parameter_changed`, `previous_hash` | Yes | Yes, through a digest of the hashed content (signature form `abv3`) | The fixed core of the hash. |
 | The optional fields in `OPTIONAL_HASHED_FIELDS` (`cassette_hash`, `cassette_code_hash`, `model_identity`, `authorized_by`, `supersedes_hash`, `outcome_obligation`, `replaces_hash`, `ai_cost`, `shadow_run_hash`, `decision_hash`, `authorized_by_sig`, `subject_digest`, `shuffle_seed`) | Yes, only when present and truthy | `authorized_by` directly, the rest through the content digest; `authorized_by_sig` is the tag itself | A row written before a field existed hashes to the same bytes as before. |
 | `cassette_snapshot` (the raw body) | No; only its digest `cassette_hash` is | No | Editing the body leaves the chain valid. The twin cross-checks it against its own copy (`test_twin_snapshot_forgery.py`). |
-| `id`, `timestamp`, `call_sid`, `supersedes_id`, `data` | No | No | `timestamp` is stated as never hashed in the ledger code. `supersedes_id` is the row number; the hashed link is `supersedes_hash`. |
+| `id`, `timestamp`, `call_sid`, `supersedes_id`, `data` | No, except `parameter_changed`, which is read from `data` | No | `timestamp` is stated as never hashed in the ledger code. `supersedes_id` is the row number; the hashed link is `supersedes_hash`. |
 
 Rows written by the older `PostgreSQLLedger.append(action_type, node, ...)` path hash `action_type`, `node`, `previous_value`, `applied_value`, `reason`, `data` and `previous_hash`, and carry no HMAC.
 
@@ -245,7 +245,7 @@ The full runbook is in [`sentinel_os/DEPLOYMENT.md`](sentinel_os/DEPLOYMENT.md) 
 - **Order matters.** Add the old key to `..._PREVIOUS` and let that reach every instance before the new key becomes current, or the whole earlier history reports `unknown_key` until it is restored.
 - **A key id is a label.** Each signature names its key by a truncated fingerprint (16 hex characters of a hash of the key). The fingerprint identifies which key signed; it does not authenticate anything and gives no use of the key.
 - **Keys are service-level.** Anyone holding a key can forge any signature made under it, and a row does not say which holder wrote it. Use a distinct key per environment.
-- **Check the form you query for.** Decision rows are now signed in the `abv3` form (`abv3.<keyfp>.<digest>`). The example query in the DEPLOYMENT.md rotation runbook, step 4, matches `abv%`, which covers both `abv3` (decision rows) and `abv2` (other record kinds); a query that matches only `abv2.%` would not count decision rows.
+- **Check the form you query for.** Decision rows are now signed in the `abv3` form (`abv3.<keyfp>.<digest>`). The example query in the DEPLOYMENT.md rotation runbook, step 4, matches `abv%`, which covers both `abv3` (every named row written now) and `abv2` (most other record kinds, as versions before January 2027 wrote them); a query that matches only `abv2.%` would not count new rows.
 
 ## 11. Interfaces: HTTP routes, command lines, environment variables
 

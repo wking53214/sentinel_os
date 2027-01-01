@@ -260,11 +260,14 @@ Added 2026-12-31. This document was written without mention of SIGNET, the separ
 | A rewrite is detected (4.3) | Yes, by comparing SIGNET's log with the ledger (`tools/signed_digests.py`, `signet match-log`), when somebody runs it. Not within a timer interval |
 | Rows nobody signs are accounted for (4.3) | **No** |
 | A signer log in other hands (9) | Yes, on the same machine. Off-host copies are SIGNET's checkpoints, not set up here |
-| The worker pauses when the signer is down (8) | Yes |
-| An old-style signature after the switch is a violation (7) | Yes, from the first row whose SIGNET signature checks out |
+| The worker pauses when the signer is down (8) | Yes, also when it is frozen or answers "busy" |
+| An old-style signature after the switch is a violation (7) | Yes, from the first row a listed SIGNET key signed, a key revoked since included. The same holds for a SIGNET key that another has replaced (`APPLY_trust_review.md`) |
 | Recovery with two people, epochs (10) | **No** |
 
 **The decisions in section 11.** The owner asked for the connection to be built and did not answer them one by one. It
 follows the recommended answers where SIGNET allows: A(2), B(1) as the proving step, C(1), D(1). It is opt-in, so
 nothing is decided for a ledger until somebody turns it on. E (who runs it) is a matter of who holds which account, and
 is open.
+
+**January 1, 2027: answered.** The owner has since decided them, and five more: see section 4 of
+`docs/assurance/PRODUCTION_READINESS.md`. SIGNET is to be required in production, on its own machine before real customers.

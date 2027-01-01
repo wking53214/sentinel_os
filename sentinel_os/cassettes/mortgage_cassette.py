@@ -300,7 +300,11 @@ class MortgageCassette(Cassette, OutcomeObligations, InterpretationTestable):
             # decimals before the tier cutoffs, so one mismatch plus one thin
             # reason (0.6000000000000001, "good") now lands in the same tier as
             # two mismatches (0.6, "poor").
-            version="1.0.6",
+            # 1.0.6 -> 1.0.7: governance_decider.py changed (the whole governor call has
+            # one time limit, and an answer the ledger cannot store is a refused
+            # answer), so the code hash moved. This cassette's own behaviour is
+            # UNCHANGED.
+            version="1.0.7",
             description="Residential mortgage lending",
             domain="mortgage",
         )

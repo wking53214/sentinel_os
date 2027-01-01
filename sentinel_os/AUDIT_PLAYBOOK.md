@@ -5,7 +5,20 @@
 
 ## Executive Summary
 
-> **Status note (2026-11-08):** Parts of this playbook predate later work. `twin_custody.py` now contains head-anchor code and a customer-held-key twin, and the ledger refuses to start unless a non-privileged runtime database identity is configured. Where this playbook says Phase 2 is unbuilt, or that the runtime identity is optional, treat that as historical until it is revised against the current code. The adversarial analysis below still applies.
+> **Read this first (2027-01-01).** Parts of this playbook describe an earlier system. Where they differ, this box is right.
+>
+> | This playbook says | Today |
+> |---|---|
+> | Section 2 and 6, H3: a full rewrite verifies clean | Not any more, for whoever lacks the signing key. Named rows carry a signature, the head is sealed in an anchor file, and a customer twin holds its own copy. **Still true for somebody who holds both the database owner's login and the signing key**, unless a twin or SIGNET's log is compared |
+> | H2: nothing binds a cassette version to its content | Bound on the chain (`cassette_binding`, signed) and refused on a mismatch |
+> | H4: a changed `cassette_snapshot` passes `verify_chain()` | Still true. Run `validate_cassette_snapshot_chain()` |
+> | H5: a wipe verifies clean | Only without the anchor file |
+> | H7: the governor's prompt has no separation | It has. See `COMPLIANCE.md` |
+> | H8: the worker's own login can switch the triggers off | No. The worker holds a login that can only read and add |
+> | Section 4: Phase 2 is not built | The twin, the custodian, receipts and bound versions are. An outside timestamp authority is not |
+>
+> The findings of the January 2027 review, and what is still open, are in
+> [`docs/assurance/`](../docs/assurance/).
 
 This playbook describes what Sentinel OS's ledger can and cannot prove today, and how to check it. It is not a claim that the ledger is tamper-proof.
 
@@ -28,25 +41,18 @@ Everything in this playbook queries `ledger_entries`. There's no separate table 
 
 ## 1. What `verify_chain()` Actually Verifies
 
-`verify_chain()` runs exactly one SQL query, then does the rest in Python — there's no separate "chain query" and "hash query."
+`verify_chain()` reads every row of `ledger_entries` in `id` order and does the rest in Python. `scripts/verify_ledger.py` runs it. `tools/verify_receipts.py` checks the chain, the signatures and the anchor offline, from an export, and names the same row. Two things it leaves out: the floors (`tools/verify_precedent.py` has those), and a row under a retired key, which it accepts if you list that key's fingerprint as trusted. To write your own checker, use `docs/ledger_format_v1.md`.
 
-```sql
-SELECT id, record_kind, previous_hash, current_hash,
-       action_type, node, previous_value, applied_value, reason,
-       data, cassette_version, input_data, policy_parameters,
-       decision_output, cassette_hash
-FROM ledger_entries
-ORDER BY id ASC;
-```
-
-For every row, in `id` order, it checks two things:
+For every row it checks, before anything else, two things:
 
 1. **Chain linkage** — this row's `previous_hash` equals the prior row's `current_hash` (the first row's `previous_hash` must be the literal string `"genesis"`).
-2. **Content integrity** — it rebuilds a canonical JSON object from the row's own columns and recomputes `sha256(json.dumps(canonical, sort_keys=True))`. A mismatch against the stored `current_hash` is flagged as a violation.
+2. **Content integrity** — it rebuilds a canonical JSON object from the row's own columns and recomputes `sha256(json.dumps(canonical, sort_keys=True))`, in Python's default form: a space after each colon and comma, and every character outside ASCII written as `\uXXXX`. A mismatch against the stored `current_hash` is flagged as a violation.
 
-The canonical object covers `record_kind`, `action_type`, `node`, `cassette_version`, `input_data`, `policy_parameters`, `reason` (as `reasoning`), `decision_output` (as `output`), `previous_value`, `applied_value`, a derived `parameter_changed` flag, `previous_hash`, and `cassette_hash` when present.
+For a `governance_decision` row the canonical object holds `record_kind`, `action_type`, `node`, `cassette_version`, `input_data`, `policy_parameters`, `reason` (as `reasoning`), `decision_output` (as `output`), `previous_value`, `applied_value`, a derived `parameter_changed` flag and `previous_hash`. Then, each **only when it has a value**: `cassette_hash`, `cassette_code_hash`, `model_identity`, `authorized_by`, `supersedes_hash`, `outcome_obligation`, `replaces_hash`, `ai_cost`, `shadow_run_hash`, `decision_hash`, `authorized_by_sig`, `subject_digest` and `shuffle_seed`. Leave one out and your hash will not match. Every other record kind has its own list: `canonical_form` in `twin_custody.py` is the one place all of them are written down, and `OPTIONAL_HASHED_FIELDS` in `canonical_fields.py` is the list just given.
 
-It does **not** cover `id`, `timestamp`, `call_sid`, or `cassette_snapshot`. Those can change without the hash changing, because they were never part of what got hashed. `id` and `timestamp` aren't semantically part of "what was decided"; `cassette_snapshot` and `call_sid` were added to the schema after the hash format was fixed. But it means "`verify_chain()` says `ok=True`" is a claim about the fields listed above — not about every column in the row. Sections 2 and 3 both depend on that distinction.
+It then checks the signature on each named row, the digest that ties a decision to its input, the order in which signing of each kind began, and the head anchor. An optional column that is filled on a kind whose hash does not cover it is a violation.
+
+It does **not** cover `id`, `timestamp`, `call_sid`, `cassette_snapshot`, or **any column, or key in `data`, that the record kind does not hash**. On a human review, for example, the `reason` and `action_type` columns are for display: the person's words are in `data`. `docs/ledger_format_v1.md` lists what each kind hashes. Those can change without the hash changing, because they were never part of what got hashed. `id` and `timestamp` aren't semantically part of "what was decided"; `cassette_snapshot` and `call_sid` were added to the schema after the hash format was fixed. But it means "`verify_chain()` says `ok=True`" is a claim about the fields listed above — not about every column in the row. Sections 2 and 3 both depend on that distinction.
 
 Within that scope, `verify_chain()` does what it claims: it catches a bit-flip, a truncated write, or someone editing `decision_output` through a database client without recomputing the hash. What it assumes is that whoever has database access hasn't disabled the protections built to stop exactly that — which is Section 2.
 
@@ -273,12 +279,7 @@ WHERE id = <decision_id>;  -- substitute an actual ID from an earlier query
 ```
 Pass: every field populated for a sampled ID.
 
-**7.7 Monitoring & Alerting**: not a ledger query.
-```bash
-curl '<prometheus_url>/api/v1/query?query=sentinel_governance_decisions_total'
-curl '<prometheus_url>/api/v1/query?query=sentinel_governance_errors_total'
-```
-Pass: metrics updating with recent timestamps, error rate under 1%.
+**7.7 Monitoring & Alerting**: not a ledger query, and there is no metrics endpoint to ask. This repository emits none (`COMPLIANCE.md`). Ask the operator to show, from the worker's JSON logs: failed and dead-lettered jobs, circuit breakers that opened, and every line that starts with `SECURITY:`. Such a line means the ledger left out a row it did not write. Ask who is told when one appears, and when `scripts/verify_ledger.py` last ran and what it printed. Pass: each has a person and a date.
 
 **7.8 Audit Trail Retention**
 ```sql
@@ -318,9 +319,9 @@ Pass: `VERIFIED` from the first tool and `CONSISTENT` from the second. A second 
 | # | Check | Section | Notes |
 |---|---|---|---|
 | 1 | Chain internal consistency | 1 | Confirms hashes match content within the scope Section 1 defines |
-| 2 | Full-rewrite resistance | 2 (H3) | Does not pass — architectural, Phase 2 scoped |
+| 2 | Full-rewrite resistance | 2 (H3) | Holds against whoever lacks the signing key. Against the holder of both it and the owner login, only a twin or SIGNET's log shows it |
 | 3 | Cassette-snapshot forgery resistance | 2 (H4) | Does not pass — run `validate_cassette_snapshot_chain()`, not just `verify_chain()` |
-| 4 | Wipe detection | 2 (H5) | Does not pass — no watermark exists yet |
+| 4 | Wipe detection | 2 (H5) | Passes with the head anchor file in place. Ask for a copy of an earlier one and compare |
 | 5 | Row-count continuity | 3 | Plausibility signal, not proof |
 | 6 | Fail-closed governor | 7.1 | Independently verified live |
 | 7 | Decision input and reasoning persistence | 7.2 | |
@@ -337,7 +338,7 @@ Fill in your own results — this is a template, not a pre-graded scorecard.
 
 ## 9. Post-Audit
 
-There's no single number this document can hand you. Checks 1 and 5–13 passing tells you the system is behaving as designed and hasn't suffered accidental corruption. It doesn't tell you the operator hasn't used database access to rewrite, forge, or erase history — items 2–4 are architectural gaps, not implementation bugs, and no query changes that until Phase 2 ships. The accurate claim to bring back to a decision-maker: *internally consistent and operator-attestable today; independently verifiable once Witness ships.* Anything stronger isn't supported by this system yet.
+There's no single number this document can hand you. Checks 1 and 5 to 13 passing tells you the system is behaving as designed and hasn't suffered accidental corruption. Check 2 depends on who holds the signing key and the owner login: ask for both names. If it is one person or one machine, the accurate claim is *internally consistent and attested by its operator*. It becomes *checkable without trusting the operator* only for the rows a customer's twin received, or for the period in which somebody independent compared SIGNET's log with the ledger. No signature shows that what was recorded is true.
 
 If checks 1 or 6–13 fail: that's a real defect, not an architectural limit — file it as an incident with Sentinel, not a footnote in your report.
 
@@ -345,8 +346,7 @@ Checks 14 and 15 are of the same kind as 6 to 13: a failure is a defect or an un
 
 ## Contact & Support
 
-- **Compliance:** compliance@sentinel-ai.com
-- **Technical support:** support@sentinel-ai.com
+- Questions and findings: see [`SECURITY.md`](../SECURITY.md) at the repository root. There is no support desk.
 - **Code:** github.com/wking53214/sentinel_os
 
 All compliance documentation is version-controlled in the repo root.
