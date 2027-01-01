@@ -91,7 +91,8 @@ def _write(tmp_path, name, value):
 
 
 def test_an_honest_bundle_is_consistent_with_its_ledger(sealed):
-    out = vb.check(sealed["bundle"], sealed["signer"].pins, sealed["rows"], sealed["clean_slip"])
+    out = vb.check(sealed["bundle"], sealed["signer"].pins, sealed["rows"], sealed["clean_slip"],
+                   anchor=sealed["anchor"], keys=sealed["keys"])
     assert out["verdict"] == vb.CONSISTENT, out["reasons"]
     assert [line.split(":")[0] for line in out["lines"]] == ["chain", "openings", "bar", "ledger", "ledger",
                                                              "ledger", "ledger", "slip"]

@@ -161,7 +161,7 @@ def check(bundle: Dict[str, Any], pins: Dict[str, str],
     tools/verify_receipts.py holds it (round 6, R6-5). Without them the export's
     hash chain is walked, which an operator who rewrites a row can satisfy by
     re-hashing every row after it, so the line says the export is not shown to
-    be the ledger's own."""
+    be the ledger's own and the verdict is never CONSISTENT (Step 62)."""
     lines: List[str] = []
     reasons: List[str] = []
 
@@ -270,6 +270,10 @@ def check(bundle: Dict[str, Any], pins: Dict[str, str],
         except Exception as exc:  # a malformed slip or export is a finding, never a crash
             fail(f"slip: VOID malformed input ({type(exc).__name__})")
 
+    # Step 62: an export held to no anchor cannot end CONSISTENT. Added only when
+    # nothing else failed, so any other finding stays the first reason.
+    if rows is not None and (anchor is None or keys is None) and not reasons:
+        reasons.append("ledger: not anchored: an export needs its head anchor and the trusted keys")
     return {"verdict": INCONSISTENT if reasons else CONSISTENT, "lines": lines, "reasons": reasons}
 
 
