@@ -15,7 +15,7 @@ Last checked against the code on 2026-11-10. On 2026-12-10 (at `f7e81e9`) the li
 | [GLOSSARY_v1.md](GLOSSARY_v1.md) | Plain-English meanings of the terms and codenames |
 | [../sentinel_os/README.md](../sentinel_os/README.md) | Orientation for the kernel package and how to run it |
 | [../sentinel_os/DEPLOYMENT.md](../sentinel_os/DEPLOYMENT.md) | Environment variables, TLS and database setup |
-| [../sentinel_os/COMPLIANCE.md](../sentinel_os/COMPLIANCE.md) | What the system does and does not claim for regulators. Carries a `main @ <sha>` stamp that CI checks. Its legal-framework mappings have not had a lawyer's review. |
+| [../sentinel_os/COMPLIANCE.md](../sentinel_os/COMPLIANCE.md) | What the system does and does not claim for regulators. Each re-check is one file in [compliance-revisions/](compliance-revisions/README.md), with a `main @ <sha>` stamp that CI checks. Its legal-framework mappings have not had a lawyer's review. |
 | [../sentinel_os/AUDIT_PLAYBOOK.md](../sentinel_os/AUDIT_PLAYBOOK.md) | How an auditor checks the ledger, including what the checks cannot prove |
 | [../sentinel_os/MODEL_CARD.md](../sentinel_os/MODEL_CARD.md) | Model card for the intent-classification component. That component's code is not in this repo. |
 | [../TROUBLESHOOTING.md](../TROUBLESHOOTING.md) and [../CONTRIBUTING.md](../CONTRIBUTING.md) | Setup problems and local test setup |
