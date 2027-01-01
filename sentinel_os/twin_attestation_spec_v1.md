@@ -47,7 +47,7 @@ To confirm a decrypted replica payload really is the preimage of the primary's `
 hashlib.sha256(json.dumps(canonical_entry, sort_keys=True, default=str).encode()).hexdigest()
 ```
 
-There are two shapes of `canonical_entry`, selected by `record_kind`:
+`canonical_entry` is selected by `record_kind`. Two shapes existed when this was written, and are below. There are 27 now, and thirteen optional fields: [`docs/ledger_format_v1.md`](../docs/ledger_format_v1.md) lists every one, with the signatures and the anchor, and replaces this list where they differ.
 
 - **Base rows** (`ledger_postgres.append`): keys `action_type, node, previous_value, applied_value, reason, data, previous_hash`.
 - **Governance decisions** (`ledger_postgres.append_decision`, `record_kind = "governance_decision"`): keys `record_kind, action_type, node, cassette_version, input_data, policy_parameters, reasoning, output, previous_value, applied_value, parameter_changed, previous_hash`, plus `cassette_hash` **only if** a cassette snapshot was captured.

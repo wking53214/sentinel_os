@@ -67,7 +67,7 @@ verifiers name the row. K's rows verify cleanly everywhere, for every kind: that
 | `human_selection` | `record_human_selection` | Content (was name only) | Flagged, and listed as real | Flagged, left out |
 | `reviewer_revocation`, `floor_policy` | `record_*` | Content (was name only) | Flagged, and acted on | Flagged. A floor is not; a revocation by a made-up key still revokes, on purpose |
 | `regulatory_cassette_inserted`, `_removed` | `record_regulatory_cassette_event` | Content (was name only) | Flagged, and listed | Flagged, left out |
-| `bar_notice`, `bar_commitment`, `bar_reviewer_roster` | `record_bar_entry` | Content (was name only), and the signer's own | Flagged, and sealed into decisions or stopping them | Flagged, left out |
+| `bar_notice`, `bar_commitment`, `bar_roster` | `record_bar_entry` | Content (was name only), and the signer's own | Flagged, and sealed into decisions or stopping them | Flagged, left out |
 | `custodian_checkpoint` | `record_custodian_checkpoint` | Content (was name only) | Flagged, kept the real one out | Flagged, left out |
 | `decision_`, `binding_`, `evidence_attestation`, `anchor_reseal` | the ledger, or a person | Content (was name only) | Flagged, no effect | Same |
 | `observed_event` | with its decision | None | Accepted, reported as `unlisted` | Same |

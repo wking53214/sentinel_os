@@ -41,7 +41,7 @@ Everything in this playbook queries `ledger_entries`. There's no separate table 
 
 ## 1. What `verify_chain()` Actually Verifies
 
-`verify_chain()` reads every row of `ledger_entries` in `id` order and does the rest in Python. `scripts/verify_ledger.py` runs it. `tools/verify_receipts.py` makes the same checks offline, from an export.
+`verify_chain()` reads every row of `ledger_entries` in `id` order and does the rest in Python. `scripts/verify_ledger.py` runs it. `tools/verify_receipts.py` checks the chain, the signatures and the anchor offline, from an export, and names the same row. Two things it leaves out: the floors (`tools/verify_precedent.py` has those), and a row under a retired key, which it accepts if you list that key's fingerprint as trusted. To write your own checker, use `docs/ledger_format_v1.md`.
 
 For every row it checks, before anything else, two things:
 
@@ -52,7 +52,7 @@ For a `governance_decision` row the canonical object holds `record_kind`, `actio
 
 It then checks the signature on each named row, the digest that ties a decision to its input, the order in which signing of each kind began, and the head anchor. An optional column that is filled on a kind whose hash does not cover it is a violation.
 
-It does **not** cover `id`, `timestamp`, `call_sid`, `cassette_snapshot`, or a key in `data` that the record kind does not use. Those can change without the hash changing, because they were never part of what got hashed. `id` and `timestamp` aren't semantically part of "what was decided"; `cassette_snapshot` and `call_sid` were added to the schema after the hash format was fixed. But it means "`verify_chain()` says `ok=True`" is a claim about the fields listed above — not about every column in the row. Sections 2 and 3 both depend on that distinction.
+It does **not** cover `id`, `timestamp`, `call_sid`, `cassette_snapshot`, or **any column, or key in `data`, that the record kind does not hash**. On a human review, for example, the `reason` and `action_type` columns are for display: the person's words are in `data`. `docs/ledger_format_v1.md` lists what each kind hashes. Those can change without the hash changing, because they were never part of what got hashed. `id` and `timestamp` aren't semantically part of "what was decided"; `cassette_snapshot` and `call_sid` were added to the schema after the hash format was fixed. But it means "`verify_chain()` says `ok=True`" is a claim about the fields listed above — not about every column in the row. Sections 2 and 3 both depend on that distinction.
 
 Within that scope, `verify_chain()` does what it claims: it catches a bit-flip, a truncated write, or someone editing `decision_output` through a database client without recomputing the hash. What it assumes is that whoever has database access hasn't disabled the protections built to stop exactly that — which is Section 2.
 

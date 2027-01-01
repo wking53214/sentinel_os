@@ -175,15 +175,20 @@ Three roles, each with an env var and a `_FILE` variant:
    WHERE authorized_by_sig LIKE 'abv%'
    GROUP BY 1;
    ```
-   `abv%` covers both envelope versions the ledger writes: `abv3` on decision
-   rows and `abv2` on other record kinds that carry `authorized_by`. Matching
-   only `abv2.%` would miss every new decision row.
+   `abv%` covers both envelope versions on a ledger: `abv3`, which every named
+   row gets now, and `abv2`, which versions before January 2027 put on most
+   kinds other than decisions. Matching only `abv2.%` would miss every new row.
    Once no rows with A's fingerprint appear after the cutover instant, the
    rotation is complete.
 5. **Leave A in `..._PREVIOUS` indefinitely.** Keys are tiny; retaining them
    keeps all of history verifiable. Only if A is believed *compromised*, move
    it to `ICEBERG_LEDGER_ATTESTATION_KEYS_RETIRED`; its rows then light up as
    `retired_key`, flagging exactly the history a leaked key could have forged.
+   Programs that act on rows go on using what A signed before B's first row,
+   and nothing it signed after. Under `..._KEYS_PREVIOUS` they use both, so a
+   key somebody else may hold belongs in `..._KEYS_RETIRED`.
+6. **Never go back to A.** Its new rows could not be told from those of
+   whoever kept a copy. Make a new key each time.
 
 **Retiring a key entirely** (removing it from both lists) makes the rows it
 signed `unknown_key`, which `verify_chain` fails unconditionally. That is a
@@ -600,7 +605,9 @@ signature. `governance/signet_attestation.py` is the connection.
 
 **Changing SIGNET's key.** Publish the next registry with `--previous`, naming the new key as the current one. From the
 new key's first row, a row signed with the old key counts nowhere and every check names it. Until that first row exists,
-a row signed with the old key still counts, so write one at once. **Revoking** a key says that none of its signatures
+a row signed with the old key still counts, so write one at once. **Never make an old key current again**: the writer
+refuses, before it asks SIGNET, and says to make a new one. Its rows could not be told from those of whoever copied it.
+**Revoking** a key says that none of its signatures
 can be believed, so every honest row it signed is reported as well. There is no "revoked from row N".
 
 **The comparison is the point; schedule it.** Nothing in this repository runs it. Copy SIGNET's log first, export the
