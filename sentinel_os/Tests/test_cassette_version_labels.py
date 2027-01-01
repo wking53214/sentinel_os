@@ -29,7 +29,7 @@ from regulatory_cassettes.cfpb_reg_b import CFPBRegBLens
 
 # cassette_version (domain:name:version) -> cassette_code_hash
 RECORDED_CODE_HASHES = {
-    "mortgage:mortgage-v1:1.0.5": "df18e58e91e6ec99829652e61540cdf2988598cc78bb86a5ca83b8693c282ec3",
+    "mortgage:mortgage-v1:1.0.6": "7dfbced9c24633dadff7306c358a9bd65e1a2b359c3e7eadad34f7b9503472ac",
     "ivr:standard-ivr:2.0.13": "c7a24fdcd81b7f123f16ab79b8d30732df5d3c3845bf1bc1066dc8c396fd6e96",
     "banking:banking-v1:2.0.9": "c940d93420745a8905845018ab2e4530dd3c6230362b4191245b93b2f10dc5ff",
     "governed_action:governed-action-v1:1.0.0": "0445750ae1cc8169b7db560ad8ae939f8c066ab3718b43789e67bfe80f83e295",
