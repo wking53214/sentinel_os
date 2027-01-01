@@ -49,6 +49,7 @@ It does not show that the recorded facts were true, that every adverse
 decision was recorded, or that the factor list is fair.
 """
 import base64
+import functools
 import hashlib
 import json
 import math
@@ -124,15 +125,27 @@ def sign(payload: Any, priv_b64: str) -> str:
     return base64.b64encode(priv.sign(canonical_json(payload))).decode("ascii")
 
 
+@functools.lru_cache(maxsize=8192)
+def _signature_holds(signed: bytes, sig_b64: str, pub_b64: str) -> bool:
+    """Whether the signature holds over exactly these bytes. The answer depends
+    on nothing else, so it is kept: a chain is checked again at every step, and
+    a changed byte, signature or key is a different question, asked in full."""
+    try:
+        Ed25519PublicKey.from_public_bytes(base64.b64decode(pub_b64)).verify(
+            base64.b64decode(sig_b64), signed)
+        return True
+    except (InvalidSignature, ValueError):
+        return False
+
+
 def verify(payload: Any, sig_b64: Any, pub_b64: Any) -> bool:
     if not isinstance(sig_b64, str) or not isinstance(pub_b64, str):
         return False
     try:
-        Ed25519PublicKey.from_public_bytes(base64.b64decode(pub_b64)).verify(
-            base64.b64decode(sig_b64), canonical_json(payload))
-        return True
-    except (InvalidSignature, ValueError):
+        signed = canonical_json(payload)
+    except ValueError:
         return False
+    return _signature_holds(signed, sig_b64, pub_b64)
 
 
 # ---------------------------------------------------------------------------
