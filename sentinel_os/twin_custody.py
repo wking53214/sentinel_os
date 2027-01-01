@@ -862,14 +862,14 @@ def outdated_signature(row: Dict[str, Any], firsts: Dict[str, Any], keys: Any) -
     None. Each key has one stretch of the chain: the shared key until SIGNET
     first signed, a SIGNET key until its successor first signed. Whoever still
     has the old key can make a signature that holds, and no honest row carries
-    one. `firsts` is note_signet_key's. The key SIGNET signs with today is never
-    outdated, so an operator can go back to an earlier one."""
+    one: a writer does not sign with a key that was replaced, so an operator who
+    wants the old one back makes a new one. `firsts` is note_signet_key's."""
     if not firsts:
         return None
     late = shared_key_after_signet(row, min(
         (first for first in firsts.values() if first < row.get("id")), default=None))
     key_id = _signet_key_id(row.get(_SIGNATURE_FIELD))
-    if late or key_id not in firsts or _as_keyset(keys).signet.signs_now(key_id):
+    if late or key_id not in firsts:
         return late
     taken_over = min(((first, other) for other, first in firsts.items()
                       if firsts[key_id] < first < row.get("id")), default=None)
@@ -1096,6 +1096,8 @@ def verify_head_anchor(anchor: Dict[str, Any], keys: Any) -> Tuple[str, Optional
         return ({True: _SEED_OK, False: _ATT_INVALID, None: _ATT_UNKNOWN_KEY}[held],
                 f"anchor {why}" if why else None)
     fp = str(anchor.get("key_fingerprint"))
+    if type(anchor.get("entries")) is not int or not str(anchor.get("hmac")).isascii():
+        return (_ATT_INVALID, "anchor holds a row count or an HMAC no writer puts there")
     if "name" in anchor and not anchor["name"]:
         return (_ATT_INVALID, "anchor carries an empty name field, which nothing signed")
     payload = head_anchor_payload(str(anchor.get("head")), int(anchor.get("entries") or 0),

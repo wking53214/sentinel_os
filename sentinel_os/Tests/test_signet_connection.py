@@ -656,7 +656,7 @@ def _rotate(signet, *extra):
     signet.start()
 
 
-def _add_with_signets_old_key(run, signet, kind, data):
+def _add_with_signets_old_key(run, signet, kind, data, key_id="row-1"):
     """A row signed by somebody who copied row-1's private key before it was replaced."""
     from signet.keys import load
     row = {**dict.fromkeys(tc.SHIPPED_COLUMNS), "record_kind": kind, "action_type": kind, "node": "n",
@@ -664,7 +664,8 @@ def _add_with_signets_old_key(run, signet, kind, data):
            "previous_hash": _rows(run)[-1]["current_hash"]}
     label = f"{ROW}/1 {signet.ledger}\n".encode()
     payload = att.signet_row_payload(label, "compliance", row["previous_hash"], kind, tc.content_prehash_of(row))
-    row["authorized_by_sig"] = "abv4." + sa.encode_signature(b"row-1:" + load(signet.keys, "row-1").sign(payload))
+    row["authorized_by_sig"] = "abv4." + sa.encode_signature(
+        key_id.encode() + b":" + load(signet.keys, key_id).sign(payload))
     row["current_hash"] = tc.recompute_current_hash(row)
     _insert(run, row)
     return _rows(run)[-1]["id"]
@@ -693,19 +694,68 @@ def test_a_replaced_key_signs_nothing_that_counts(world, harness, signet):  # no
     assert len(started.ledger.verify_chain(mode="audit")["violations"]) == 1
 
 
-def test_an_operator_can_go_back_to_an_earlier_key(world, harness, signet):  # noqa: F811
+def test_a_row_committed_late_still_ends_the_old_keys_time(world, harness, signet):  # noqa: F811
+    """Row ids are handed out before rows are committed. A reader that had looked past the new key's first row kept
+    the old key's row for as long as it ran."""
     _, run, _ = world
-    _decide(harness(), "S-1")
+    started = harness()
+    _decide(started, "S-1")
     _rotate(signet)
-    _decide(harness(), "S-2")
+    run("ALTER TABLE ledger_entries DISABLE TRIGGER USER")
+    [(late,)] = run("SELECT nextval(pg_get_serial_sequence('ledger_entries', 'id'))")
+    forged = _add_with_signets_old_key(run, signet, "contract_deletion", DELETED)
+    assert [r["id"] for r in started.ledger.get_contract_rows("acme-bank")] == [forged]  # nothing says otherwise yet
+    first = _add_with_signets_old_key(run, signet, "contract_deletion", {**DELETED, "ingest_id": "I-2"}, "row-2")
+    run("UPDATE ledger_entries SET id = %s WHERE id = %s", late, first)
+    assert [r["id"] for r in started.ledger.get_contract_rows("acme-bank")] == [late]
+
+
+def test_a_replaced_key_does_not_come_back(world, harness, signet):  # noqa: F811
+    """Its rows after the change read like those of somebody who copied it, and for good. So none is written:
+    the writer says to make a new key, before SIGNET is asked, and with a new one it goes on."""
+    _, run, _ = world
+    started = harness()
+    _decide(started, "S-1")
+    _rotate(signet)
+    _decide(started, "S-2")
     signet.stop()
     signet.configure(row_key="row-1")
     _next_registry(signet)
     signet.start()
-    started = harness()
+    before, signed = len(_rows(run)), len(signet.signed())
+    with pytest.raises(sa.SignerUnavailable, match="make a new one") as caught:
+        _decide(started, "S-3")
+    assert caught.value.refused and len(_rows(run)) == before and len(signet.signed()) == signed
+    generate(signet.keys, "row-3")
+    signet.stop()
+    signet.configure(row_key="row-3")
+    _next_registry(signet)
+    signet.start()
     _decide(started, "S-3")
-    assert _rows(run)[-1]["authorized_by_sig"].startswith("abv4.row-1.")
+    assert [d["input_data"]["episode_id"] for d in started.ledger.get_decisions()] == ["S-3", "S-2", "S-1"]
     assert started.ledger.verify_chain()["ok"] and tc.verify_rows(_rows(run), _keys()) is None
+
+
+def test_a_signer_that_answers_and_does_not_sign_costs_one_attempt(monkeypatch):
+    """At its rate SIGNET refuses the probe for another reason, so the worker went on and spent job after job."""
+    monkeypatch.setattr(sentinel_worker, "SIGNER_RETRY_S", 0)
+    monkeypatch.setattr(sentinel_worker, "signer_answers", lambda _path: True)
+    busy = sa.SignerUnavailable("busy")
+    worker, queue = _worker([busy, busy, busy, busy, {"error": None}])
+    worker.run_forever()
+    assert queue.given_back == ["a"] and queue.acked == ["b"]
+
+
+def test_a_signer_that_does_not_sign_does_not_open_the_databases_breaker():
+    from circuit_breaker import CircuitBreaker, CircuitState
+    breaker = CircuitBreaker("ledger", failure_threshold=1, reset_timeout_s=60)
+
+    def silent():
+        raise sa.SignerUnavailable("down")
+    for _ in range(3):
+        with pytest.raises(sa.SignerUnavailable):
+            breaker.call(silent)
+    assert breaker.state is CircuitState.CLOSED
 
 
 def test_revoking_a_signet_key_does_not_bring_the_shared_key_back(world, switched):  # noqa: F811

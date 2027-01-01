@@ -56,7 +56,8 @@ from .ledger_locks import (HOW_TO_RESTORE, LOCKS, SCHEMA_OPEN, account_problems,
 from .lens_floor import UNSCREENED as LENS_FLOOR_UNSCREENED, lens_floor_findings
 from .evidence_floor import UNEVIDENCED as EVIDENCE_FLOOR_UNEVIDENCED, evidence_floor_findings
 from .strictness_floor import DOWNGRADED as STRICTNESS_FLOOR_DOWNGRADED, strictness_floor_findings
-from .counted_rows import (COUNTED, NOT_OURS, UNCHECKED, UNKNOWN_KEY, judge_rows, signature_checker, signet_firsts, whole_rows)
+from .counted_rows import COUNTED, NOT_OURS, SIGNED_BY, UNCHECKED, UNKNOWN_KEY, RowJudge, whole_rows
+from .signet_attestation import SignerUnavailable
 from .authorized_by_attestation import (
     SIGNATURE_FIELD as _AUTHORIZED_BY_SIG_FIELD,
     STATUS_INVALID as _ATT_STATUS_INVALID,
@@ -427,6 +428,12 @@ def _stored(value: Any, field: str, what: str) -> Any:
     return jsonb_stored_form(json.loads(json.dumps(value, sort_keys=True, default=str)), field, what)
 
 
+def _stored_number(value: Any) -> Optional[float]:
+    """A number as the FLOAT columns previous_value and applied_value hand it
+    back: 300000 as 300000.0, and -0.0 as 0.0. The row's hash covers its text."""
+    return None if value is None else float(value) + 0.0
+
+
 BAR_PINNED_KEYS_ENV = "ICEBERG_BAR_PINNED_KEYS"
 
 # How long a start waits for other starts and appends to finish before it says so and stops.
@@ -465,6 +472,8 @@ def bar_pinned_keys(counterparty: str) -> Dict[str, Any]:
 
 class UnvouchedRowError(ValueError):
     """A row an answer depends on is not one this ledger can say it wrote."""
+
+    breaker_not_at_fault = True  # the database answered; circuit_breaker.py
 
 
 class PostgreSQLLedger:
@@ -1303,6 +1312,16 @@ class PostgreSQLLedger:
                         ON ledger_entries ((data->>'subject'))
                         WHERE record_kind = 'regulatory_disclosure';
                 """)
+            # The first marker of a kind and the first row of a key are looked
+            # up before every read that acts on a row (counted_rows.RowJudge).
+            # Without these two the answers are the same and take longer.
+            for index_name, over in (("idx_ledger_record_kind", "record_kind, id"),
+                                     ("idx_ledger_signed_by", f"({SIGNED_BY}), id")):
+                cursor.execute("SELECT 1 FROM pg_indexes WHERE schemaname = 'public' "
+                               "AND tablename = 'ledger_entries' AND indexname = %s", (index_name,))
+                if cursor.fetchone() is None:
+                    cursor.execute(f"CREATE INDEX IF NOT EXISTS {index_name} "  # nosec B608 (fixed names)
+                                   f"ON ledger_entries ({over})")
             # Episode uniqueness backstop, same posture as the two above:
             # append_decision refuses a duplicate under its lock (see
             # _decision_block); these indexes catch any writer that skips
@@ -1611,7 +1630,7 @@ class PostgreSQLLedger:
             failing = check_anchored_position(
                 anchor, keys, int(count), last,
                 lambda _n: {"id": sealed_id, "current_hash": sealed_hash},
-                min(self._signet_firsts(cursor, keys).values(), default=None))
+                min(self._judge().signet_firsts(cursor).values(), default=None))
             problem = failing[2] if failing else None
         elif anchor is None and problem.startswith("there is no anchor file"):
             if not before_write:
@@ -1794,13 +1813,9 @@ class PostgreSQLLedger:
         that signs its decisions; a program's name, never a person's.
         Returns True when the row was written. Nothing is written when rows
         are not signed (no key, or the dev-only override)."""
-        def there(cursor):
-            cursor.execute("SELECT 1 FROM ledger_entries WHERE record_kind = %s LIMIT 1",
-                           (DECISION_ATTESTATION_RECORD_KIND,))
-            return cursor.fetchone()
-
         return self._begin_signing(
-            DECISION_ATTESTATION_RECORD_KIND, service, there,
+            DECISION_ATTESTATION_RECORD_KIND, service,
+            lambda cursor: self._signed_from(cursor, DECISION_ATTESTATION_RECORD_KIND),
             "every decision from this row on names its service and is signed")
 
     def _require_signed_bindings(self) -> bool:
@@ -1856,35 +1871,28 @@ class PostgreSQLLedger:
             (record_kind, cassette_version, cassette_version))
         return [dict(zip(SHIPPED_COLUMNS, values)) for values in cursor.fetchall()]
 
-    def _signet_firsts(self, cursor, keys) -> Dict[str, int]:
-        """counted_rows.signet_firsts, kept and only ever added to: rows are
-        never changed, so what was found stays where it was."""
-        if keys.signet is None:
-            return {}
-        if getattr(self, "_firsts_under", None) is not keys.signet:
-            self._firsts_under, self._firsts, self._firsts_to = keys.signet, {}, 0
-        self._firsts_to = signet_firsts(cursor, keys, self._firsts, self._firsts_to)
-        return self._firsts
-
-    def _check(self, cursor, keys):
-        return signature_checker(keys, self._signet_firsts(cursor, keys))
-
-    def _judged(self, cursor, rows: List[Dict[str, Any]]) -> Dict[int, Tuple[str, Optional[str]]]:
-        """governance.counted_rows.judge_rows for whole rows of this ledger."""
+    def _judge(self) -> RowJudge:
+        """One judge for as long as the keys stay what they are."""
         keys = attestation_keyset()
-        return judge_rows(cursor, rows, self._check(cursor, keys))
+        held = (tuple(keys.trusted), tuple(keys.retired), keys.signet)
+        if getattr(self, "_judge_under", (None, None))[0] != held:
+            def told(row, answer, why):
+                if answer in (NOT_OURS, UNKNOWN_KEY):
+                    _log.error("SECURITY: %s row %s is not counted (%s); run verify_chain",
+                               row["record_kind"], row["id"], why)
+            self._judge_under = (held, RowJudge(keys, told))
+        return self._judge_under[1]
+
+    def _judged(self, cursor, rows) -> Dict[int, Tuple[str, Optional[str]]]:
+        """RowJudge.judge for whole rows of this ledger, or their ids."""
+        return self._judge().judge(cursor, rows)
 
     def _less(self, cursor, rows: List[Dict[str, Any]],
               left_out: Tuple[str, ...] = (NOT_OURS, UNKNOWN_KEY)) -> List[Dict[str, Any]]:
         """Whole rows, less those this ledger did not write or cannot place.
-        Each one left out is logged, stays on the chain, and verify_chain
-        reports it for good."""
+        Each one left out is logged once, stays on the chain, and
+        verify_chain reports it for good."""
         verdicts = self._judged(cursor, rows)
-        for row in rows:
-            answer, why = verdicts[row["id"]]
-            if answer in left_out:
-                _log.error("SECURITY: %s row %s is not counted (%s); run verify_chain",
-                           row["record_kind"], row["id"], why)
         return [row for row in rows if verdicts[row["id"]][0] not in left_out]
 
     def _decision_to_act_on(self, cursor, where: str, value: Any) -> Optional[Dict[str, Any]]:
@@ -1905,10 +1913,11 @@ class PostgreSQLLedger:
         """The id of the first marker of a kind whose signature holds under a
         key held here, or None: signing has not begun, or this process cannot
         tell, and then every row the marker is about counts as it always did."""
-        keys = attestation_keyset()
-        return next((row["id"] for row in self._rows_of_kind(cursor, marker_kind)
-                     if self._check(cursor, keys)(row)[0]
-                     in (_SEED_STATUS_OK, _ATT_STATUS_RETIRED_KEY)), None)
+        judge = self._judge()
+        firsts = judge.signet_firsts(cursor)
+        check = judge.checker(cursor)
+        return judge.first(cursor, "record_kind = %s", marker_kind, ("signed", marker_kind, str(firsts)),
+                           lambda row: check(row)[0] in (_SEED_STATUS_OK, _ATT_STATUS_RETIRED_KEY))
 
     def record_floor_policy(self, floor: str, level: str,
                             set_by: str,
@@ -2139,21 +2148,22 @@ class PostgreSQLLedger:
                     and verify(entry_body(entry), entry.get("signer_sig"), keys["signer"])
                     and verify(witness_payload(entry), entry.get("witness_sig"), keys["witness"]))
 
-        found: List[Tuple[int, Dict[str, Any]]] = []
-        before = 2 ** 62
+        before, page = 2 ** 62, 8 if newest else None
         while True:
-            rows = whole_rows(
-                cursor, f"record_kind = ANY(%s) AND data->>'bar_counterparty' = %s AND id < %s AND {where}",
-                (list(kinds), counterparty, before, *params),
-                "ORDER BY id DESC LIMIT 8" if newest else "ORDER BY id")
-            kept = self._less(cursor, rows, (NOT_OURS,))
-            verdicts = self._judged(cursor, kept)
+            # The ids first: a row judged before is not read again, and only what counts is.
+            cursor.execute(
+                "SELECT id FROM ledger_entries WHERE record_kind = ANY(%s) "  # nosec B608 (fixed text)
+                f"AND data->>'bar_counterparty' = %s AND id < %s AND {where} ORDER BY id DESC LIMIT %s",
+                (list(kinds), counterparty, before, *params, page))
+            ids = [row[0] for row in cursor.fetchall()]
+            verdicts = self._judged(cursor, ids)
+            kept = whole_rows(cursor, "id = ANY(%s)", ([i for i in ids if verdicts[i][0] != NOT_OURS],))
             found = [(row["id"], row["data"]["entry"]) for row in kept
                      if isinstance(row["data"].get("entry"), dict)
                      and (verdicts[row["id"]][0] != UNKNOWN_KEY or signed(row["data"]["entry"]))]
-            if found or not newest or not rows:
-                return found[:1] if newest else found
-            before = rows[-1]["id"]
+            if found or not newest or not ids:
+                return found[-1:] if newest else found
+            before, page = ids[-1], 1000
 
     def _bar_tail_with(self, cursor, counterparty: str, pins: Dict[str, Any]) -> tuple:
         """The state check_entry leaves after the chain so far, the number of
@@ -2267,7 +2277,18 @@ class PostgreSQLLedger:
             [row for row in rows if verdicts[row["id"]][0] != UNKNOWN_KEY
              or (not certain and row["data"].get("level") != LEVEL_REPORT)], floor)
 
-    def _authorized_by_sig(self, authorized_by: Optional[str],
+    def _refuse_replaced_key(self, cursor, key: SignetKey) -> None:
+        """No checker counts a row signed with a key another had replaced by
+        then, so none is written. Raises SignerUnavailable, refused."""
+        firsts = self._judge().signet_firsts(cursor)
+        current = key.verifier.registry.current(key.verifier.row_purpose).key_id
+        later = {first: other for other, first in firsts.items() if first > firsts.get(current, first)}
+        if later:
+            raise SignerUnavailable(
+                f"SIGNET signs rows with key {current}, which {later[min(later)]} replaced on this ledger at "
+                f"row {min(later)}. A key that was replaced cannot come back: make a new one", refused=True)
+
+    def _authorized_by_sig(self, cursor, authorized_by: Optional[str],
                            previous_hash: str,
                            record_kind: str,
                            content_prehash: Optional[str] = None,
@@ -2297,6 +2318,8 @@ class PostgreSQLLedger:
         key = attestation_key()
         if content_prehash is None and entry is not None:
             content_prehash = _content_prehash(entry)
+        if authorized_by and isinstance(key, SignetKey):
+            self._refuse_replaced_key(cursor, key)
         sig = sign_authorized_by(authorized_by, previous_hash, record_kind,
                                  key, content_prehash)
         if authorized_by and enforcement_required() and not sig:
@@ -2323,6 +2346,8 @@ class PostgreSQLLedger:
         the same "last entry" and each honestly build a next link
         that only one of them should have won.
         """
+        previous_value, applied_value = _stored_number(previous_value), _stored_number(applied_value)
+        data = _stored(data, "data", "Ledger entry")
 
         conn = self.pool.getconn()
         try:
@@ -2369,30 +2394,37 @@ class PostgreSQLLedger:
         finally:
             self.pool.putconn(conn)
     
-    @staticmethod
-    def _decision_block(cursor, record: GovernanceDecisionRecord) -> Optional[Tuple[str, str, str]]:
+    def _decision_block(self, cursor, record: GovernanceDecisionRecord) -> Optional[Tuple[str, str, str]]:
         """(reason, episode_id, existing_hash) when this decision may not be
         written, else None. Called with the ledger lock held, so the answer
         cannot change before the insert. A record with no episode id is not
-        an episode decision and is never blocked here."""
+        an episode decision and is never blocked here. UnvouchedRowError when
+        the row in its place is one this ledger did not write: the database
+        holds one row per place, so only a person can go on from there."""
         episode_id = record.input_data.get("episode_id")
         if not isinstance(episode_id, str) or not episode_id:
             return None
         if record.replaces_hash is None:
             cursor.execute(
-                "SELECT current_hash FROM ledger_entries "
+                "SELECT current_hash, id FROM ledger_entries "
                 "WHERE record_kind = 'governance_decision' "
                 "AND input_data->>'episode_id' = %s AND replaces_hash IS NULL "
                 "ORDER BY id LIMIT 1;", (episode_id,))
             reason = BLOCKED_DUPLICATE
         else:
             cursor.execute(
-                "SELECT current_hash FROM ledger_entries "
+                "SELECT current_hash, id FROM ledger_entries "
                 "WHERE record_kind = 'governance_decision' AND replaces_hash = %s "
                 "ORDER BY id LIMIT 1;", (record.replaces_hash,))
             reason = BLOCKED_REPLACED
         row = cursor.fetchone()
-        return None if row is None else (reason, episode_id, row[0])
+        if row is None:
+            return None
+        answer, why = self._judged(cursor, [row[1]])[row[1]]
+        if answer in (NOT_OURS, UNKNOWN_KEY):
+            raise UnvouchedRowError(f"decision row {row[1]} stands where this decision goes, and it is not one "
+                                    f"this ledger can say it wrote ({why}). Run scripts/verify_ledger.py")
+        return reason, episode_id, row[0]
 
     def _record_blocked_attempt(self, conn, cursor, record: GovernanceDecisionRecord,
                                 reason: str, episode_id: str,
@@ -2529,6 +2561,9 @@ class PostgreSQLLedger:
                 "Governance decision rejected: input_data is not canonically "
                 f"encodable, so the verdict cannot be bound to it ({exc})"
             ) from exc
+        record = dataclasses.replace(
+            record, previous_value=_stored_number(record.previous_value),
+            applied_value=_stored_number(record.applied_value))
         record = dataclasses.replace(
             record,
             input_data=jsonb_stored_form(record.input_data, "input_data"),
@@ -2750,7 +2785,7 @@ class PostgreSQLLedger:
             # the signature itself joins it. Signed last, applied last, so
             # the row never contains a signature over itself.
             authorized_by_sig = self._authorized_by_sig(
-                record.authorized_by, previous_hash, "governance_decision",
+                cursor, record.authorized_by, previous_hash, "governance_decision",
                 content_prehash=_content_prehash(canonical_entry))
             apply_optional_hashed_fields(
                 canonical_entry, {_AUTHORIZED_BY_SIG_FIELD: authorized_by_sig})
@@ -2959,7 +2994,7 @@ class PostgreSQLLedger:
             # abv3, as on a decision: the signature covers the version and its
             # hashes, so it cannot be copied onto a binding of other content.
             authorized_by_sig = self._authorized_by_sig(
-                authorized_by, previous_hash, "cassette_binding",
+                cursor, authorized_by, previous_hash, "cassette_binding",
                 content_prehash=_content_prehash(canonical_entry))
             apply_optional_hashed_fields(
                 canonical_entry, {_AUTHORIZED_BY_SIG_FIELD: authorized_by_sig})
@@ -3075,7 +3110,7 @@ class PostgreSQLLedger:
                 "authorized_by": authorized_by,
             })
             authorized_by_sig = self._authorized_by_sig(
-                authorized_by, previous_hash, event, entry=canonical_entry)
+                cursor, authorized_by, previous_hash, event, entry=canonical_entry)
             apply_optional_hashed_fields(
                 canonical_entry, {_AUTHORIZED_BY_SIG_FIELD: authorized_by_sig})
             current_hash = hashlib.sha256(
@@ -3218,7 +3253,7 @@ class PostgreSQLLedger:
                 "authorized_by": authorized_by,
             })
             authorized_by_sig = self._authorized_by_sig(
-                authorized_by, previous_hash, "regulatory_disclosure",
+                cursor, authorized_by, previous_hash, "regulatory_disclosure",
                 content_prehash=_content_prehash(canonical_entry))
             apply_optional_hashed_fields(
                 canonical_entry, {_AUTHORIZED_BY_SIG_FIELD: authorized_by_sig})
@@ -3325,7 +3360,7 @@ class PostgreSQLLedger:
                 "authorized_by": authorized_by,
             })
             authorized_by_sig = self._authorized_by_sig(
-                authorized_by, previous_hash, "recommendation_shadow_run", entry=canonical_entry)
+                cursor, authorized_by, previous_hash, "recommendation_shadow_run", entry=canonical_entry)
             apply_optional_hashed_fields(
                 canonical_entry, {_AUTHORIZED_BY_SIG_FIELD: authorized_by_sig})
             current_hash = hashlib.sha256(
@@ -3420,7 +3455,7 @@ class PostgreSQLLedger:
                 "shadow_run_hash": shadow_run_hash,
             })
             authorized_by_sig = self._authorized_by_sig(
-                authorized_by, previous_hash, "recommendation_shadow_score", entry=canonical_entry)
+                cursor, authorized_by, previous_hash, "recommendation_shadow_score", entry=canonical_entry)
             apply_optional_hashed_fields(
                 canonical_entry, {_AUTHORIZED_BY_SIG_FIELD: authorized_by_sig})
             current_hash = hashlib.sha256(
@@ -3526,7 +3561,7 @@ class PostgreSQLLedger:
                 "decision_hash": decision_hash,
             })
             authorized_by_sig = self._authorized_by_sig(
-                selected_by, previous_hash, "human_selection", entry=canonical_entry)
+                cursor, selected_by, previous_hash, "human_selection", entry=canonical_entry)
             apply_optional_hashed_fields(
                 canonical_entry, {_AUTHORIZED_BY_SIG_FIELD: authorized_by_sig})
             current_hash = hashlib.sha256(
@@ -3604,18 +3639,21 @@ class PostgreSQLLedger:
         conn = self.pool.getconn()
         try:
             cursor = conn.cursor()
+            cursor.execute("SELECT id FROM ledger_entries WHERE record_kind IN "
+                           "('recommendation_shadow_run', 'recommendation_shadow_score')")
+            written = list(self._decisions_written_here(cursor, [row[0] for row in cursor.fetchall()]))
             query = """
                 SELECT r.current_hash, r.timestamp, r.cassette_version,
                        r.data, r.input_data, r.decision_output
                 FROM ledger_entries r
-                WHERE r.record_kind = 'recommendation_shadow_run'
+                WHERE r.record_kind = 'recommendation_shadow_run' AND r.id = ANY(%s)
                   AND NOT EXISTS (
                       SELECT 1 FROM ledger_entries s
                       WHERE s.record_kind = 'recommendation_shadow_score'
-                        AND s.shadow_run_hash = r.current_hash
+                        AND s.shadow_run_hash = r.current_hash AND s.id = ANY(%s)
                   )
             """
-            params: list = []
+            params: list = [written, written]
             if older_than_iso is not None:
                 query += " AND r.timestamp < %s"
                 params.append(older_than_iso)
@@ -3709,7 +3747,7 @@ class PostgreSQLLedger:
                 "authorized_by": authorized_by,
             })
             authorized_by_sig = self._authorized_by_sig(
-                authorized_by, previous_hash, "outcome_harm_event", entry=canonical_entry)
+                cursor, authorized_by, previous_hash, "outcome_harm_event", entry=canonical_entry)
             apply_optional_hashed_fields(
                 canonical_entry, {_AUTHORIZED_BY_SIG_FIELD: authorized_by_sig})
             current_hash = hashlib.sha256(
@@ -4063,7 +4101,7 @@ class PostgreSQLLedger:
                 "authorized_by": authorized_by,
             })
             authorized_by_sig = self._authorized_by_sig(
-                authorized_by, previous_hash, record_kind, entry=canonical_entry)
+                cursor, authorized_by, previous_hash, record_kind, entry=canonical_entry)
             apply_optional_hashed_fields(
                 canonical_entry, {_AUTHORIZED_BY_SIG_FIELD: authorized_by_sig})
             current_hash = hashlib.sha256(
@@ -4165,8 +4203,8 @@ class PostgreSQLLedger:
         revocation like that still takes its approval with it, because leaving
         out a real one would let data go. A new approval gets past a false one.
         """
-        keys = attestation_keyset()
-        markers = [(row["id"], self._check(cursor, keys)(row)[0])
+        check = self._judge().checker(cursor)
+        markers = [(row["id"], check(row)[0])
                    for row in self._rows_of_kind(cursor, EVIDENCE_ATTESTATION_RECORD_KIND)]
         ours = (_SEED_STATUS_OK, _ATT_STATUS_RETIRED_KEY)
         certain_from = min((i for i, status in markers if status in ours), default=None)
@@ -4189,7 +4227,7 @@ class PostgreSQLLedger:
             why = unsigned_evidence(row, signed_from)
             open_question = certain_from is None or row["id"] <= certain_from
             if not why:
-                status, detail = self._check(cursor, keys)(row)
+                status, detail = check(row)
                 if status == _SEED_STATUS_OK:
                     vouched.append(row)
                     continue
@@ -4338,7 +4376,7 @@ class PostgreSQLLedger:
                 "authorized_by": authority,
             })
             authorized_by_sig = self._authorized_by_sig(
-                authority, previous_hash, "decision_supersession", entry=canonical_entry)
+                cursor, authority, previous_hash, "decision_supersession", entry=canonical_entry)
             apply_optional_hashed_fields(
                 canonical_entry, {_AUTHORIZED_BY_SIG_FIELD: authorized_by_sig})
             current_hash = hashlib.sha256(
@@ -4455,15 +4493,8 @@ class PostgreSQLLedger:
         """Which of these decision rows count. A row that did is not checked
         again by this ledger object under the same keys: rows are not changed,
         and verify_chain is what looks for one that was."""
-        keys = attestation_keyset()
-        held = (frozenset(keys.trusted), frozenset(keys.retired), keys.signet)
-        if getattr(self, "_counted_under", None) != held:
-            self._counted_under, self._counted_ids = held, set()
-        new = [i for i in ids if i not in self._counted_ids]
-        for start in range(0, len(new), 500):
-            rows = whole_rows(cursor, "id = ANY(%s)", (new[start:start + 500],))
-            self._counted_ids.update(row["id"] for row in self._less(cursor, rows))
-        return self._counted_ids.intersection(ids)
+        verdicts = self._judged(cursor, ids)
+        return {i for i in ids if verdicts[i][0] not in (NOT_OURS, UNKNOWN_KEY)}
 
     def get_decisions_by_node_in_window(
             self, node: str, since_iso: str, until_iso: str,
@@ -4773,6 +4804,7 @@ class PostgreSQLLedger:
             # evidence_attestation row seen: the same for contract and disclosure rows.
             evidence_signed_from_row = None
             signet_firsts_seen: Dict[str, Any] = {}
+            not_ours: set = set()  # reported above all else; they set no floor for an honest row
             # First governance_decision carrying a subject_digest: from there
             # on an unbound decision is TRANSPLANTED (twin_custody.binding_downgrade).
             bound_from_row = None
@@ -4878,6 +4910,8 @@ class PostgreSQLLedger:
                             _att_keys,
                             content_prehash=row_prehash,
                         )
+                        if att_status in (_ATT_STATUS_INVALID, _ATT_STATUS_UNKNOWN_KEY):
+                            not_ours.add(row_id)
                         if att_status == _ATT_STATUS_INVALID:
                             violations.append(
                                 f"Entry {row_id}: authorized_by attestation "
@@ -4902,6 +4936,7 @@ class PostgreSQLLedger:
                     # above. Rows before the marker are untouched.
                     if (policy_from_row is not None and authorized_by
                             and not authorized_by_sig):
+                        not_ours.add(row_id)
                         violations.append(
                             f"Entry {row_id}: UNATTESTED (authorized_by "
                             f"{authorized_by!r} carries no signature; attestation "
@@ -4915,9 +4950,11 @@ class PostgreSQLLedger:
                                     or unsigned_evidence(claim_row, evidence_signed_from_row)
                                     or nameless_row(claim_row, policy_from_row))
                         if unsigned:
+                            not_ours.add(row_id)
                             violations.append(f"Entry {row_id}: UNATTESTED ({unsigned})")
                     late = outdated_signature(whole, signet_firsts_seen, _att_keys)
                     if late:
+                        not_ours.add(row_id)
                         violations.append(f"Entry {row_id}: UNATTESTED ({late})")
                     note_signet_key(whole, _att_keys, signet_firsts_seen)
                     if record_kind == DECISION_ATTESTATION_RECORD_KIND and signed_from_row is None:
@@ -4963,6 +5000,7 @@ class PostgreSQLLedger:
             # that row forward it is a violation, the way UNATTESTED is
             # after an attestation_policy row.
             unscreened = []
+            written = [r for r in rows if r[0] not in not_ours]
             def _decision_output(r):
                 if r[1] != "governance_decision":
                     return None
@@ -4983,7 +5021,7 @@ class PostgreSQLLedger:
                     {"id": r[0], "record_kind": r[1], "node": r[5],
                      "cassette_version": r[10], "authorized_by": r[17],
                      "output": _decision_output(r), "data": _floor_policy_body(r)}
-                    for r in rows):
+                    for r in written):
                 if enforced_from is None:
                     unscreened.append(
                         f"Entry {unscreened_id}: {LENS_FLOOR_UNSCREENED} ({detail})")
@@ -5019,7 +5057,7 @@ class PostgreSQLLedger:
                     {"id": r[0], "record_kind": r[1], "node": r[5],
                      "authorized_by": r[17], "input_data": _hashed_input(r),
                      "data": _floor_policy_body(r)}
-                    for r in rows):
+                    for r in written):
                 if enforced_from is None:
                     unevidenced.append(
                         f"Entry {unevidenced_id}: {EVIDENCE_FLOOR_UNEVIDENCED} ({detail})")
@@ -5040,7 +5078,7 @@ class PostgreSQLLedger:
                      "input_data": _hashed_input(r), "policy_parameters": _policy(r),
                      "model_identity": r[16], "outcome_obligation": r[20],
                      "data": _floor_policy_body(r)}
-                    for r in rows):
+                    for r in written):
                 if enforced_from is None:
                     downgraded.append(
                         f"Entry {downgraded_id}: {STRICTNESS_FLOOR_DOWNGRADED} ({detail})")
@@ -5058,7 +5096,7 @@ class PostgreSQLLedger:
                 for row_id, detail in unobligated_findings(
                     {"id": r[0], "record_kind": r[1], "policy_parameters": _policy(r),
                      "outcome_obligation": r[20]}
-                    for r in rows)]
+                    for r in written)]
 
             # UNLISTED: an observed event no decision lists (governance/
             # event_coverage). A report, never a violation.
@@ -5365,7 +5403,7 @@ class PostgreSQLLedger:
             if values is None:
                 return None
             row = dict(zip(SHIPPED_COLUMNS, values))
-            return row, self._check(cursor, attestation_keyset())(row)[0]
+            return row, self._judge().checker(cursor)(row)[0]
         finally:
             self.pool.putconn(conn)
 
@@ -5388,14 +5426,14 @@ class PostgreSQLLedger:
                 "OR (record_kind = 'regulatory_disclosure' AND data->>'subject' = %s) ORDER BY id;",
                 (decision_hash, decision_hash, episode_id))
             rows = [dict(zip(SHIPPED_COLUMNS, values)) for values in cursor.fetchall()]
-            keys = attestation_keyset()
+            check = self._judge().checker(cursor)
             found: Dict[str, List[Dict[str, Any]]] = {"contested": [], "disclosed": []}
             for row in rows:
                 data = row["data"] or {}
                 disclosed = row["record_kind"] == "regulatory_disclosure"
                 found["disclosed" if disclosed else "contested"].append({
                     "id": row["id"], "record_kind": row["record_kind"], "by": row["authorized_by"],
-                    "signature": self._check(cursor, keys)(row)[0],
+                    "signature": check(row)[0],
                     **({"lens": row["cassette_version"], "check": data.get("check"), "action": data.get("action"),
                         "finding": row["decision_output"]} if disclosed
                        else {"said": data.get("human_selection") or "superseded"})})

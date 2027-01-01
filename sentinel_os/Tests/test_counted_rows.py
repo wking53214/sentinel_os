@@ -11,6 +11,8 @@ says otherwise. Requires a live Postgres whose user may create databases.
 """
 import json
 import logging
+import subprocess
+import sys
 
 import psycopg2
 import pytest
@@ -166,6 +168,70 @@ def test_a_real_row_copied_under_another_hash_is_not_counted_twice(world, decide
     assert len(ledger.get_human_selections()) == 1
 
 
+def test_a_retired_key_signs_nothing_that_counts_after_the_current_one(world, decided, monkeypatch):  # noqa: F811
+    """What it signed while it was in use goes on counting: that decision was made."""
+    monkeypatch.setenv(att.ENV_KEY, "the-next-key-" + "n" * 32)
+    monkeypatch.setenv(att.ENV_KEYS_RETIRED, _KEY)
+    _decide(decided, "S-2")
+    _false_decision(world, "S-3", key=_KEY.encode())
+    ledger = decided.ledger
+    enforced = ledger.record_floor_policy(fp.LENS_FLOOR, fp.LEVEL_ENFORCED, "ann") and _rows(world[1])[-1]["id"]
+    _forge(world, "floor_policy", {"floor": fp.LENS_FLOOR, "level": fp.LEVEL_REPORT, "set_at": NOW.isoformat()},
+           name="ann", key=_KEY.encode())
+    assert [d["input_data"]["episode_id"] for d in ledger.get_decisions()] == ["S-2", "S-1"]
+    assert ledger.floor_enforced_since(fp.LENS_FLOOR) == enforced
+    assert ledger.episode_decision_exists("S-1")
+    with pytest.raises(UnvouchedRowError):
+        ledger.episode_decision_exists("S-3")
+
+
+def test_a_false_correction_sets_the_real_one_aside(world, decided):  # noqa: F811
+    """One row may replace a decision, and a false one holds that place. It was retried as a database fault."""
+    _false_decision(world, "OTHER", replaces_hash=decided.ledger.latest_episode_decision_hash("S-1"))
+    before = len(_rows(world[1]))
+    answer = GovernanceHarnessJobAdapter(decided).process_call(
+        {**JOB, "episode_id": "S-1", "actual": {"amount": 200000.0}, "correction": True})
+    assert answer["error"] == EPISODE_UNVOUCHED and "stands where this decision goes" in answer["detail"]
+    assert len(_rows(world[1])) == before
+
+
+def test_a_false_score_does_not_take_a_run_off_the_list(world, decided):  # noqa: F811
+    ledger = decided.ledger
+    run = ledger.record_recommendation_shadow_run("k", "s", "d:n:1", {"a": 1}, {"b": 1}, "ann")
+    _forge(world, "recommendation_shadow_score", {}, name="ann", shadow_run_hash=run["current_hash"])
+    _forge(world, "recommendation_shadow_run", {"recommendation_kind": "k", "subject": "false"}, name="ann")
+    assert [r["subject"] for r in ledger.get_unscored_shadow_runs()] == ["s"]
+    ledger.record_recommendation_shadow_score(run["current_hash"], {"a": 1}, {"error": 0}, "ann")
+    assert ledger.get_unscored_shadow_runs() == []
+
+
+def test_a_false_decision_marker_does_not_stand_in_for_the_real_one(world, harness):  # noqa: F811
+    ledger = world[0]()
+    _forge(world, "decision_attestation", {"required_from": NOW.isoformat()})
+    assert ledger.require_signed_decisions("sentinel_worker:mortgage") is True
+    assert ledger.require_signed_decisions("sentinel_worker:mortgage") is False
+
+
+@pytest.mark.parametrize("level_row_first", [True, False])
+def test_false_rows_set_no_floor_for_an_honest_one(world, decided, level_row_first):  # noqa: F811
+    """A false decision screened by a lens, and a false row that enforces the floor, and the next honest decision was
+    reported as a breach."""
+    real = [r for r in _rows(world[1]) if r["record_kind"] == "governance_decision"][0]
+
+    def policy():
+        _forge(world, "floor_policy", {"floor": fp.LENS_FLOOR, "level": fp.LEVEL_ENFORCED, "set_at": NOW.isoformat()},
+               authorized_by="ann")
+    if level_row_first:
+        policy()
+    _false_decision(world, "F", decision_output={**real["decision_output"], "live_lenses": {"regulatory:x:1": "ok"}})
+    if not level_row_first:
+        policy()
+    _decide(decided, "S-2")
+    honest = _rows(world[1])[-1]["id"]
+    report = decided.ledger.verify_chain(mode="audit")
+    assert not [v for v in report["violations"] + report.get("unscreened", []) if v.startswith(f"Entry {honest}:")]
+
+
 # -- what is done once ---------------------------------------------------------------------------
 
 def test_a_false_replacement_closes_no_obligation(world, decided, raw):  # noqa: F811
@@ -208,7 +274,7 @@ def test_the_cohort_sweep_reads_no_false_decision(world, decided, raw):  # noqa:
 
 def test_false_control_rows_change_nothing(world, decided):  # noqa: F811
     ledger = decided.ledger
-    _forge(world, "floor_policy", {"floor": fp.LENS_FLOOR, "level": "enforce", "set_at": NOW.isoformat()})
+    _forge(world, "floor_policy", {"floor": fp.LENS_FLOOR, "level": fp.LEVEL_ENFORCED, "set_at": NOW.isoformat()})
     _forge(world, "reviewer_revocation", {"lens_identity": "r:l:1", "reviewer": "ann", "revoked_at": NOW.isoformat()})
     _forge(world, "human_selection", {"human_selection": "override", "rationale": "x"},
            decision_hash=ledger.latest_episode_decision_hash("S-1"))
@@ -353,6 +419,42 @@ def test_many_false_rows_do_not_cost_a_query_each(world, decided, monkeypatch): 
     assert len(calls) == 2
 
 
+def test_a_false_row_is_read_once(world, decided, monkeypatch):  # noqa: F811
+    """Anybody who may insert can add markers, and every read that acts on a row looks for the first real one."""
+    for _ in range(5):
+        _forge(world, "evidence_attestation", {"required_from": "x" * 1000})
+        _forge(world, "bar_notice", {"bar_counterparty": "c", "entry": {}})
+    ledger = decided.ledger
+    ledger.get_decisions()
+    seen, read = [], cr.whole_rows
+    monkeypatch.setattr(cr, "whole_rows", lambda *a, **k: seen.append(1) or read(*a, **k))
+    assert ledger.episode_decision_exists("S-1") and len(ledger.get_decisions()) == 1
+    assert seen == []
+
+
+def test_the_look_ups_have_an_index(world, decided, raw):  # noqa: F811
+    with raw.cursor() as cur:
+        cur.execute("SET enable_seqscan = off")
+        for where, value, index in (("record_kind = %s", "evidence_attestation", "idx_ledger_record_kind"),
+                                    (f"{cr.SIGNED_BY} = %s", "abv3.ab", "idx_ledger_signed_by")):
+            cur.execute(f"EXPLAIN SELECT id FROM ledger_entries WHERE {where} AND id > 0 ORDER BY id LIMIT 200", (value,))
+            assert index in str(cur.fetchall())
+
+
+def test_a_job_reads_past_a_marker_nobody_can_read(world, decided):  # noqa: F811
+    """These jobs do not load the ledger, so nothing had told them how to read such a row."""
+    conn = psycopg2.connect(**{**PG_CONFIG, "dbname": world[0].dbname})
+    with conn, conn.cursor() as cur:
+        cur.execute("INSERT INTO ledger_entries (record_kind, action_type, current_hash, data) "
+                    "VALUES ('evidence_attestation', 'x', 'x', %s)", ('{"n": ' + "1" * 5000 + "}",))
+    conn.close()
+    code = ("import json, sys, psycopg2; from loan_results import fetch_decisions; "
+            "c = psycopg2.connect(**json.loads(sys.argv[1])); print(len(fetch_decisions(c, [sys.argv[2]])))")
+    done = subprocess.run([sys.executable, "-c", code, json.dumps({**PG_CONFIG, "dbname": world[0].dbname}), "S-1"],
+                          capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr[-600:]
+
+
 def test_the_window_of_one_queue_holds_no_false_decision(world, decided):  # noqa: F811
     real = [r for r in _rows(world[1]) if r["record_kind"] == "governance_decision"][0]
     _false_decision(world)
@@ -374,6 +476,20 @@ def test_a_number_the_database_rewrites_raises_no_false_alarm(world, decided, va
     ledger.record_contract_egress("c:1", WHO, "authorized", "records", "v", "subcontractor", "p",
                                   NOW.isoformat(), {"n": value})
     assert ledger.verify_chain()["ok"]
+
+
+@pytest.mark.parametrize("number", [300000, -0.0, 0, True, 1.5, None])
+def test_a_whole_number_in_the_two_number_columns_reads_back_as_written(world, decided, number):  # noqa: F811
+    """PostgreSQL hands 300000 back as 300000.0, so an honest row read as tampered for good."""
+    ledger = decided.ledger
+    ledger.append("older", "n", number, number, "r", {"n": 1})
+    ledger.append_decision(GovernanceDecisionRecord(
+        action_type="governance_decision", node="mortgage", cassette_version=ledger.get_decisions()[0]["cassette_version"],
+        input_data={"episode_id": f"N-{number}"}, policy_parameters={"t": 1}, reasoning="r", output={"approved": True},
+        previous_value=number, applied_value=number, authorized_by="sentinel_worker:mortgage"))
+    assert ledger.verify_chain()["ok"]
+    with pytest.raises(ValueError, match="would not be stored as given"):
+        ledger.append("older", "n", 1.0, 1.0, "r", {"n": 1e16})
 
 
 def test_a_number_the_database_would_change_is_refused_by_every_writer(world, decided):  # noqa: F811

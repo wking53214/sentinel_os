@@ -68,6 +68,8 @@ class SignerUnavailable(RuntimeError):
     """SIGNET gave no signature, so nothing was written. `refused`: it answered, and its answer was no, which waiting
     does not change. Otherwise it may answer later."""
 
+    breaker_not_at_fault = True  # the database answered; circuit_breaker.py
+
     def __init__(self, message: str, refused: bool = False) -> None:
         super().__init__(message)
         self.refused = refused
@@ -136,11 +138,6 @@ class SignetVerifier:
 
     def row_key_ids(self) -> Tuple[str, ...]:
         return tuple(e.key_id for e in self.registry.keys.values() if e.purpose == self.row_purpose)
-
-    def signs_now(self, key_id: str) -> bool:
-        """Is this the key SIGNET signs rows with today?"""
-        entry = self.registry.entry(key_id)
-        return entry is not None and entry.status == "current"
 
     def status(self, purpose: str, text: str, data: bytes) -> Tuple[Optional[bool], str]:
         """(True, "") when the signature holds; (False, why) when it does not; (None, why) when its key is not one
