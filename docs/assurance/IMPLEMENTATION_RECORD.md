@@ -19,7 +19,14 @@ change on purpose and see a test notice.
 | 5 | EV-1, 2, 3, 5 to 8, S1 to S4, S8, X2, X6 | See below | `test_counted_rows.py`, `test_signet_connection.py` |
 | 6 | EV-6, and a copied binding | The two places where the attack scripts still got through step 5 | `test_counted_rows.py` |
 | 7 | X10, P8 | Guides corrected | Read against the code |
-| 8 on | What the second round of reviewers found | `INDEPENDENT_VALIDATION.md` | |
+| 8 | | Drafts of these documents | |
+| 9 | B5, B9, B10 | Odd bodies read the same by every checker. Lists fetch in larger pages | `test_counted_rows.py` |
+| 10 | B1 to B9, B15, C1, C2 | One judge for each ledger, which asks where a key and a marker begin each time. The writer refuses a replaced key. Two indexes. A job is held, not spent, while SIGNET is busy. Numbers hashed as the database returns them | `test_counted_rows.py`, `test_signet_connection.py`, `test_verify_receipts_malformed.py` |
+| 11 | C3, C4 | `ledger_format_v1.md`, and the guides that claimed too much | `test_ledger_format.py` |
+| 12 | C, a word | Both verifiers give a fault the same name | `test_counted_rows.py` |
+| 13 | A1 to A4, and the cause of B10 | A body of any shape is read as it is, and never stops a reader | `test_counted_rows.py`, a sweep |
+
+B and C numbers, and A, are in `INDEPENDENT_VALIDATION.md`.
 
 ## The central change: one question for every reader
 
@@ -27,13 +34,14 @@ change on purpose and see a test notice.
 believe, and most had none.
 
 `governance/counted_rows.py` asks one question, "did this ledger write this row?", with the verifiers' own functions, so a row
-it refuses is a row they report. It has five answers, and what a reader does with the middle three depends on which side is
+it refuses is a row they report. It has five answers, and what a reader does with those between the first and the last depends on which side is
 safe for it:
 
 | Answer | A decision, a list, a precedent row | A revocation | A job that closes something for good |
 |---|---|---|---|
 | Counted | Used | Used | Used |
-| Signed by a retired key | Used | Used | Used |
+| Signed by a retired key, before the current key began | Used | Used | **Not used** |
+| Signed by a retired key, after the current key began | Left out | **Used** | **Not used** |
 | Signed, and no key here to check it | Used, as before | Used | **Not used** |
 | Signed by a key unknown here | Left out | **Used**: an old revocation should still revoke | Left out |
 | Not ours | Left out, logged as `SECURITY:` | Left out | Left out |
@@ -50,6 +58,11 @@ What did not change: no stored row, no hash, no existing signature, no column. R
 | `get_decision_with_cassette` said `integrity_verified` for a false row | `False`, and a new field `written_by_this_ledger`: true, false, or null when no key is held |
 | Named rows of most kinds were signed by name and place (`abv2`) | By content too (`abv3`). Older verifiers already read it |
 | A row with a filled column its kind does not hash verified on the primary | A violation |
+| An operator could make a replaced SIGNET key current again | The writer refuses: make a new key |
+| A whole number in `previous_value` or `applied_value` was hashed as given | As the database returns it: `300000.0`. Rows already written keep their hash |
+| `append()` took any body | It refuses one the database would change, like the other writers |
+| A new ledger numbered rows in 32 bits | 64 bits, for a new ledger only |
+| | `bootstrap_ledger.py` adds two indexes: run it again after the upgrade |
 | `signed_digests.py` stopped at a bad row | Names it, prints the rest, exits 1 |
 
 ## Architecture review
@@ -65,7 +78,7 @@ copies of one rule had already drifted apart twice (EV-6, X8). There is one now.
 
 | Observation | Suggestion |
 |---|---|
-| `ledger_postgres.py` is 5,400 lines: writing, reading, provisioning, verifying | Move verifying and provisioning out, as plain moves, one at a time |
+| `ledger_postgres.py` is 5,500 lines: writing, reading, provisioning, verifying | Move verifying and provisioning out, as plain moves, one at a time |
 | About 15 writers each assemble, hash and insert a row | One insert function. X2 was one defect repeated in many of them |
 | `append()`, the older unsigned path, has no caller outside tests | Retire it behind a marker, as `ATTESTATION_COVERAGE_REVIEW_v1.md` already advises |
 | `tracing.py`, `array_ops.py`: nothing in this repository uses them; GSA-815's contract test holds them | Move them there. `OTEL_EXPORTER_OTLP_ENDPOINT` traces nothing here today |

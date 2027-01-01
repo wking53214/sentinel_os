@@ -34,10 +34,10 @@ statement. It does not decide, and a recorded AI answer has no authority.
 | | Cannot | Still can |
 |---|---|---|
 | **R** | Change, remove or renumber a row, switch a protection off, give itself rights (GUARANTEED by PostgreSQL; DEMONSTRATED, about 90 attacks by three logins). Have a false row of a **signed** kind counted by a program (DEMONSTRATED for each reader listed in the findings) | Add rows, which fail verification for good and cannot be removed. Add rows of kinds that carry no signature. Stop all writing: hold the append lock, or add a row that breaks the next link |
-| **O** | Make a rewritten signed row verify (DEMONSTRATED). Cut the end off unseen, if the anchor file is out of reach | Change `timestamp` and `call_sid`, which no hash covers, and rows signed by name only, where no later signature or anchor shows it. Destroy the ledger |
+| **O** | Make a rewritten signed row verify (DEMONSTRATED). Cut the end off unseen, if the anchor file is out of reach | Change `timestamp`, `call_sid` and every column a kind only shows and does not hash (`ledger_format_v1.md`, section 7), and rows signed by name only, where no later signature or anchor shows it. Destroy the ledger |
 | **K** | Rewrite rows the customer's twin already holds without the twin differing (DEMONSTRATED) | **Everything else.** Write any false record in anybody's name. With O as well: rewrite all history, and every check here passes |
 | **W** | Take the key (GUARANTEED when SIGNET has its own account). Rewrite a signed row without a trace in SIGNET's log (DEMONSTRATED) | Have any false row signed, **a person's approval, override or revocation included**. Every check passes, and the log and ledger match |
-| **Q** | Have a new row counted once the next key has signed one (DEMONSTRATED) | Have one counted in the time between the replacement and the new key's first row |
+| **Q** | Have a new decision, floor or list entry counted once the next key has signed one (DEMONSTRATED) | Have one counted in the time between the replacement and the new key's first row. Revoke a reviewer: an old revocation holds, on purpose. With a listed key that was revoked, stop the writer until a new key is made |
 | **F** | Cause a job to be lost (DEMONSTRATED for a frozen and a crowded SIGNET). Hold a worker past the time limit | Stop new decisions for as long as it lasts. This is the fail-closed choice, and the cost of it |
 | **S** | Skip the figure check or the AI review by leaving the outcome out of the request (DEMONSTRATED) | Keep a case from the governor that way: it counts issues, and a denial that differs from nothing asked for is not one. Submit a false case. Nothing here sees the real file, only what was signed by the submitter's key |
 | **M** | Approve, deny, release or override anything. Lose a decision through a malformed answer (DEMONSTRATED) | Miss a problem. Raise a false concern, which in `block` mode withholds a decision |
@@ -96,4 +96,5 @@ independence, and no document here should say it does.
 - The clock is right. `timestamp` is not in any hash.
 - The customer keeps the twin's key and read token away from the operator.
 - SHA-256, HMAC-SHA-256 and Ed25519 hold.
+- Whoever checks has the whole ledger. There is no proof for one row alone.
 - Somebody runs the checks. Nothing in this repository schedules `verify_ledger.py` or the comparison with SIGNET's log.

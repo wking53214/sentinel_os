@@ -26,7 +26,7 @@ Each false row was added to a real ledger with enforcement on, then checked with
 Two limits run through the table:
 
 - **A later honest row covers a false one.** The next signed row links to it, and the next anchor seals over it. Being inside a sealed chain proves a row was there at that time, not that it was genuine.
-- **Most signed rows are signed by name only.** Decisions and cassette bindings are signed with their content (`abv3`). Every other signed kind is signed over its name, its kind and its place in the chain (`abv2`). Its content is held by the hash, which the attacker in this review could not change, but whoever holds the database owner's login could rewrite such a row and re-link the rows after it. The anchor and the twin are what catch that, not the signature.
+- **Most signed rows are signed by name only.** (Since January 1, 2027 every new row that names somebody is signed with its content: `docs/delivery-records/APPLY_trust_review.md`. Rows from before stay as they are.) Decisions and cassette bindings are signed with their content (`abv3`). Every other signed kind is signed over its name, its kind and its place in the chain (`abv2`). Its content is held by the hash, which the attacker in this review could not change, but whoever holds the database owner's login could rewrite such a row and re-link the rows after it. The anchor and the twin are what catch that, not the signature.
 
 ## 3. What to do, in order
 
@@ -42,5 +42,5 @@ Among programs that do write, less. The account that adds decisions is the accou
 
 ## 5. Not done
 
-- The kinds marked "likely yes" were read, not attacked one by one.
+- The kinds marked "likely yes" were read, not attacked one by one. They have been since: `docs/assurance/ADVERSARIAL_FINDINGS.md`, section 2.
 - No production ledger was examined. Whether any holds rows like these is unknown. A query for unnamed rows of the kinds above, compared with the twin, would say.

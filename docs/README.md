@@ -22,7 +22,8 @@ Last checked against the code on 2026-11-10. On 2026-12-10 (at `f7e81e9`) the li
 | [../sentinel_os/conservation/CONFORMANCE.md](../sentinel_os/conservation/CONFORMANCE.md) | How decisions pass the conservation boundary |
 | [../sentinel_os/conservation/transport/PROVENANCE.md](../sentinel_os/conservation/transport/PROVENANCE.md) | Where the vendored transport code came from and how it has drifted |
 | [architecture/ACTION_AUTHORIZATION_INTERFACE_v1.md](architecture/ACTION_AUTHORIZATION_INTERFACE_v1.md) | A contract that exists in code with no production consumer yet |
-| [architecture/OUTSTANDING_SEPARATE_SIGNER_v1.md](architecture/OUTSTANDING_SEPARATE_SIGNER_v1.md) | An outstanding design, not built: move signing and the head anchor out of the writer |
+| [architecture/OUTSTANDING_SEPARATE_SIGNER_v1.md](architecture/OUTSTANDING_SEPARATE_SIGNER_v1.md) | A design for a signer that judges what it signs. Section 14 says what the SIGNET connection covers and what is still outstanding |
+| [ledger_format_v1.md](ledger_format_v1.md) | The ledger's format, for somebody who writes their own checker. A test holds the code to it |
 | [architecture/ATTESTATION_COVERAGE_REVIEW_v1.md](architecture/ATTESTATION_COVERAGE_REVIEW_v1.md) | Which ledger rows carry no signature, what a forged one can do, and what to do about each |
 | Sub-READMEs in `sentinel_os/cassettes/`, `regulatory_cassettes/`, `contract_cassettes/`, `governance/` and `tools/wiring_verify/` | One directory each |
 
@@ -42,6 +43,7 @@ Each of these describes the tree on its own date. Read them for how and why some
 | [history-scrub-record-v2.md](history-scrub-record-v2.md) | The 2026-10-21 history rewrite and what it changed |
 | `../sentinel_os/PHASE2_MIGRATION_NOTES.md` | Phase 2 database migration notes |
 | `../sentinel_os/*_report_v1.md`, `twin_failure_taxonomy_v1.md`, `twin_w_reconciliation_v1.md` | July 18, 2026 verification reports for the twin and the rate limiter. Each carries a banner. |
+| [assurance/](assurance/PRODUCTION_READINESS.md) | The trust review of January 1, 2027: [readiness and scores](assurance/PRODUCTION_READINESS.md), [threat model](assurance/THREAT_MODEL.md), [findings](assurance/ADVERSARIAL_FINDINGS.md), [changes](assurance/IMPLEMENTATION_RECORD.md), [validation and test report](assurance/INDEPENDENT_VALIDATION.md), [baseline](assurance/BASELINE_ASSESSMENT.md) |
 | [`delivery-records/`](delivery-records/) (the `APPLY_*.md` files) | Delivery records, one per agent-run feature (for example attestation, conservation boundary, operator secret, registration pinning, twin read token, verdict receipts), written under the rules in [`../CLAUDE.md`](../CLAUDE.md). They say what a run changed on its date. |
 
 ## Not documentation

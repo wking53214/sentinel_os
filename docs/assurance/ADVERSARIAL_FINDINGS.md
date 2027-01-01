@@ -6,7 +6,8 @@ the applicant's pipeline, privileges, and the sibling repositories. Two more, on
 finding was EXECUTED unless it says otherwise.
 
 State: **Fixed** (and the attack run again), **Reduced**, **Documented** (a limit, now said plainly), **Owner** (needs a
-decision).
+decision). What the later passes found in the corrections themselves, and in code all of these passes had read, is in
+`INDEPENDENT_VALIDATION.md` as A1 to A4, B1 to B15 and C1 to C6.
 
 ## 1. What was broken
 
@@ -82,7 +83,11 @@ an anchor covers it.
 - A writer that was taken over records any false row it likes, in anybody's name, and every check passes, **with SIGNET too**.
 - Ledger, anchor and SIGNET's log rolled back together pass everything. Only a copy held elsewhere shows it.
 - R can stop writing (the lock, a broken link), and its bad rows stay and are reported for good.
-- `timestamp`, `call_sid`, and keys in `data` that a kind does not use are in no hash.
+- `timestamp`, `call_sid`, and every column and key that a kind does not use are in no hash, though some are shown to readers.
+  `ledger_format_v1.md`, section 7, has the list.
+- Nobody can check one decision alone. It takes the whole export.
+- A fresh process accepts an older SIGNET registry unless `MIN_VERSION` is set.
+- A replaced key still counts until the new one signs its first row.
 - Revoking a key makes every honest row it signed fail. There is no "revoked from row N".
 - The unique index lets one false replacement row stop the honest correction of that decision (`replaces_hash` is taken).
 - A detector without keys calls a deletion signed with a made-up key clean. The job that closes obligations now needs a key
