@@ -24,6 +24,7 @@ produced a decision.
 | `../regulatory_deck.py` | Where lenses are inserted and run: binding, insertion events, observer review, the live judgment path with disclosure-first enforcement. |
 | `cfpb_reg_b.py` | The reference lens: CFPB / ECOA / Regulation B. |
 | `binding_precedent.py` | Binding Precedent: a lens that holds each decision to earlier decisions recorded under the same lens identity, and records each break or exception as unexplained unless it carries a reason from the profile's list and a named reviewer (and, when the profile declares reviewers, that reviewer's signature). `../sentinel_worker.py` inserts it watch-only when `SENTINEL_PRECEDENT_RULEBOOK` and `SENTINEL_PRECEDENT_ROSTER` are both set; `../../tools/verify_precedent.py` replays it offline. |
+| `action_custody.py` | Not a regulation. Records every governed action, clean ones included, and blocks one that states no usable expectation or offers only the acting system's word. Default lens of `../cassettes/governed_action_cassette.py`. |
 
 ## Two modes
 
