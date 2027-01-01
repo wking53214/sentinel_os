@@ -147,6 +147,9 @@ logger = setup_logging("SentinelWorker")
 #: How long a worker that got no signature waits before it looks for the signer again.
 SIGNER_RETRY_S = 5.0
 
+# How long one case waits for the AI reviewer before the review counts as failed.
+AI_REVIEW_TIMEOUT_S = 20.0
+
 
 def _harness_config_from_env() -> dict:
     # The restricted runtime account, and no other: the worker neither needs
@@ -209,6 +212,46 @@ def _precedent_spec_from_env():
     return load_spec(rulebook, roster)
 
 
+def _connection_lenses_from_env():
+    """The lenses that connect HERALD and UAI-2 (docs/CONNECTIONS.md), or [].
+
+    SENTINEL_HERALD_KEYS, a PEM file of trusted public keys, turns on the
+    stated figures check; SENTINEL_HERALD_FACTORS names the factors it also
+    compares. SENTINEL_AI_REVIEW_FIELDS, the exact fields an AI reviewer may
+    be shown, turns on the case facts review, with UAI_PROVIDER, UAI_MODEL
+    and the provider's own key variable; SENTINEL_AI_REVIEW_ON_CONCERN is
+    flag (default) or block. None set: [], and neither package is imported.
+    Half a configuration raises ValueError, so the worker does not start
+    with a check its operator believes is on."""
+    def listed(name):
+        return [part.strip() for part in os.getenv(name, "").split(",") if part.strip()]
+
+    keys, factors = os.getenv("SENTINEL_HERALD_KEYS"), listed("SENTINEL_HERALD_FACTORS")
+    fields, on_concern = listed("SENTINEL_AI_REVIEW_FIELDS"), os.getenv("SENTINEL_AI_REVIEW_ON_CONCERN")
+    if factors and not keys:
+        raise ValueError("SENTINEL_HERALD_FACTORS is set without SENTINEL_HERALD_KEYS")
+    if not fields:
+        for name in ("SENTINEL_AI_REVIEW_ON_CONCERN", "UAI_PROVIDER", "UAI_MODEL"):
+            if os.getenv(name):
+                raise ValueError(f"{name} is set without SENTINEL_AI_REVIEW_FIELDS: list the fields "
+                                 "the AI reviewer may be shown, or unset it")
+    lenses = []
+    try:
+        if keys:
+            from regulatory_cassettes.stated_figures import StatedFiguresLens, load_public_keys
+            lenses.append(StatedFiguresLens(load_public_keys(keys), factors))
+        if fields:
+            import uai
+            from regulatory_cassettes.case_facts_review import CaseFactsReviewLens
+            connection = uai.connect(os.getenv("UAI_PROVIDER", ""), os.getenv("UAI_MODEL", ""),
+                                     timeout_s=AI_REVIEW_TIMEOUT_S)
+            lenses.append(CaseFactsReviewLens(connection, fields, on_concern or "flag"))
+    except ModuleNotFoundError as exc:
+        raise RuntimeError(f"a configured connection needs a package that is not installed ({exc.name}): "
+                           "pip install --no-deps -r requirements-connections.txt") from exc
+    return lenses
+
+
 def _require_every_decision_recorded(cassette, deck) -> None:
     """Refuse to start when the cassette needs every case on the record and the
     deck would not write one below the governance trigger: the sender would be
@@ -229,7 +272,7 @@ def _service_label(domain: str) -> str:
 
 
 def _regulatory_deck_from_env(ledger, lens_name="cfpb_reg_b", domain="mortgage",
-                              precedent_spec=None):
+                              precedent_spec=None, connection_lenses=()):
     """Build the bias/fair-lending RegulatoryDeck for main() -- see the
     BIAS/FAIR-LENDING SCREENING section of this module's own docstring
     for the full design. Pulled into its own function (mirrors
@@ -263,7 +306,8 @@ def _regulatory_deck_from_env(ledger, lens_name="cfpb_reg_b", domain="mortgage",
     with each recorded decision (an observer-mode lens never sees a live
     decision, so its casebook would never grow); the rulebook loader has
     already refused any profile that could block, so it only flags.
-    lens_name None leaves the Reg B lens out.
+    lens_name None leaves the Reg B lens out. connection_lenses (see
+    _connection_lenses_from_env) go in live, after the others.
     """
     import importlib
 
@@ -299,6 +343,8 @@ def _regulatory_deck_from_env(ledger, lens_name="cfpb_reg_b", domain="mortgage",
     if precedent_spec is not None:
         from precedent_rulebook import build_lens
         deck.insert(build_lens(precedent_spec, ledger), MODE_LIVE, inserted_by=label)
+    for lens in connection_lenses:
+        deck.insert(lens, MODE_LIVE, inserted_by=label)
     return deck
 
 
@@ -990,11 +1036,13 @@ def main() -> None:
         note = placeholder_note(os.environ["SENTINEL_PRECEDENT_RULEBOOK"])
         if note:
             logger.warning("Binding Precedent rulebook: %s", note)
+    connection_lenses = _connection_lenses_from_env()
     if governance_harness.ledger is not None and (lens_name is not None
-                                                  or precedent_spec is not None):
+                                                  or precedent_spec is not None
+                                                  or connection_lenses):
         governance_harness.regulatory_deck = _regulatory_deck_from_env(
             governance_harness.ledger, lens_name, cassette.get_config().domain,
-            precedent_spec=precedent_spec)
+            precedent_spec=precedent_spec, connection_lenses=connection_lenses)
     _require_every_decision_recorded(cassette, governance_harness.regulatory_deck)
     # require_events=True, hardcoded like require_cassette_binding above: a job without
     # observed events is refused, not recorded as an unattested episode.
