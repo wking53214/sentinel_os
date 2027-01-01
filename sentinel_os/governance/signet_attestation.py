@@ -142,8 +142,7 @@ class SignetVerifier:
         if _ledger_named(self.head_label, HEAD_LABEL, head_purpose) != self.ledger:
             raise RuntimeError("SIGNET's registry names two different ledgers in the row label and the head label")
         self.person_purpose = self._person_purpose()
-        self._checks = {p: verifier(registry, p)
-                        for p in filter(None, (row_purpose, head_purpose, self.person_purpose))}
+        self._checks = {p: verifier(registry, p) for p in registry.purposes}
 
     def _person_purpose(self) -> Optional[str]:
         """None for a ledger that does not sign a person's acts apart. Found by its label, which the root key signed:

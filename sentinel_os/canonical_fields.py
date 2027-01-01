@@ -431,6 +431,11 @@ RECORDED_EVENTS_KEY = "recorded_events"
 #: (observed_event_digest). Under the decision's signature it says what each
 #: event was, where the ids alone only say which ones there were.
 RECORDED_EVENT_DIGESTS_KEY = "recorded_event_digests"
+#: What the systems a case came from signed about it
+#: (governance/source_statement.py), and when the ledger got them, by its own
+#: clock in milliseconds. Stamped by the ledger, never taken from a caller.
+SOURCE_STATEMENTS_KEY = "source_statements"
+SOURCE_RECEIVED_AT_KEY = "source_received_at"
 DECISION_READING_GATE = "cns_gate"
 
 

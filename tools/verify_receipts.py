@@ -116,7 +116,7 @@ def trusted_keys(key_file: str | None, fingerprints: List[str]) -> att.KeySet:
 def verify(rows: List[Dict[str, Any]], anchor: Dict[str, Any], keys: att.KeySet):
     """(verdict, row_id, reason, note). note is a second finding worth
     printing beside the verdict (the anchor, when a row failed first)."""
-    failing = tc.verify_rows(rows, keys)
+    failing = tc.verify_rows(rows, keys, whole=True)
     anchored = tc.check_head_anchor(rows, anchor, keys, tc.signet_switch_row(rows, keys))
     if failing is not None:
         row_id, kind, detail = failing

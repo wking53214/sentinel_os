@@ -38,6 +38,7 @@ from canonical_fields import (CONTRACT_CANONICAL_FIELDS,
                               DECISION_READING_KEY,
                               SUBMISSION_JOB_ID_KEY,
                               RECORDED_EVENT_DIGESTS_KEY, RECORDED_EVENTS_KEY,
+                              SOURCE_RECEIVED_AT_KEY, SOURCE_STATEMENTS_KEY,
                               declaration_fault,
                               gate_outcome_of,  # noqa: F401  (re-exported: its home before canonical_fields)
                               gate_record)
@@ -52,12 +53,14 @@ from twin_custody import (CustodyError, HEAD_ANCHOR_ENV, MAX_NESTING, SHIPPED_CO
                           no_writer_leaves, too_deep, unsigned_decision, unsigned_evidence,
                           verify_gate_record, verify_subject_binding, write_head_anchor)
 from .human_selection_v1 import HUMAN_SELECTIONS
-from .floor_policy import (KNOWN_FLOORS, LEVEL_REPORT, LEVELS as FLOOR_LEVELS,
+from .floor_policy import (KNOWN_FLOORS, LEVEL_ENFORCED, LEVEL_REPORT, SOURCE_FLOOR, LEVELS as FLOOR_LEVELS,
                            enforced_since as floor_enforced_since)
 from .ledger_locks import (HOW_TO_RESTORE, LOCKS, SCHEMA_OPEN, account_problems,
                            lock_problems)
 from .lens_floor import UNSCREENED as LENS_FLOOR_UNSCREENED, lens_floor_findings
 from .event_coverage import EventWalk
+from .source_statement import (SOURCED, SourceWalk, check as check_sources, sources_of,
+                               unaccounted)
 from .evidence_floor import UNEVIDENCED as EVIDENCE_FLOOR_UNEVIDENCED, evidence_floor_findings
 from .strictness_floor import DOWNGRADED as STRICTNESS_FLOOR_DOWNGRADED, strictness_floor_findings
 from .counted_rows import COUNTED, NOT_OURS, SIGNED_BY, UNCHECKED, UNKNOWN_KEY, RowJudge, whole_rows
@@ -108,6 +111,32 @@ def recording_job(job_id: str):
     finally:
         _current_job_id.reset(token)
 
+
+_current_statements: "contextvars.ContextVar[Optional[List[Any]]]" = contextvars.ContextVar(
+    "ledger_source_statements", default=None)
+
+
+@contextlib.contextmanager
+def recording_statements(envelopes: Optional[List[Any]]):
+    """While this is open, a decision this thread appends rests on a case whose
+    sources signed `envelopes` (governance/source_statement.py). Set around the
+    harness call for the reason recording_job is."""
+    token = _current_statements.set(envelopes)
+    try:
+        yield
+    finally:
+        _current_statements.reset(token)
+
+
+class SourceRefused(ValueError):
+    """The case a decision was to rest on is not one its source signed, so
+    nothing was written. Trying again changes nothing."""
+
+    breaker_not_at_fault = True  # the database answered; circuit_breaker.py
+
+
+#: How far a source's clock may run ahead of this one.
+SOURCE_CLOCK_SKEW_MS = 300_000
 
 #: Who a cassette binding names when its caller names no one: this program. The
 #: harness could pass its own service name, but its source is in every
@@ -2001,6 +2030,11 @@ class PostgreSQLLedger:
         if not isinstance(set_by, str) or not set_by.strip():
             raise ValueError("record_floor_policy requires set_by: a floor "
                              "moved by no one is the act this row exists to rule out")
+        if (floor, level) == (SOURCE_FLOOR, LEVEL_ENFORCED):
+            signet = attestation_keyset().signet
+            if signet is None or not sources_of(signet):
+                raise ValueError("the registry lists no source for this ledger, so no case could ever be recorded "
+                                 "again. Register one first (scripts/evidence_source.py)")
         since = self.floor_enforced_since(floor, certain=True)
         if (since is None) == (level == LEVEL_REPORT):
             return {"status": "unchanged", "floor": floor, "level": level,
@@ -2534,6 +2568,53 @@ class PostgreSQLLedger:
         return DecisionBlocked(reason=reason, episode_id=episode_id,
                                existing_hash=existing_hash, note_hash=current_hash)
 
+    @staticmethod
+    def _source_fault(statements: Any, episode_id: Any, digest: Any, bodies: List[Dict[str, Any]],
+                      replaces_hash: Optional[str]) -> Optional[str]:
+        """Why these statements are not the case given, or None."""
+        answer, why = check_sources(
+            {"input_data": {"episode_id": episode_id}, "replaces_hash": replaces_hash, "decision_output": {
+                "episode_digest": digest, RECORDED_EVENTS_KEY: [body["event_id"] for body in bodies],
+                SOURCE_STATEMENTS_KEY: statements}}, bodies, attestation_keyset().signet)
+        if answer != SOURCED:
+            return why
+        latest = max(envelope["statement"]["issued_at"] for envelope in statements)
+        if latest > time.time() * 1000 + SOURCE_CLOCK_SKEW_MS:
+            return f"a source statement is dated {latest}, which has not come yet"
+        return None
+
+    def _source_fault_on_chain(self, cursor, statements: Any, episode_id: Any,
+                               replaces_hash: Optional[str]) -> Optional[str]:
+        """The two questions only the chain answers, asked under the lock a write holds."""
+        if statements is None:
+            if self._judge().source_required(cursor):
+                return "this ledger records only a case its source signed, and no source signed this one"
+            return None
+        if replaces_hash:
+            cursor.execute("SELECT input_data->>'episode_id' FROM ledger_entries WHERE current_hash = %s "
+                           "AND record_kind = 'governance_decision'", (replaces_hash,))
+            if cursor.fetchone() != (episode_id,):
+                return "it replaces a decision about another episode"
+        return None
+
+    def source_fault(self, statements: Any, episode_id: str, digest: str, events: List[Any],
+                     replaces_hash: Optional[str] = None) -> Optional[str]:
+        """Why append_decision would refuse this case for want of its source's
+        signature, or None. For a caller that wants to know before the work is
+        done; append_decision asks again."""
+        if statements is not None:
+            fault = self._source_fault(statements, episode_id, digest,
+                                       [event_v1_to_body(event) for event in events], replaces_hash)
+            if fault:
+                return fault
+        conn = self.pool.getconn()
+        try:
+            fault = self._source_fault_on_chain(conn.cursor(), statements, episode_id, replaces_hash)
+            conn.rollback()
+            return fault
+        finally:
+            self.pool.putconn(conn)
+
     def append_decision(self, record: GovernanceDecisionRecord,
                        governance_params: Optional[Any] = None,
                        observed_events: "Optional[Any]" = None,
@@ -2652,7 +2733,7 @@ class PostgreSQLLedger:
                     f"Governance decision rejected: output already carries a "
                     f"'{stamped}' entry; the ledger records the bar heads itself")
         for stamped in (DECISION_READING_KEY, SUBMISSION_JOB_ID_KEY, RECORDED_EVENTS_KEY,
-                        RECORDED_EVENT_DIGESTS_KEY):
+                        RECORDED_EVENT_DIGESTS_KEY, SOURCE_STATEMENTS_KEY, SOURCE_RECEIVED_AT_KEY):
             if stamped in record.output:
                 raise ValueError(
                     f"Governance decision rejected: output already carries a "
@@ -2702,6 +2783,17 @@ class PostgreSQLLedger:
                 )
             output[RECORDED_EVENTS_KEY] = [body["event_id"] for body in event_bodies]
             output[RECORDED_EVENT_DIGESTS_KEY] = [observed_event_digest(body) for body in event_bodies]
+
+        # Who signed the case this decision rests on. Held to it here, before
+        # anything is written, by the check every verifier makes.
+        statements = _current_statements.get()
+        if statements is not None:
+            fault = self._source_fault(statements, episode_id, output.get("episode_digest"), event_bodies,
+                                       record.replaces_hash)
+            if fault:
+                raise SourceRefused(f"Governance decision rejected: {fault}")
+            output[SOURCE_STATEMENTS_KEY] = jsonb_stored_form(statements, "source_statements")
+            output[SOURCE_RECEIVED_AT_KEY] = int(time.time() * 1000)
 
         # MANDATORY CONSERVATION BOUNDARY (see the docstring). Fail-closed and
         # before any connection is taken: no durable state without verification.
@@ -2778,6 +2870,9 @@ class PostgreSQLLedger:
             blocked = self._decision_block(cursor, record)
             if blocked is not None:
                 return self._record_blocked_attempt(conn, cursor, record, *blocked)
+            fault = self._source_fault_on_chain(cursor, statements, episode_id, record.replaces_hash)
+            if fault:
+                raise SourceRefused(f"Governance decision rejected: {fault}")
 
             # Precedent Transparency (RT-1): for each counterparty whose
             # lens screened this decision and that has a bar chain, the last
@@ -4867,7 +4962,7 @@ class PostgreSQLLedger:
             # on an unbound decision is TRANSPLANTED (twin_custody.binding_downgrade).
             bound_from_row = None
             unbound: List[Any] = []
-            events_walk = EventWalk()
+            events_walk, source_walk = EventWalk(), SourceWalk(_att_keys)
 
             for row in rows:
                 (row_id, record_kind, stored_prev, stored_current,
@@ -5020,6 +5115,10 @@ class PostgreSQLLedger:
                     if stray:
                         not_ours.add(stray[0])
                         violations.append(f"Entry {stray[0]}: UNATTESTED ({stray[1]})")
+                    false = source_walk.see(whole, believed=row_id not in not_ours)
+                    if false:
+                        not_ours.add(false[0])
+                        violations.append(f"Entry {false[0]}: UNATTESTED ({false[1]})")
                     note_signet_key(whole, _att_keys, signet_firsts_seen)
                     if record_kind == DECISION_ATTESTATION_RECORD_KIND and signed_from_row is None:
                         signed_from_row = row_id
@@ -5036,6 +5135,10 @@ class PostgreSQLLedger:
                     violations.append(f"Entry {row_id}: hash recomputation failed ({e})")
 
                 prev_hash = stored_current
+
+            for cut in (events_walk.end(), source_walk.end()):
+                if cut:
+                    violations.append(f"Entry {cut[0]}: UNATTESTED ({cut[1]})")
 
             # TRUNCATED: the chain against its external head anchor, when
             # one is configured. Fewer rows than the anchor sealed, or a
@@ -5206,6 +5309,13 @@ class PostgreSQLLedger:
             # exactly what it always has.
             if unbound:
                 result["unbound_decisions"] = unbound
+            # Statements a source numbered and this chain does not hold
+            # (source_statement.unaccounted). A report; only when there are any.
+            gaps = unaccounted({"record_kind": r[1], "decision_output": _decision_output(r)} for r in written)
+            if gaps:
+                result["unaccounted"] = [
+                    f"Source {source}: statement {first}" + (f" to {last}" if last > first else "")
+                    + " is not on this chain" for source, found in gaps.items() for first, last in found]
             return result
         finally:
             self.pool.putconn(conn)

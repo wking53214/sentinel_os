@@ -135,8 +135,8 @@ from episode import (
 from event_v1 import EventIntegrityError, EventV1, assemble_episode, make_event
 from governance_harness import GovernanceHarness, episode_digest
 from issue_count import count_issues
-from governance.ledger_postgres import (DecisionBlockedError, LedgerAnchorError, UnvouchedRowError,
-                                        recording_job)
+from governance.ledger_postgres import (DecisionBlockedError, LedgerAnchorError, SourceRefused, UnvouchedRowError,
+                                        recording_job, recording_statements)
 from governance.signet_attestation import ENV_SOCKET, SignerUnavailable, signer_answers
 from operational_resilience import setup_logging
 
@@ -526,6 +526,11 @@ EPISODE_UNVOUCHED = "episode_not_vouched"
 # recorded with other content, is recorded as a correction: a new decision
 # whose replaces_hash names the newest one recorded under that id.
 CORRECTION_KEY = "correction"
+# The case is not one its source signed, or it is not signed where it must be
+# (governance/source_statement.py).
+SOURCE_REFUSED = "source_refused"
+# The payload key under which a submission carries its sources' statements.
+SOURCE_STATEMENTS_KEY = "source_statements"
 # A declared correction that re-sends an event id already on the chain:
 # refused before the write, which the unique event index would refuse anyway.
 CORRECTION_EVENTS_RECORDED = "correction_events_recorded"
@@ -660,13 +665,23 @@ class GovernanceHarnessJobAdapter:
                     "sid": episode.episode_id,
                 }
 
+        statements = payload.get(SOURCE_STATEMENTS_KEY)
         try:
+            # Only to save the governor's fee. What refuses is the ledger, in append_decision, under its
+            # lock, so one that does not answer this question loses nothing but the money.
+            ask = getattr(self.harness.ledger, "source_fault", None)
+            fault = ask and ask(statements, episode.episode_id, episode_digest(episode), events or [], replaces_hash)
+            if fault:
+                raise SourceRefused(fault)
             extra = {} if replaces_hash is None else {"replaces_hash": replaces_hash}
-            if events:
-                result = self.harness.process(episode, issue_count, observed_events=events,
-                                              **extra)
-            else:
-                result = self.harness.process(episode, issue_count, **extra)
+            with recording_statements(statements):
+                if events:
+                    result = self.harness.process(episode, issue_count, observed_events=events,
+                                                  **extra)
+                else:
+                    result = self.harness.process(episode, issue_count, **extra)
+        except SourceRefused as exc:
+            return {"error": SOURCE_REFUSED, "detail": str(exc), "sid": episode.episode_id}
         except UnvouchedRowError as exc:
             return {"error": EPISODE_UNVOUCHED, "detail": str(exc), "sid": episode.episode_id}
         except DecisionBlockedError:

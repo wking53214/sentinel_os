@@ -97,6 +97,7 @@ from governance.authorized_by_attestation import (
     verify_shuffle_seed as _verify_shuffle_seed,
 )
 from governance.event_coverage import EventWalk
+from governance.source_statement import SourceWalk
 
 from cryptography.exceptions import InvalidSignature, InvalidTag
 from cryptography.hazmat.primitives import hashes, serialization
@@ -899,7 +900,7 @@ def verify_shuffle_seed_row(row: Dict[str, Any], keys: Any = None) -> Tuple[bool
     return False, f"{VIOLATION_SEED_FORGED}: {detail or status}"
 
 
-def verify_rows(rows: List[Dict[str, Any]], keys: Any = None
+def verify_rows(rows: List[Dict[str, Any]], keys: Any = None, whole: bool = False
                 ) -> Optional[Tuple[Any, str, str]]:
     """The witness's walk over a whole chain, in id order: the first failing
     (row id, violation kind, detail), or None when every row holds.
@@ -919,7 +920,10 @@ def verify_rows(rows: List[Dict[str, Any]], keys: Any = None
     row's SIGNET signature has held, a row signed with the shared key or with
     a SIGNET key that another has replaced (UNATTESTED), and, once a decision
     has sealed what its events say, an event row that no decision sealed
-    (UNATTESTED). Rows before the markers are untouched.
+    (UNATTESTED), and a decision whose source statement does not hold, or that
+    has none once a person required them (UNATTESTED). Rows before the markers
+    are untouched. `whole`: these rows are the chain to its end, not a copy that
+    may still be growing, so a last decision without its events fails as well.
     """
     prev = "genesis"
     policy_from = None
@@ -928,7 +932,7 @@ def verify_rows(rows: List[Dict[str, Any]], keys: Any = None
     evidence_signed_from = None
     bound_from = None
     signet_firsts: Dict[str, Any] = {}
-    events = EventWalk()
+    events, sources = EventWalk(), SourceWalk(keys)
     for row in rows:
         row_id = row.get("id")
         if row.get("previous_hash") != prev:
@@ -962,7 +966,7 @@ def verify_rows(rows: List[Dict[str, Any]], keys: Any = None
         nameless = nameless_row(row, policy_from)
         if nameless:
             return (row_id, VIOLATION_UNATTESTED, nameless)
-        stray = events.see(row)
+        stray = events.see(row) or sources.see(row)
         if stray:
             return (stray[0], VIOLATION_UNATTESTED, stray[1])
         note_signet_key(row, keys, signet_firsts)
@@ -978,7 +982,8 @@ def verify_rows(rows: List[Dict[str, Any]], keys: Any = None
                 and policy_from is None):
             policy_from = row_id
         prev = row.get("current_hash")
-    return None
+    cut = (events.end() or sources.end()) if whole else None
+    return (cut[0], VIOLATION_UNATTESTED, cut[1]) if cut else None
 
 
 # ---------------------------------------------------------------------------

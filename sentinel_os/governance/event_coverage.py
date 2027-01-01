@@ -108,8 +108,7 @@ class EventWalk:
             return None
         found = None
         if self._due:
-            found = (self._decision, f"it seals observed event {self._due[0][0]!r}, which is not after it")
-            self._due = []
+            found, self._due = self.end(), []
         if kind == "governance_decision":
             output = row.get("decision_output")
             output = output if isinstance(output, dict) else {}
@@ -122,3 +121,9 @@ class EventWalk:
                 if self._since is None:
                     self._since = row.get("id")
         return found
+
+    def end(self) -> Optional[Tuple[Any, str]]:
+        """For a reader that knows the chain is whole: the decision whose events did not all come."""
+        if not self._due:
+            return None
+        return self._decision, f"it seals observed event {self._due[0][0]!r}, which is not after it"
