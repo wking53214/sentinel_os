@@ -73,7 +73,7 @@ Method: read only the documents, write a verifier, compare it with the product's
 | C2. The offline tool stopped at a malformed anchor | Fixed, Step 10 |
 | C3. The offline tool checks no floors, and accepts a retired key if it is listed as trusted | Documented in `AUDIT_PLAYBOOK.md` |
 | C4. The documents called more columns protected than are | Corrected |
-| C5. Nobody can check one decision alone: it takes the whole export | **Stays. Owner decision** |
+| C5. Nobody can check one decision alone: it takes the whole export | **Too strong, tested afterwards.** A row signed through SIGNET checks out alone, and an altered one does not. A decision that was corrected since also checks out alone, so a receipt must say that it does not show this. To be built (decision 8) |
 | C6. With a shared key, an outsider who can check can also forge | **Stays.** SIGNET answers it |
 
 Not tried by it: SIGNET on another machine, the web routes, the queue, the customer's twin service, concurrency.

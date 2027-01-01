@@ -34,7 +34,7 @@ every check passes. One database password can stop all writing. Everything on on
 | Cryptographic assurance | 15% | 6.5 | 7.5 | +1.0 | Content signed for every named row, replaced keys refused, a second verifier agrees. The default is still a shared key, and SIGNET signs what it is asked |
 | Database security | 10% | 8.0 | 8.5 | +0.5 | About 90 attacks by three logins refused. A held lock still stops writing |
 | Governance and authority separation | 15% | 6.5 | 7.5 | +1.0 | An AI answer can only stop. Overrides now stop a letter. A name still proves a key, not a person, and the letter step has no production caller |
-| Applicant-side verifiability | 10% | 5.0 | 6.0 | +1.0 | The format is written down and tested. An applicant still cannot check one decision without the whole ledger |
+| Applicant-side verifiability | 10% | 5.0 | 6.0 | +1.0 | The format is written down and tested. An applicant still cannot learn, without the whole ledger, whether a decision is in force |
 | Cross-repository interoperability | 5% | 7.5 | 8.0 | +0.5 | Sibling failures end in a refusal or a finding. Two pins should move; GSA-815 is behind |
 | Operational and deployment readiness | 10% | 4.5 | 5.5 | +1.0 | Hangs and lost jobs fixed. No schedule for the checks, no second machine, no long run, never deployed |
 | Test quality and independent assurance | 5% | 7.5 | 8.0 | +0.5 | Attack, fault and sweep tests. No person outside has looked |
@@ -66,22 +66,34 @@ holds when a part of it is hostile, which is a harder question, so the two numbe
 **For a supervised pilot:** turn SIGNET on with its own account, set `MIN_VERSION`, run `verify_ledger.py` and the comparison with
 SIGNET's log every day, copy each anchor off the machine, and have a person decide every real case without relying on this.
 
-## 4. Decisions only the owner can make
+## 4. The owner's decisions
 
-| Decision | Choices | Recommended, and its weak spot |
-|---|---|---|
-| Kind of signature | Shared key, or a key pair (SIGNET) | Key pair. One more program to run |
-| Where the signer runs | Beside the writer, or on a machine others run | Build for the second, prove it as the first. Until it moves it separates programs, not people |
-| When the signer is down | Stop, or write and sign later | Stop. An outage stops decisions |
-| Rows from before | Leave and mark, sign again in a file, or start over | Leave and mark. Old rows stay weaker |
-| Who holds and turns keys | Writer's team, separate people, or a custodian | Separate people, two for a change. Needs two people |
-| Separate signing accounts for worker and web entrance | Yes, or as now | Yes: it ends forged approvals. A change to the deployment |
-| A trigger that checks the link at insert (EV-4) | Yes, or as now | Yes. Needs the owner login once, and costs a little on each write |
-| Row numbers of an existing ledger (S2) | Widen, or leave | Widen before any real use. The table is locked while it runs |
-| Revoking a key fails its honest rows | As now, or "revoked from row N" | The second. It trusts somebody to name N |
-| A proof for one decision | Build it, or hand over the export | Build it before applicants are promised a check. New format |
-| Sign harm, shadow and observed kinds | Yes, or as now | Harm events first. Older checkers must be upgraded before |
-| A misspelt strictness setting, and a missing `MIN_VERSION`, in production | Refuse to start, or warn | Refuse. A typing error then stops the service |
+Made on January 1, 2027. Each recommendation was attacked before it was put to the owner, and nine of the first twelve changed.
+**Decided is not built: nothing in this table is in this release, except number 3, which is how it works now.**
+
+| | Decision | Chosen | What it does not do |
+|---|---|---|---|
+| 1 | Kind of signature | SIGNET's key pair, required in production | SIGNET still signs a false record it is asked to sign |
+| 2 | Where the signer runs | One machine for a pilot, a separate one before real customers | The connection works on one machine only today |
+| 3 | When the signer is down | Stop until it is back | An outage stops decisions |
+| 4 | Who holds the root key | The owner now, offline. Two people before real customers | SIGNET cannot require two people for its registry: a procedure, or new work there |
+| 5 | Signing accounts | One for human approvals, another for the worker | A web entrance that was taken over still forges an approval |
+| 6 | The link checked at insert (EV-4) | Yes, **under the append lock** | The worker's login can still add junk rows and hold the lock |
+| 7 | Revoking a stolen key | From a chosen row on, approved with the root key | A row chosen too late lets some forgeries count |
+| 8 | A receipt for one decision | Built before applicants are promised a check | It cannot show a later correction, and a whole row shows the lender's rules |
+| 9 | Kinds not signed yet | Observed events first, then harm and shadow kinds once something writes them | Every checker upgrades first |
+| 10 | A safety setting missing or misspelt in production | Refuse to start | A setting that is present but old still passes |
+
+**Dropped.** What to do with rows from before, and with 32-bit row numbers. The owner says no ledger is running outside tests, and
+a new one starts with SIGNET and 64-bit numbers.
+
+**What the red team ran** (EXECUTED, on `f24c9e9`, throwaway scripts):
+
+- Number 6 as first recommended, a trigger that only compares the link, **did not stop EV-4**: the honest row still broke and
+  writing stopped. With the append lock taken first, the honest row waited and was written. Under it a row with a wrong link was
+  refused. A row with a right link and a wrong hash was accepted and reported. A held lock stopped writing until it was let go.
+- Number 5: the worker's account recorded an approval in a reviewer's name, and every check passed.
+- Number 8: as in C5 of `INDEPENDENT_VALIDATION.md`.
 
 ## 5. Final commit
 

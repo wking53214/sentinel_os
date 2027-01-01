@@ -268,3 +268,6 @@ Added 2026-12-31. This document was written without mention of SIGNET, the separ
 follows the recommended answers where SIGNET allows: A(2), B(1) as the proving step, C(1), D(1). It is opt-in, so
 nothing is decided for a ledger until somebody turns it on. E (who runs it) is a matter of who holds which account, and
 is open.
+
+**January 1, 2027: answered.** The owner has since decided them, and five more: see section 4 of
+`docs/assurance/PRODUCTION_READINESS.md`. SIGNET is to be required in production, on its own machine before real customers.

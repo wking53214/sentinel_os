@@ -46,7 +46,7 @@ not turn keys while rolled back.
 | 11 | The ledger's format, for somebody else's checker |
 | 12 | Both verifiers give a fault the same name |
 | 13 | No reader stops at a row of an odd shape |
-| 14 | Documents and this record |
+| 14, 15 | Documents, this record, and the owner's decisions |
 
 ## Pre-existing tests edited (rule 6)
 
@@ -67,4 +67,4 @@ See the test report in [`INDEPENDENT_VALIDATION.md`](../assurance/INDEPENDENT_VA
 
 In short: whoever takes over the writer can have any false record signed. One database password can stop all writing. Some kinds
 are not signed. The list is in [`PRODUCTION_READINESS.md`](../assurance/PRODUCTION_READINESS.md), sections 2 and 3, with the
-decisions that are the owner's in section 4. GSA-815 uses an older commit and is not changed by this.
+owner's ten decisions in section 4, which are made and not yet built. GSA-815 uses an older commit and is not changed by this.

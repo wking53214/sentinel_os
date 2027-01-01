@@ -96,5 +96,5 @@ independence, and no document here should say it does.
 - The clock is right. `timestamp` is not in any hash.
 - The customer keeps the twin's key and read token away from the operator.
 - SHA-256, HMAC-SHA-256 and Ed25519 hold.
-- Whoever checks has the whole ledger. There is no proof for one row alone.
+- Whoever checks has the whole ledger. One row alone shows who signed it, not whether it is still in force.
 - Somebody runs the checks. Nothing in this repository schedules `verify_ledger.py` or the comparison with SIGNET's log.

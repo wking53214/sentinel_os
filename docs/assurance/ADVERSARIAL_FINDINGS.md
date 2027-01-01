@@ -85,7 +85,8 @@ an anchor covers it.
 - R can stop writing (the lock, a broken link), and its bad rows stay and are reported for good.
 - `timestamp`, `call_sid`, and every column and key that a kind does not use are in no hash, though some are shown to readers.
   `ledger_format_v1.md`, section 7, has the list.
-- Nobody can check one decision alone. It takes the whole export.
+- One row signed through SIGNET can be checked alone: that it is as written, and that the key signed it. That it is still in
+  force, or still in the ledger, takes the whole export. With the shared key, whoever can check one row can also forge one.
 - A fresh process accepts an older SIGNET registry unless `MIN_VERSION` is set.
 - A replaced key still counts until the new one signs its first row.
 - Revoking a key makes every honest row it signed fail. There is no "revoked from row N".
