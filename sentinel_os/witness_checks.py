@@ -15,6 +15,8 @@ it, since a customer may hold a lens before its first insertion.
     lenses      for each lens the reader holds (the five values it was built
                 from), whether the chain inserted it with that content hash,
                 and the Binding Precedent replay under it
+    unlisted    each observed event no decision lists (governance.
+                event_coverage): reported, never a failure
 
 A row that names no record_kind fails the check: read with no kind, its hash
 covers no decision columns, so an entry read from it would be covered by no
@@ -36,6 +38,7 @@ from __future__ import annotations
 from typing import Any, Dict, Iterable, List, Mapping
 
 from cassette_forensics import compute_cassette_hash
+from governance.event_coverage import unlisted_findings
 from governance.evidence_floor import evidence_floor_findings
 from governance.lens_floor import lens_floor_findings
 from governance.strictness_floor import strictness_floor_findings
@@ -102,7 +105,7 @@ def _entry(row: Mapping[str, Any], identity: str) -> Any:
 
 def check_rows(rows: List[Dict[str, Any]],
                lens_specs: Iterable[Mapping[str, Any]] = ()) -> Dict[str, Any]:
-    """Every answer as data: {"ok", "reasons", "floors", "lenses"}. A lens
+    """Every answer as data: {"ok", "reasons", "floors", "lenses", "unlisted"}. A lens
     the rows never inserted is listed with replay None and is not a reason:
     a witness may hold a lens before its first insertion."""
     reasons: List[str] = []
@@ -126,6 +129,12 @@ def check_rows(rows: List[Dict[str, Any]],
         if found["enforced"]:
             row_id, detail, since = found["enforced"][0]
             reasons.append(f"{name} floor: entry {row_id} {detail}; enforced since entry {since}")
+
+    try:
+        unlisted = unlisted_findings(dict(row, output=row.get("decision_output")) for row in rows)
+    except Exception as exc:
+        unlisted = []
+        reasons.append(f"events: could not be read over these rows ({type(exc).__name__})")
 
     lenses: List[Dict[str, Any]] = []
     for spec in lens_specs:
@@ -153,4 +162,5 @@ def check_rows(rows: List[Dict[str, Any]],
             reasons.append(
                 f"replay {sealed['identity']}: the decision with hash {first['hash']} "
                 f"records {first['recorded']} and the rule gives {first['recomputed']}")
-    return {"ok": not reasons, "reasons": reasons, "floors": floors, "lenses": lenses}
+    return {"ok": not reasons, "reasons": reasons, "floors": floors, "lenses": lenses,
+            "unlisted": unlisted}

@@ -402,6 +402,11 @@ DECISION_READING_KEY = "decision_reading"
 #: the ledger when the row would otherwise not say: on a correction, and on a
 #: decision whose job id is not its episode_id.
 SUBMISSION_JOB_ID_KEY = "submission_job_id"
+#: The ids of the observed_event rows a decision was written with, in order,
+#: stamped into the hashed output by the ledger when there are any. The
+#: decision's signature covers it, so it says which event rows are genuine
+#: (governance/event_coverage.py).
+RECORDED_EVENTS_KEY = "recorded_events"
 DECISION_READING_GATE = "cns_gate"
 
 

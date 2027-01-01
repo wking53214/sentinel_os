@@ -35,6 +35,7 @@ from canonical_fields import (CONTRACT_CANONICAL_FIELDS,
                               DECISION_READING_GATE,
                               DECISION_READING_KEY,
                               SUBMISSION_JOB_ID_KEY,
+                              RECORDED_EVENTS_KEY,
                               declaration_fault,
                               gate_outcome_of,  # noqa: F401  (re-exported: its home before canonical_fields)
                               gate_record)
@@ -2431,7 +2432,7 @@ class PostgreSQLLedger:
                 raise ValueError(
                     f"Governance decision rejected: output already carries a "
                     f"'{stamped}' entry; the ledger records the bar heads itself")
-        for stamped in (DECISION_READING_KEY, SUBMISSION_JOB_ID_KEY):
+        for stamped in (DECISION_READING_KEY, SUBMISSION_JOB_ID_KEY, RECORDED_EVENTS_KEY):
             if stamped in record.output:
                 raise ValueError(
                     f"Governance decision rejected: output already carries a "
@@ -2479,6 +2480,7 @@ class PostgreSQLLedger:
                     f"episodes {sorted(episode_ids)!r} -- one decision's stream is "
                     f"one episode"
                 )
+            output[RECORDED_EVENTS_KEY] = [body["event_id"] for body in event_bodies]
 
         # MANDATORY CONSERVATION BOUNDARY (see the docstring). Fail-closed and
         # before any connection is taken: no durable state without verification.
@@ -4602,7 +4604,8 @@ class PostgreSQLLedger:
             unlocked = [f"Ledger: UNLOCKED ({p})" for p in self._append_only_problems(cursor)]
             if not rows and not unlocked and not (_anchor_on_disk and _os_for_anchor.path.exists(_anchor_on_disk)):
                 return {"ok": True, "entries": 0, "violations": [], "unscreened": [],
-                        "unevidenced": [], "downgraded": [], "unobligated": []}
+                        "unevidenced": [], "downgraded": [], "unobligated": [],
+                        "unlisted": []}
             
             violations = unlocked
             prev_hash = "genesis"
@@ -5147,6 +5150,16 @@ class PostgreSQLLedger:
                      "outcome_obligation": r[20]}
                     for r in rows)]
 
+            # UNLISTED: an observed event no decision lists (governance/
+            # event_coverage). A report, never a violation.
+            from governance.event_coverage import UNLISTED, unlisted_findings
+            unlisted = [
+                f"Entry {row_id}: {UNLISTED} ({detail})"
+                for row_id, detail in unlisted_findings(
+                    {"id": r[0], "record_kind": r[1], "input_data": _hashed_input(r),
+                     "output": _decision_output(r)}
+                    for r in rows)]
+
             ok = len(violations) == 0
             
             if mode == "strict" and violations:
@@ -5160,6 +5173,7 @@ class PostgreSQLLedger:
                 "unevidenced": unevidenced,
                 "downgraded": downgraded,
                 "unobligated": unobligated,
+                "unlisted": unlisted,
             }
             # Every time a person accepted a chain that did not match its
             # anchor. Not a violation; an auditor should still see it. Present
