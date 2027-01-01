@@ -4,7 +4,9 @@
 Thin CLI over `PostgreSQLLedger.provision()`: schema and migrations, the
 append-only triggers, the runtime account's grants and its password, and, when
 ICEBERG_LEDGER_READONLY_PASSWORD is set, the read-only account the twin shipper
-uses (ICEBERG_LEDGER_READONLY_USER, ledger_readonly by default). It ends by
+uses (ICEBERG_LEDGER_READONLY_USER, ledger_readonly by default), and, when
+SEALED_CHANNEL_RUNTIME_PASSWORD is set, the sealed demographic table and its own
+account (SEALED_CHANNEL_RUNTIME_USER, sealed_channel_writer by default). It ends by
 connecting as the runtime account to prove a writer would start. It is the only step that needs the database owner's login, so it is the only process that
 gets it. A person or a deploy pipeline runs it, before the first start and
 before the first start of a new version. No writer runs it, and a writer that
@@ -66,7 +68,14 @@ _STATE = """
            || CASE WHEN a.grantee = 0 THEN 'everyone' ELSE a.grantee::regrole::text END
       FROM pg_class c, aclexplode(c.relacl) a
      WHERE c.oid IN (to_regclass('public.ledger_entries'),
-                     to_regclass('public.ledger_entries_id_seq'))
+                     to_regclass('public.ledger_entries_id_seq'),
+                     to_regclass('public.protected_characteristic_estimates'),
+                     to_regclass('public.protected_characteristic_estimates_id_seq'))
+    UNION ALL
+    SELECT 'trigger ' || t.tgname || ' (' || t.tgenabled::text || ') ' || md5(p.prosrc)
+      FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
+     WHERE t.tgrelid = to_regclass('public.protected_characteristic_estimates')
+       AND NOT t.tgisinternal
     UNION ALL
     SELECT 'grant ' || a.privilege_type || ' on ledger_entries ('
            || string_agg(t.attname, ', ' ORDER BY t.attnum) || ') to '
@@ -149,11 +158,19 @@ def main(argv=None) -> int:
     from governance.ledger_locks import IMMUTABILITY_SQL
     from governance import readonly_account
     from governance.ledger_postgres import PostgreSQLLedger
+    from sealed_demographic_channel import DEFAULT_RUNTIME_USER, SealedDemographicChannel
 
     runtime_user = os.environ["ICEBERG_LEDGER_RUNTIME_USER"]
     readonly_user = readonly_account.account_name()
     readonly_password = os.environ.get(readonly_account.ENV_PASSWORD)
-    accounts = [runtime_user, readonly_user]
+    sealed_user = os.environ.get("SEALED_CHANNEL_RUNTIME_USER") or DEFAULT_RUNTIME_USER
+    sealed_password = os.environ.get("SEALED_CHANNEL_RUNTIME_PASSWORD")
+    if sealed_password and sealed_password in (
+            os.environ["POSTGRES_PASSWORD"], os.environ["ICEBERG_LEDGER_RUNTIME_PASSWORD"],
+            readonly_password):
+        ap.error("SEALED_CHANNEL_RUNTIME_PASSWORD is another account's password. Its holder "
+                 "could log in as that account; give it one of its own")
+    accounts = [runtime_user, readonly_user, sealed_user]
     target = dict(host=os.environ.get("POSTGRES_HOST", "localhost"),
                   port=int(os.environ.get("POSTGRES_PORT", "5432")),
                   dbname=args.db or os.environ.get("POSTGRES_DB", "iceberg"),
@@ -165,6 +182,8 @@ def main(argv=None) -> int:
               "runtime_account": runtime_user,
               "readonly_account": readonly_user if readonly_password else
               f"not set up: {readonly_account.ENV_PASSWORD} is not set",
+              "sealed_channel_account": sealed_user if sealed_password else
+              "not set up: SEALED_CHANNEL_RUNTIME_PASSWORD is not set",
               "immutability_sql_sha256": hashlib.sha256(IMMUTABILITY_SQL.read_bytes()).hexdigest()}
     before = None
     try:
@@ -177,6 +196,9 @@ def main(argv=None) -> int:
                 readonly_user=readonly_user, readonly_password=readonly_password,
                 runtime_user=runtime_user,
                 runtime_password=os.environ["ICEBERG_LEDGER_RUNTIME_PASSWORD"], **target)
+        if sealed_password:
+            SealedDemographicChannel.provision(
+                runtime_user=sealed_user, runtime_password=sealed_password, **target)
         after, _ = _state(target, accounts)
         review = _review(target)
     except Exception as exc:  # reported, never half-silent: the exit code says it

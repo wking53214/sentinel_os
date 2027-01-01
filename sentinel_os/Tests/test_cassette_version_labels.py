@@ -38,7 +38,7 @@ RECORDED_CODE_HASHES = {
 # The same promise for the lens this repo ships with a label of its own. The
 # Binding Precedent lens has none: whoever configures it names its version.
 RECORDED_LENS_CODE_HASHES = {
-    "regulatory:cfpb-ecoa-reg-b:1.0.3": "d1b660b2150fe5b4db3ee6e174a294f7f9750652d9d17a654f249bd08d6eb3d5",
+    "regulatory:cfpb-ecoa-reg-b:1.0.4": "4daf359da6ff8edd3eeb07817fcaf4d7f355dfd2f7e3051aa9fc72d341b0356e",
     "regulatory:action-custody:1.0.0": "a4a66b64662fbe11ca48ffe744b113632dd7be2687b3bc0dabb7c310f72db1d9",
 }
 
