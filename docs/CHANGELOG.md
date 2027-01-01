@@ -6,8 +6,14 @@
 Dated, human-readable summary of notable changes. Git history has the
 full detail; this is the skim version.
 
+**New entries do not go here.** Each is one file in [`changelog/`](changelog/README.md), so two pull
+requests never edit the same lines. This file holds the entries written before that, up to 2027-01-01.
+
 ## 2027-01-01
 
+- **Two pull requests no longer collide on `COMPLIANCE.md`.** Each re-check of it is now its own file in
+  `docs/compliance-revisions/`. The freshness gate reads those files, watches the same source files as
+  before, and holds each branch to its own entry. Delivery record: `APPLY_compliance_revisions.md`.
 - **A denial the applicant can check (opt-in).** Three sibling repositories can be connected, each off until
   configured. HERALD: a figure in a denial reason that is nowhere in the applicant's file is flagged. UAI-2:
   an AI reviewer is shown the fields you list, and can only raise a concern. ZTS: a letter leaves only as
