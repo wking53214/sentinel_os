@@ -19,7 +19,7 @@
 | `TWILIO_ACCOUNT_SID` / `TWILIO_API_KEY` / `TWILIO_API_SECRET` | unset | Twilio call-log ingestion moved to the **GSA-815** repo. |
 | `ICEBERG_API_KEYS` | unset | Keys the ingress (`api_server_v2.py`) accepts, written `key:name,key:name`. Docker-compose refuses to start without it. Run bare with it unset, the ingress starts with authentication and rate limiting off and logs a warning, which is for development only. With `FORTRESS_ENV=production` and it unset, the ingress refuses to start. |
 | `ICEBERG_REQUIRE_API_KEYS` | unset | Set to `true` in production. The ingress then refuses to start without `ICEBERG_API_KEYS` instead of running open. |
-| `ICEBERG_LEDGER_ATTESTATION_KEY` | unset | Current signing key for the ledger `authorized_by` attestation and the head anchor. **Required**: attestation is enforced by default and the ledger refuses to start without it. See below. |
+| `ICEBERG_LEDGER_ATTESTATION_KEY` | unset | Current signing key for the ledger `authorized_by` attestation and the head anchor. **Outside production, required**: attestation is enforced by default and the ledger refuses to start without it. **In production a ledger that writes refuses to start with it**: it signs through SIGNET. See below. |
 | `ICEBERG_LEDGER_ATTESTATION_KEY_FILE` | unset | Path to a file holding the current key; used only when `ICEBERG_LEDGER_ATTESTATION_KEY` is unset. For file-projecting secret managers (Vault Agent, CSI driver, Docker secrets). |
 | `ICEBERG_LEDGER_ATTESTATION_KEYS_PREVIOUS` / `..._PREVIOUS_FILE` | unset | Keys retired from signing but still fully trusted for verification (comma-separated, or one per line in the file). Where old keys live after a rotation. |
 | `ICEBERG_LEDGER_ATTESTATION_KEYS_RETIRED` / `..._RETIRED_FILE` | unset | Keys the operator has deliberately stopped trusting (suspected compromise / policy sunset). Rows they signed verify as `retired_key`, which is a `verify_chain` violation only under enforcement. |
@@ -97,6 +97,10 @@ HMAC-SHA256; a verifier with the same key then confirms the row was written by
 a key holder and that the claim is unchanged. It does **not** prove the named
 party authorized anything: it is one shared key, and a leaked key forges
 signatures. See `governance/authorized_by_attestation.py`.
+
+**This key is for development and for ledgers that were signed with it.** With
+`FORTRESS_ENV=production` a ledger that writes starts only when it signs
+[through SIGNET](#signing-through-signet-required-in-production).
 
 - **Generate:** `openssl rand -hex 32`. One system of record, never committed,
   a **distinct key per environment** (a leaked staging key must not forge
@@ -201,12 +205,14 @@ triggers forbid rewriting a row.
 ## Local / single-machine
 
 ```
-docker-compose up -d
+docker compose up -d
 ```
 
 `docker-compose.yml` is the governed-lane stack for this kernel: `ledger`
-(Postgres) + `redis` + `ingress` (`api_server_v2.py`) + `worker`
-(`sentinel_worker.py` → `GovernanceHarness`).
+(Postgres) + `redis` + `ingress` (`api_server_v2.py`) + `signet` (the signer)
++ `worker` (`sentinel_worker.py` → `GovernanceHarness`). Before the first start
+it needs two one-off commands: [`signet-setup`](#with-the-compose-file) and
+[`ledger-bootstrap`](#provisioning-the-ledger-database).
 
 ### Upgrading to 1.2.0: new cassette and lens labels
 
@@ -376,8 +382,8 @@ for `POSTGRES_PASSWORD` and refuses. It cannot see a copy kept somewhere else.
 
 **What this stops.** Someone who takes over the worker can no longer change or
 delete a row, switch the triggers off, or change what the runtime account may do.
-**What it does not stop.** They can still add false rows, and still hold the
-signing key and the anchor file. And nobody who is the database owner, or who
+**What it does not stop.** They can still add false rows, have SIGNET sign them,
+and write the anchor file. And nobody who is the database owner, or who
 administers the database's host or Docker on it, is held back at all. See
 `docs/architecture/OUTSTANDING_SEPARATE_SIGNER_v1.md`.
 
@@ -572,22 +578,72 @@ deployments, plan table partitioning by time or `id` range before the table
 gets large enough that `verify_chain()` (a full-table recomputation) becomes
 slow.
 
-## Signing through SIGNET (optional)
+## Signing through SIGNET (required in production)
 
-By default the writer holds the key that signs the ledger, so whoever takes the writer over can sign as it. SIGNET
+With a shared key the writer holds the key that signs the ledger, so whoever takes the writer over can sign as it, and so
+can everybody who was given the key to check with. SIGNET
 (https://github.com/wking53214/SIGNET) is a separate program that holds the key instead and keeps its own log of every
 signature. `governance/signet_attestation.py` is the connection.
 
+With `FORTRESS_ENV=production`, which the image and the compose file set, a ledger that writes refuses to start any other
+way. A process that only reads may still hold an old shared key, to check a ledger that was signed with one.
+
+### With the compose file
+
+Once, before the first start. Choose the ledger's name with care: it is in every signature and cannot change later.
+
+1. `docker compose run --rm signet-setup --ledger <name>` makes the keys and the registry, and prints two settings. Put
+   both in `.env`. It is safe to run again.
+2. Take the **root key** away. It says which keys are to be believed, and SIGNET does not need it to sign. Copy it to two
+   offline places, compare each copy with the original, and only then delete it here:
+
+       docker compose run --rm -T --entrypoint cat signet-setup /var/lib/signet-root/root-1.key > root-1.key
+       docker compose run --rm --entrypoint rm signet-setup /var/lib/signet-root/root-1.key
+
+   Lose it and no key can ever be changed or revoked. Whoever has it can make every checker believe a key of theirs.
+3. `docker compose run --rm ledger-bootstrap`, then `docker compose up -d`.
+
+SIGNET runs as account 1001, in a container with no network. The worker (account 1000) reaches its socket and its registry
+and none of its keys. A command that records what a named person did runs as a third account, `operator` (1002), because
+SIGNET refuses such a signature to the worker. Always `run`, which starts a fresh container, and never `exec` into the
+worker's own, which a worker that was taken over has had time to prepare:
+
+    docker compose run --rm --no-deps --user operator worker python3 scripts/record_floor_policy.py --floor lens --level enforced --by <name>
+
+Once a day, whether SIGNET is well, and its log held against the ledger. The log first and the ledger
+second, into a new folder `compare`:
+
+    docker compose exec -T signet python3 -m signet status --config /var/lib/signet/config.json
+    docker compose exec -T signet sh -c 'cd /var/lib/signet && tar -c signatures.log*' | tar -x -C compare
+    docker compose run --rm -T --no-deps worker sh -c 'python3 scripts/export_ledger.py --out /tmp/l.json >&2 && cat /tmp/l.json' > compare/ledger.json
+    docker compose run --rm -T --entrypoint cat signet-setup /var/lib/signet-public/registry.json > compare/registry.json
+
+Then the two commands under "The comparison is the point", below, for each of the two purposes.
+
+**Back up** the volume `signet_private` (keys and log) as you would a secret, and keep a copy of every registry. Lose the
+keys and the root key is needed to name new ones. Lose the newest registry and `signet-setup` refuses to write a first one
+over it, because that would forget which keys were revoked. `docker compose down -v` deletes it.
+
+**Changing or revoking a key** is as below, and has no command of its own here yet: put the root key back beside the others
+in `signet_private`, edit SIGNET's config there, write the next registry, raise `ICEBERG_LEDGER_SIGNET_MIN_VERSION`, and take
+the root key away again.
+
+**An older `ledger_anchor` volume** is closed to the `operator` account. Open it once, with the worker stopped:
+`docker compose run --rm --no-deps worker chmod 0770 /var/lib/sentinel/anchor`.
+
+### Anywhere else, and moving a ledger that used a shared key
+
 **Before you switch.** It is one way. After the first row SIGNET signs, a row signed with the shared key is
-`UNATTESTED`, even with a correct signature. `docker-compose.yml` does not set SIGNET up: its worker still requires
-`ICEBERG_LEDGER_ATTESTATION_KEY`.
+`UNATTESTED`, even with a correct signature.
 
 1. Upgrade everybody who checks the ledger first. An older checker reports an `abv4` signature as invalid. The Rust
    verifier in STACK-Kernel does not know the form either.
 2. Run `scripts/bootstrap_ledger.py` once, with the owner login. It widens the signature column; no stored value
    changes. Without it the writer refuses to start and says so.
-3. Run SIGNET under its own account on the same machine, with three purposes in its config, each with a key of its own.
-   Each label ends with this ledger's name, the same in all:
+3. Run SIGNET under its own account on the same machine. In production the writer refuses to start where SIGNET's
+   account is its own. `scripts/setup_signet.py` makes its keys, its config and its first
+   registry (step 4), with an account number for the worker and one for people. By hand, give it three purposes in its
+   config, each with a key of its own. Each label ends with this ledger's name, the same in all:
 
    | Purpose | Label | Allowed account |
    |---|---|---|
@@ -632,8 +688,7 @@ and exits 1. Use the list all the same: one such row must not stop the compariso
 can add one. The exit code says that `verify_ledger.py` will have something to report.
 
 `NOT IN LEDGER` means a signature whose row is gone or changed. A writer that stopped between signing and saving leaves
-the same trace, so look, and then name that entry with `--explained`. `signet match-log` needs a SIGNET that has it
-(SIGNET's `claude/sentinel-connection` change or later); the version pinned in `requirements.txt` is the client only.
+the same trace, so look, and then name that entry with `--explained`.
 
 **When SIGNET is down** nothing is written and nothing else signs. The worker gives back the job it held (one of its few
 attempts is used), takes no more, and looks again every 5 seconds. A SIGNET that is frozen or has no free connection

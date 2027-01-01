@@ -56,23 +56,24 @@ holds when a part of it is hostile, which is a harder question, so the two numbe
 ## 3. Production blockers
 
 1. No review by a person outside the project.
-2. SIGNET is off by default, and was never run on a machine of its own.
+2. SIGNET was never run on a machine of its own. (It was also off by default: production requires it since
+   `APPLY_signet_required.md`.)
 3. The worker and the web entrance need accounts of their own for the signer. The code asks for it since step 2 of
-   `APPLY_link_people_settings.md`; the compose file sets up neither SIGNET nor signing at the web entrance.
+   `APPLY_link_people_settings.md`, and the compose file gives the worker, SIGNET and people's commands one each. It does not
+   set up signing at the web entrance.
 4. Nothing runs the checks on a schedule or keeps anchors somewhere else.
 5. No run with a real AI provider, real volume, or for longer than hours.
 6. The letter step is not connected to anything that sends letters.
 7. COMPLIANCE.md's legal mappings have had no lawyer's review.
 
-**For a supervised pilot:** turn SIGNET on with its own account, set `MIN_VERSION`, run `verify_ledger.py` and the comparison with
+**For a supervised pilot:** run SIGNET under its own account, as the compose file does, run `verify_ledger.py` and the comparison with
 SIGNET's log every day, copy each anchor off the machine, and have a person decide every real case without relying on this.
 
 ## 4. The owner's decisions
 
 Made on January 1, 2027. Each recommendation was attacked before it was put to the owner, and nine of the first twelve changed.
-**Built since, on `main` @ `ff524bc` (`APPLY_link_people_settings.md`): numbers 5, 6 and 10.** Number 3 is how it always
-worked. Of number 1, production refuses a SIGNET set up without its safeguards and still accepts the shared key. The others
-are decided and not built. The scores in section 1 are from before and were not taken again.
+**Built since: numbers 5, 6 and 10 (`APPLY_link_people_settings.md`), and number 1 (`APPLY_signet_required.md`).** Number 3 is
+how it always worked. The others are decided and not built. The scores in section 1 are from before and were not taken again.
 
 | | Decision | Chosen | What it does not do |
 |---|---|---|---|

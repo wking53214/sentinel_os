@@ -200,8 +200,8 @@ daemon is reaped mid-run. Restart both and re-run.
 ### "authorized_by attestation is enforced by default ... Refusing to start"
 
 Since TACK Layer 5 the ledger tags every accountable claim with an HMAC under
-the attestation key, and refuses to start without that key. Set one (a distinct key per environment, never
-committed):
+the attestation key, and refuses to start without that key. Outside production, set one (a distinct key per
+environment, never committed). In production see the next entry:
 
 ```bash
 export ICEBERG_LEDGER_ATTESTATION_KEY="$(openssl rand -hex 32)"
@@ -270,9 +270,9 @@ python3 tools/verify_receipts.py --export ledger-export.json \
 
 ## Docker issues
 
-The governed lane is `docker compose up -d` from `sentinel_os/`. It starts four
+The governed lane is `docker compose up -d` from `sentinel_os/`. It starts five
 services: `ledger` (PostgreSQL), `redis`, `ingress` (`api_server_v2.py`, port
-**8000**), and `worker`.
+**8000**), `signet` (the signer), and `worker`.
 
 ### "ICEBERG_API_KEYS ... before starting the governed lane"
 
@@ -287,19 +287,30 @@ docker compose up -d
 ### "set POSTGRES_PASSWORD" or "set ICEBERG_LEDGER_RUNTIME_PASSWORD"
 
 Neither password has a default. `docker compose up` needs both (the ledger
-database, and the restricted role the worker connects as), plus the ledger
-attestation key (see "Ledger attestation and receipts" below):
+database, and the restricted role the worker connects as), and the worker
+needs the two settings `signet-setup` prints:
 
 ```bash
 export POSTGRES_PASSWORD="choose-one"
 export ICEBERG_LEDGER_RUNTIME_PASSWORD="choose-another"
-export ICEBERG_LEDGER_ATTESTATION_KEY="$(openssl rand -hex 32)"
+docker compose run --rm signet-setup --ledger <name>   # once; then set what it prints
 docker compose run --rm ledger-bootstrap   # once
 docker compose up -d
 ```
 
 `scripts/ledger_backup_verify.sh` needs both too. `scripts/verify_ledger.py`
 needs only the second. See `sentinel_os/.env.example`.
+
+### "signs its ledger through SIGNET and no other way", or "ICEBERG_LEDGER_SIGNET_REGISTRY and ICEBERG_LEDGER_SIGNET_ROOT_KEY go together"
+
+Production does not start on a shared key. Run `signet-setup` once and put the
+two settings it prints in `.env`. See "Signing through SIGNET" in
+`sentinel_os/DEPLOYMENT.md`.
+
+### "dependency failed to start: container sentinel-signet is unhealthy"
+
+`docker compose logs signet` says why. "SIGNET is not set up" means that
+`signet-setup` was never run. Jobs the ingress took meanwhile wait in the queue.
 
 ### The worker stops with "is not ready for the runtime account" or "Cannot connect to the ledger as the runtime account"
 
@@ -333,8 +344,8 @@ postgresql`) or remap the `ledger` service's published port in
 ### A service won't start
 
 ```bash
-docker compose logs ledger       # or redis / ingress / worker
-docker compose down -v           # -v also drops the volumes
+docker compose logs ledger       # or redis / ingress / signet / worker
+docker compose down -v           # -v also drops the volumes, SIGNET's keys with them: never on a ledger you keep
 docker compose up -d
 ```
 
