@@ -14,6 +14,7 @@ import logging
 import pytest
 
 import twin_custody as tc
+from Tests.conftest import before_the_link_check
 from Tests.test_anchor_guard import _KEY, world  # noqa: F401  (fixture)
 from Tests.test_signed_decisions import _insert, _rows, harness, verify_receipts  # noqa: F401
 from canonical_fields import BINDING_ATTESTATION_RECORD_KIND
@@ -188,7 +189,8 @@ def test_a_signature_copied_from_a_real_binding_does_not_claim_a_label(world):  
     [real] = _of(run, "cassette_binding")
     copied = {**real, "cassette_version": LABEL, "cassette_hash": THEIRS}
     copied["current_hash"] = tc.recompute_current_hash(copied)
-    _insert(run, copied)
+    with before_the_link_check(run):
+        _insert(run, copied)
     assert ledger.bind_cassette_version(LABEL, MINE, MINE)["status"] == "created"
 
 

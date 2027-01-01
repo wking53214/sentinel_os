@@ -834,15 +834,15 @@ def shared_key_after_signet(row: Dict[str, Any], signet_from: Any) -> Optional[s
             f"row {signet_from}")
 
 
-def signet_row_key(row: Dict[str, Any], keys: Any) -> Optional[str]:
+def signet_row_key(row: Dict[str, Any], keys: Any, purpose: Optional[str] = None) -> Optional[str]:
     """The id of the listed SIGNET key this row's signature holds under, or
     None. A revoked key counts: what it signed is not trusted, but SIGNET was
-    signing by then."""
+    signing by then. `purpose`: as if its kind were signed for that one."""
     keyset = _as_keyset(keys)
     if keyset.signet is None or not _signed_by_signet(row.get(_SIGNATURE_FIELD)):
         return None
     try:
-        return _signet_key_of_row(row, keyset.signet, content_prehash_of(row))
+        return _signet_key_of_row(row, keyset.signet, content_prehash_of(row), purpose)
     except Exception:    # a row of any shape
         return None
 
@@ -863,7 +863,8 @@ def outdated_signature(row: Dict[str, Any], firsts: Dict[str, Any], keys: Any) -
     first signed, a SIGNET key until its successor first signed. Whoever still
     has the old key can make a signature that holds, and no honest row carries
     one: a writer does not sign with a key that was replaced, so an operator who
-    wants the old one back makes a new one. `firsts` is note_signet_key's."""
+    wants the old one back makes a new one. A key for a person's acts and one for
+    other rows replace nothing of each other. `firsts` is note_signet_key's."""
     if not firsts:
         return None
     late = shared_key_after_signet(row, min(
@@ -871,8 +872,10 @@ def outdated_signature(row: Dict[str, Any], firsts: Dict[str, Any], keys: Any) -
     key_id = _signet_key_id(row.get(_SIGNATURE_FIELD))
     if late or key_id not in firsts:
         return late
+    purpose_of = _as_keyset(keys).signet.key_purpose
     taken_over = min(((first, other) for other, first in firsts.items()
-                      if firsts[key_id] < first < row.get("id")), default=None)
+                      if firsts[key_id] < first < row.get("id") and purpose_of(other) == purpose_of(key_id)),
+                     default=None)
     return taken_over and (f"signed with SIGNET key {key_id}, which {taken_over[1]} replaced at row "
                            f"{taken_over[0]}")
 

@@ -80,10 +80,14 @@ For a `governance_decision`, `parameter_changed` is `true` or `false`, never `nu
 
 | Form | What it is |
 |---|---|
-| `abv4.<key id>.<signature>` | Ed25519 by SIGNET over the label of the purpose `sentinel-ledger-row`, then the content message. 86 characters of base64url without padding |
+| `abv4.<key id>.<signature>` | Ed25519 by SIGNET over the label of the row's purpose, then the content message. 86 characters of base64url without padding |
 | `abv3.<fingerprint>.<hex>` | HMAC over `sentinel_os.authorized_by.v3`, `0x00`, the content message |
 | `abv2.<fingerprint>.<hex>` | HMAC over `sentinel_os.authorized_by.v1`, `0x00`, the name message. **Covers the name and the place, not the content.** Written by versions before January 2027 |
 | 64 hex digits alone | As `abv2`, with no key named |
+
+**The row's purpose** is `sentinel-ledger-person` for `human_selection`, `decision_supersession`, `reviewer_revocation`,
+`floor_policy`, `contract_approval`, `anchor_reseal` and `regulatory_cassette_removed` when the registry lists a purpose, under
+any name, whose label is `sentinel-ledger-person/1 <ledger name>` and a newline. Otherwise it is `sentinel-ledger-row`. A signature by a key of the other purpose is worthless, wherever in the ledger it stands.
 
 A shared key's **fingerprint** is the first 16 hex digits of the hash of `sentinel_os.authorized_by.keyid.v1`, `0x00`, the key.
 
@@ -100,7 +104,7 @@ of Ed25519 by the root key over `signet-registry/1`, a newline, and the compact 
 | `binding_attestation` | `cassette_binding` is named and signed |
 | `evidence_attestation` | `contract_ingest`, `contract_egress`, `contract_approval`, `contract_deletion`, `regulatory_disclosure` is signed by content (`abv3`, `abv4`) |
 | row signed `abv4` | signature is `abv4` too |
-| row signed by a newer SIGNET key | signature by the one it replaced is worthless |
+| row signed by a newer SIGNET key | signature by the one of the same purpose that it replaced is worthless |
 
 ## 5. The anchor
 

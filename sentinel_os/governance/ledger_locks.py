@@ -3,7 +3,7 @@
 Each question is answered with a list of the facts that failed (empty means
 proven):
 
-* ``lock_problems``: are the three append-only triggers on
+* ``lock_problems``: are the three append-only triggers and the link check on
   ``public.ledger_entries``, switched on, unconditional, and pointing at
   functions whose text is the text ``ledger_immutability.sql`` ships?
 * ``account_problems``: can the connected account, or any account it can act
@@ -23,19 +23,23 @@ from typing import Any, Dict, List, Optional
 IMMUTABILITY_SQL = Path(__file__).resolve().parent.parent / "ledger_immutability.sql"
 
 # trigger name -> (function it must call, pg_trigger.tgtype it must have).
-# tgtype is a bit set: 1 row level, 2 before, 8 delete, 16 update, 32 truncate.
+# tgtype is a bit set: 1 row level, 2 before, 4 insert, 8 delete, 16 update, 32 truncate.
 LOCKS = {
     "prevent_ledger_update": ("block_ledger_update", 1 | 2 | 16),
     "prevent_ledger_delete": ("block_ledger_delete", 1 | 2 | 8),
     "prevent_ledger_truncate": ("block_ledger_truncate", 2 | 32),
+    "check_ledger_link": ("check_ledger_link", 1 | 2 | 4),
 }
+
+#: Without it a session could change what the names in the link check mean.
+LINK_SETTINGS = ["search_path=pg_catalog, pg_temp"]
 
 _FUNCTION = re.compile(
     r"CREATE OR REPLACE FUNCTION (\w+)\(\)\s*RETURNS TRIGGER AS \$\$(.*?)\$\$", re.S)
 
 HOW_TO_RESTORE = (
     "Find out why first: while a lock was open, rows could be changed. Then, as "
-    "the table owner, apply ledger_immutability.sql, which re-creates all three, "
+    "the table owner, apply ledger_immutability.sql, which re-creates them all, "
     "and run scripts/verify_ledger.py")
 
 
@@ -46,7 +50,7 @@ def shipped_function_bodies(sql_path: Path = IMMUTABILITY_SQL) -> Dict[str, str]
 
 def lock_problems(cursor: Any, only_installed: bool = False,
                   bodies: Optional[Dict[str, str]] = None) -> List[str]:
-    """Every reason the three locks are not proven to block edits.
+    """Every reason the locks are not proven to block edits and rows out of place.
 
     ``only_installed`` leaves out locks that are absent, for the start-up step
     that is about to install them.
@@ -65,7 +69,7 @@ def lock_problems(cursor: Any, only_installed: bool = False,
     cursor.execute("""
         SELECT t.tgname, t.tgenabled::text, t.tgtype::int, t.tgqual IS NOT NULL,
                cardinality(t.tgattr::int2[]) > 0,
-               fn.nspname, p.proname, p.prosrc
+               fn.nspname, p.proname, p.prosrc, p.proconfig
         FROM pg_catalog.pg_trigger t
         JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
         JOIN pg_catalog.pg_namespace fn ON fn.oid = p.pronamespace
@@ -77,7 +81,7 @@ def lock_problems(cursor: Any, only_installed: bool = False,
             if not only_installed:
                 out.append(f"{name} is missing from public.ledger_entries")
             continue
-        enabled, found_type, has_when, has_columns, schema, proname, source = installed[name]
+        enabled, found_type, has_when, has_columns, schema, proname, source, settings = installed[name]
         if enabled not in ("O", "A"):
             out.append(f"{name} is switched off")
         if found_type != tgtype:
@@ -89,6 +93,9 @@ def lock_problems(cursor: Any, only_installed: bool = False,
         elif source.replace("\r\n", "\n") != bodies.get(function):
             out.append(f"the text of {function}, which {name} calls, is not the "
                        f"text in ledger_immutability.sql")
+        elif name == "check_ledger_link" and settings != LINK_SETTINGS:
+            out.append(f"{function}, which {name} calls, does not have the fixed search path "
+                       f"ledger_immutability.sql gives it")
     return out
 
 

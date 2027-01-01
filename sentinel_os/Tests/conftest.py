@@ -1,6 +1,7 @@
 import sys
 import os
 import secrets
+from contextlib import contextmanager
 
 import pytest
 
@@ -119,3 +120,14 @@ def test_cassette():
     """
     from cassettes.ivr_cassette import IvrCassette
     return IvrCassette()
+
+
+@contextmanager
+def before_the_link_check(run):
+    """For a test about what the readers and checkers do with a row out of place. The database refuses one now
+    (check_ledger_link); a ledger from before that, or its owner, may still hold one. `run` runs SQL as the owner."""
+    run("ALTER TABLE ledger_entries DISABLE TRIGGER check_ledger_link")
+    try:
+        yield
+    finally:
+        run("ALTER TABLE ledger_entries ENABLE TRIGGER check_ledger_link")

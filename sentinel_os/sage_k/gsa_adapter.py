@@ -60,6 +60,8 @@ from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any, Callable, Dict, List, Mapping, Optional, Protocol
 
+from startup_settings import check_profile
+
 __all__ = [
     "GsaContextEnvelope",
     "ComposableLegoModule",
@@ -146,6 +148,7 @@ class GsaUniversalAdapter:
             # No default key: the key comes from the caller or from GSA_CHAIN_KEY. A production
             # profile (FORTRESS_ENV=production) refuses to build an unkeyed adapter, because an
             # unkeyed chain can be forged by whoever sends the envelope.
+            check_profile()
             env_key = os.getenv("GSA_CHAIN_KEY")
             if env_key:
                 chain_key = env_key.encode("utf-8")

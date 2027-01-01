@@ -21,7 +21,7 @@ import psycopg2
 import pytest
 
 import twin_custody as tc
-from Tests.conftest import PG_CONFIG
+from Tests.conftest import PG_CONFIG, before_the_link_check
 from Tests.test_anchor_guard import _KEY, world  # noqa: F401  (fixture)
 from Tests.test_contract_attestation import _contract, _seed_two_counterparties
 from Tests.test_contract_retention import _contract as _retention_contract
@@ -211,7 +211,8 @@ def test_a_deletion_signed_for_other_content_does_not_count(world):  # noqa: F81
     real = _rows(run)[-1]
     moved = {**real, "data": {**real["data"], "ingest_id": "ING-1"}}
     moved["current_hash"] = tc.recompute_current_hash(moved)
-    _insert_as_the_writer(open_ledger.dbname, moved)
+    with before_the_link_check(run):
+        _insert_as_the_writer(open_ledger.dbname, moved)
     findings = sweep(ledger, _retention_contract(max_days=90), now=NOW)
     assert {f.ingest_id: f.status for f in findings} == {"ING-1": "overdue", "ING-2": "deleted_on_time"}
 
@@ -233,9 +234,10 @@ def test_copying_a_real_grant_does_not_undo_its_revocation(world):  # noqa: F811
     assert _may_leave(ledger)
     _grant(ledger, "revoked")
     assert not _may_leave(ledger)
-    with pytest.raises(psycopg2.errors.UniqueViolation):
-        _insert_as_the_writer(open_ledger.dbname, granted)
-    _insert_as_the_writer(open_ledger.dbname, {**granted, "current_hash": "f" * 64})  # a false hash
+    with before_the_link_check(run):
+        with pytest.raises(psycopg2.errors.UniqueViolation):
+            _insert_as_the_writer(open_ledger.dbname, granted)
+        _insert_as_the_writer(open_ledger.dbname, {**granted, "current_hash": "f" * 64})  # a false hash
     assert not _may_leave(ledger)
 
 
@@ -394,9 +396,11 @@ def test_a_row_placed_before_a_real_one_does_not_make_the_real_one_a_copy(world,
     run("UPDATE ledger_entries SET id = id + 100 WHERE id = %s", revoked["id"])
     run("ALTER TABLE ledger_entries ENABLE TRIGGER USER")
     run("SELECT setval(pg_get_serial_sequence('ledger_entries', 'id'), %s)", revoked["id"] - 1)
-    early = _insert_as_the_writer(open_ledger.dbname, {
-        **revoked, "data": {**revoked["data"], "state": "granted"}, "current_hash": "f" * 64})
+    with before_the_link_check(run):
+        early = _insert_as_the_writer(open_ledger.dbname, {
+            **revoked, "data": {**revoked["data"], "state": "granted"}, "current_hash": "f" * 64})
     assert early < revoked["id"] + 100
+    run("SELECT setval(pg_get_serial_sequence('ledger_entries', 'id'), %s)", revoked["id"] + 100)
     assert not _may_leave(ledger)
     assert [r["data"]["state"] for r in ledger.get_contract_rows(WHO)
             if r["record_kind"] == "contract_approval"] == ["granted", "revoked"]

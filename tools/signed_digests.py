@@ -10,6 +10,10 @@ the exact bytes that were signed and the row's id.
         --signet-registry registry.json --signet-root-key <64 hex> > list.txt
     signet match-log --log signatures.log --purpose sentinel-ledger-row --list list.txt
 
+Where the registry has a purpose of its own for what a person did, run both
+commands again with `--purpose sentinel-ledger-person`. A list holds the rows of
+one purpose, and stderr says how many rows the other has.
+
 Copy SIGNET's log first and export the ledger second. A signature whose row
 was removed or rewritten, a row SIGNET never signed, and rows in another order
 each come out by name. That is how a ledger that was rebuilt and signed again
@@ -66,6 +70,7 @@ def main(argv=None) -> int:
     ap.add_argument("--export", required=True, help="ledger export JSON (scripts/export_ledger.py)")
     ap.add_argument("--signet-registry", help="SIGNET's signed registry file")
     ap.add_argument("--signet-root-key", help="SIGNET's root public key, 64 hex, from outside that file")
+    ap.add_argument("--purpose", help="list the rows signed for this purpose (default: the ordinary rows)")
     args = ap.parse_args(argv)
     for name, given in ((ENV_REGISTRY, args.signet_registry), (ENV_ROOT_KEY, args.signet_root_key)):
         if given:
@@ -76,11 +81,19 @@ def main(argv=None) -> int:
             raise ValueError("no registry given: --signet-registry and --signet-root-key")
         rows = load_export(args.export)
         held = [row for row in rows if _signet_signed(row, verifier)]
-        lines = [f"{digest} {row_id}\n" for digest, row_id in digests(held, verifier.row_label)]
+        purpose = args.purpose or verifier.row_purpose
+        if purpose not in (verifier.row_purpose, verifier.person_purpose):
+            raise ValueError(f"no row of this ledger is signed for {purpose!r}")
+        mine = [row for row in held if verifier.purpose_of(row.get("record_kind")) == purpose]
+        lines = [f"{digest} {row_id}\n" for digest, row_id in digests(mine, verifier.registry.purposes[purpose])]
     except (RuntimeError, ValueError, OSError) as exc:
         print(f"cannot list the signed rows: {exc}", file=sys.stderr)
         return 2
     sys.stdout.writelines(lines)
+    if len(mine) < len(held):
+        other = verifier.person_purpose if purpose == verifier.row_purpose else verifier.row_purpose
+        print(f"{len(held) - len(mine)} row(s) are signed for {other}: list them with --purpose {other}",
+              file=sys.stderr)
     listed = {row["id"] for row in held}
     left_out = [row["id"] for row in rows
                 if att.signed_by_signet(row.get(att.SIGNATURE_FIELD)) and row["id"] not in listed]

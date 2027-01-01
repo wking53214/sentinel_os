@@ -34,6 +34,8 @@ from collections import deque
 from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List
 
+from startup_settings import check_profile
+
 from .gsa_adapter import GsaContextEnvelope
 
 __all__ = ["Payload", "Fortress", "set_global_seed", "safe_stdev", "audit_append"]
@@ -76,6 +78,7 @@ _AUDIT_LOG_PATH: str = os.getenv("FORTRESS_AUDIT_LOG", "fortress_audit.log")
 _PUBLISHED_DEFAULT_KEY = "development-key"
 _CONFIGURED_AUDIT_KEY = os.getenv("FORTRESS_AUDIT_KEY")
 
+check_profile()
 if os.getenv("FORTRESS_ENV") == "production" and (
     not _CONFIGURED_AUDIT_KEY or _CONFIGURED_AUDIT_KEY == _PUBLISHED_DEFAULT_KEY
 ):

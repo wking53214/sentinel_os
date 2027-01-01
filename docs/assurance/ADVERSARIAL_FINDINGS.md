@@ -18,7 +18,7 @@ decision). What the later passes found in the corrections themselves, and in cod
 | EV-7 | Medium | R | False floor, revocation, checkpoint, override and lens rows were acted on. A false "report" row switched an enforced floor off | Fixed |
 | EV-8 | Medium | R | One malformed precedent row stopped every later decision of that lender. A well-formed one had its false head sealed into real decisions | Fixed |
 | EV-3 | Medium | none needed | A contract report read the oldest 5,000 rows and did not say so. A missed deletion after that was not reported | Fixed |
-| EV-4 | High | R | A transaction held open with an inserted row breaks the link of the honest row after it, for good | **Owner.** Needs a trigger that checks the link at insert |
+| EV-4 | High | R | A transaction held open with an inserted row breaks the link of the honest row after it, for good | Fixed since: the database checks the link, under the append lock (`APPLY_link_people_settings.md`). A held lock still stops writing |
 | EV-5 | Medium | R | One deeply nested row crashed the customer-side verifier | Fixed |
 | EV-6, X8 | Medium | R, O | The verifiers disagreed about a filled column that a kind does not hash: one said clean, one said tampered | Fixed: one function rebuilds the row for all |
 | EV-9 | Low | R | A nameless legacy row can hold a future `call_sid` | Documented |
@@ -27,7 +27,7 @@ decision). What the later passes found in the corrections themselves, and in cod
 | S3 | High | Q | Revoking a SIGNET key moved the point from which the old shared key stops counting, so forged rows counted | Fixed |
 | S4 | Medium | Q | A replaced SIGNET key could still sign rows that counted | Fixed from the next key's first row on |
 | S5 | Medium | F | A frozen or crowded SIGNET accepted connections, the worker took it for healthy, and jobs went to dead letter | Fixed |
-| S6 | Medium | Registry file | An older registry put back un-revoked a key | Reduced: refused by a running process. **Owner**: require `MIN_VERSION` in production |
+| S6 | Medium | Registry file | An older registry put back un-revoked a key | Reduced: refused by a running process. `MIN_VERSION` is required in production since `APPLY_link_people_settings.md` |
 | S7 | Medium | W with O | Unsigned rows at the end can be removed and the anchor sealed again: every check passes | **Owner**: keep each sealed anchor elsewhere |
 | S8 | Low | W | An anchor over 0 rows was accepted and protected nothing | Fixed |
 | S9, X3 | Medium | F | Time limits were per read. One byte a second held the ledger's lock for as long as the sender liked | Fixed: one limit for each call |

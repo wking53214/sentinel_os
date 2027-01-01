@@ -255,7 +255,7 @@ Added 2026-12-31. This document was written without mention of SIGNET, the separ
 |---|---|
 | The key is out of the writer (7) | Yes |
 | Key pair, `abv4`, ledger name under the signature (7) | Yes. The ledger's name is in the label in front of what is signed |
-| Who may ask, for which kinds (4.2, 5) | In part. By account and purpose. **Not by record kind:** a worker can still ask for a signature on an approval |
+| Who may ask, for which kinds (4.2, 5) | In part. By account and purpose. What a person did has a purpose of its own, which the worker's account is not given (`APPLY_link_people_settings.md`). SIGNET does not read the row, so it does not refuse by kind: a row signed for the wrong purpose is refused by every checker |
 | Signs only what extends its own head (`NOT_HEAD`) (4.2) | **No.** SIGNET does not read the ledger |
 | A rewrite is detected (4.3) | Yes, by comparing SIGNET's log with the ledger (`tools/signed_digests.py`, `signet match-log`), when somebody runs it. Not within a timer interval |
 | Rows nobody signs are accounted for (4.3) | **No** |

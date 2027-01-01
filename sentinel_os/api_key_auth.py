@@ -14,6 +14,8 @@ from typing import Optional, Dict
 from datetime import datetime, timezone
 from fastapi import HTTPException, Header, Request
 
+from startup_settings import check_profile
+
 class APIKeyManager:
     """Manage API keys"""
     
@@ -25,6 +27,7 @@ class APIKeyManager:
         """Load API keys from environment variables"""
         
         # Format: ICEBERG_API_KEYS=key1:name1,key2:name2
+        check_profile()
         keys_env = os.getenv("ICEBERG_API_KEYS", "")
         
         if not keys_env:

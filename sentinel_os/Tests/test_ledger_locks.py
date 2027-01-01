@@ -129,7 +129,7 @@ def test_locks_on_a_look_alike_table_do_not_count(db):
     run("CREATE TABLE other.ledger_entries (id int)")
     for lock, (function, _) in LOCKS.items():
         run(f"DROP TRIGGER {lock} ON public.ledger_entries")
-        event = lock.rsplit("_", 1)[1]
+        event = "insert" if lock == "check_ledger_link" else lock.rsplit("_", 1)[1]
         scope = "STATEMENT" if event == "truncate" else "ROW"
         run(f"CREATE TRIGGER {lock} BEFORE {event} ON other.ledger_entries "
             f"FOR EACH {scope} EXECUTE FUNCTION {function}()")

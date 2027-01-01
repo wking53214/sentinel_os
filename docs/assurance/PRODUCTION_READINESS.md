@@ -49,7 +49,7 @@ holds when a part of it is hostile, which is a harder question, so the two numbe
 |---|---|---|
 | 1 | Any false record can be signed, approvals and overrides included. SIGNET records it and does not judge it | Whoever takes over the writer |
 | 2 | Ledger, anchor and signer log set back together pass every check | Whoever runs the machine or its backups |
-| 3 | Writing can be stopped: by holding the lock, or by a row that breaks the next link, which then stays as a finding for good | Anybody with the worker's database login |
+| 3 | Writing can be stopped by holding the lock, or by changing the login's own password or settings until the owner sets them back. A junk row with a right link and a wrong hash can be added, and then stays as a finding for good | Anybody with the worker's database login |
 | 4 | With the shared key, whoever can check can also forge | Everybody given the key |
 | 5 | Harm events without a name, shadow runs and scores without a name, and observed events are not signed | Anybody with the worker's database login |
 
@@ -57,7 +57,8 @@ holds when a part of it is hostile, which is a harder question, so the two numbe
 
 1. No review by a person outside the project.
 2. SIGNET is off by default, and was never run on a machine of its own.
-3. Worker and web entrance share one signing account, so the worker can sign for a person.
+3. The worker and the web entrance need accounts of their own for the signer. The code asks for it since step 2 of
+   `APPLY_link_people_settings.md`; the compose file sets up neither SIGNET nor signing at the web entrance.
 4. Nothing runs the checks on a schedule or keeps anchors somewhere else.
 5. No run with a real AI provider, real volume, or for longer than hours.
 6. The letter step is not connected to anything that sends letters.
@@ -69,7 +70,9 @@ SIGNET's log every day, copy each anchor off the machine, and have a person deci
 ## 4. The owner's decisions
 
 Made on January 1, 2027. Each recommendation was attacked before it was put to the owner, and nine of the first twelve changed.
-**Decided is not built: nothing in this table is in this release, except number 3, which is how it works now.**
+**Built since, on `main` @ `ff524bc` (`APPLY_link_people_settings.md`): numbers 5, 6 and 10.** Number 3 is how it always
+worked. Of number 1, production refuses a SIGNET set up without its safeguards and still accepts the shared key. The others
+are decided and not built. The scores in section 1 are from before and were not taken again.
 
 | | Decision | Chosen | What it does not do |
 |---|---|---|---|
