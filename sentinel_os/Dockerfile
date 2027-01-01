@@ -15,8 +15,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl git \
 # built image was missing fastapi, anthropic, psycopg2-binary, pydantic,
 # uvicorn, and python-dotenv, so it would fail on import as soon as it
 # started. requirements.txt already includes numpy and pytest.
-COPY requirements.txt /app/requirements.txt
-RUN pip install --no-cache-dir -r requirements.txt
+COPY requirements.txt requirements-connections.txt /app/
+# The second line installs the optional connections (docs/CONNECTIONS.md), each off until configured.
+RUN pip install --no-cache-dir -r requirements.txt \
+    && pip install --no-cache-dir --no-deps -r requirements-connections.txt
 
 # Copy code
 COPY . /app
