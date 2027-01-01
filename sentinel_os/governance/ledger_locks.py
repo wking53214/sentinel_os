@@ -1,6 +1,6 @@
 """Proof, read from the database's own catalogs, that the ledger is append-only.
 
-Two questions, each answered with a list of the facts that failed (empty means
+Each question is answered with a list of the facts that failed (empty means
 proven):
 
 * ``lock_problems``: are the three append-only triggers on
@@ -8,8 +8,10 @@ proven):
   functions whose text is the text ``ledger_immutability.sql`` ships?
 * ``account_problems``: can the connected account, or any account it can act
   as, change the ledger, its triggers or its accounts?
+* ``reader_problems``: the same, and can it add a row? Asked of an account that
+  only reads (the twin shipper's).
 
-The ledger asks both at start-up and in ``verify_chain``. They describe the
+The ledger asks the first two at start-up and in ``verify_chain``. They describe the
 moment they are asked, not the time between two asks, and they say nothing
 about any account other than the one connected.
 """
@@ -157,4 +159,27 @@ def account_problems(cursor: Any, account: Optional[str] = None) -> List[str]:
                    for fact in facts)
         if is_self and superuser:
             return out  # a superuser is a member of everything
+    return out
+
+
+def reader_problems(cursor: Any, account: Optional[str] = None) -> List[str]:
+    """Every reason the account can do more to the ledger than read it. Adding a
+    row counts: the hash chain is unkeyed, so an account that can insert can add
+    a false record that links."""
+    out = account_problems(cursor, account)
+    cursor.execute("""
+        SELECT r.rolname, r.rolname = a.account,
+               has_any_column_privilege(r.oid, c.oid, 'INSERT'),
+               s.oid IS NOT NULL AND has_sequence_privilege(r.oid, s.oid, 'USAGE, UPDATE')
+        FROM (SELECT COALESCE(%s::name, current_user) AS account) a
+        JOIN pg_catalog.pg_roles r ON pg_has_role(a.account, r.oid, 'MEMBER')
+        JOIN pg_catalog.pg_class c ON c.oid = to_regclass('public.ledger_entries')
+        LEFT JOIN pg_catalog.pg_class s ON s.oid = to_regclass('public.ledger_entries_id_seq')
+        ORDER BY r.rolname <> a.account, r.rolname
+    """, (account,))
+    for name, is_self, insert, number in cursor.fetchall():
+        for held, fact in ((insert, "allowed to add rows to ledger_entries"),
+                           (number, "allowed to use the sequence that numbers the rows")):
+            if held:
+                out.append(fact if is_self else f"a member of {name}, which is {fact}")
     return out

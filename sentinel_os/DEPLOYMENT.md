@@ -9,7 +9,8 @@
 | `POSTGRES_DB` | `iceberg` | |
 | `POSTGRES_USER` | `iceberg` | The database **owner**. Read by `scripts/bootstrap_ledger.py` (see [Provisioning the ledger database](#provisioning-the-ledger-database)), `scripts/ledger_backup_verify.sh` and `obligation_sweep.py`. The worker, the twin shipper and the other ledger commands never use it. |
 | `POSTGRES_PASSWORD` | none | The owner's password, needed by the same three programs and by the database container. Never give it to the worker: with `FORTRESS_ENV=production` the ledger refuses to open in a process where it is set. Outside production, a program that passes an owner login to `PostgreSQLLedger` itself still sets the database up in-process (the tests do, and so does GSA-815). |
-| `ICEBERG_LEDGER_RUNTIME_PASSWORD` | none (required) | Password of the restricted runtime role, the one login the worker, the human-review routes, the shipper and the operator commands use. The role name comes from `ICEBERG_LEDGER_RUNTIME_USER`, which has no default in the ledger and is required (docker-compose sets `ledger_reader`; `scripts/verify_ledger.py` defaults to it). Nothing that opens the ledger starts without it |
+| `ICEBERG_LEDGER_RUNTIME_PASSWORD` | none (required) | Password of the restricted runtime role, the one login the worker, the human-review routes and the operator commands use. The role name comes from `ICEBERG_LEDGER_RUNTIME_USER`, which has no default in the ledger and is required (docker-compose sets `ledger_reader`; `scripts/verify_ledger.py` defaults to it). Nothing that opens the ledger starts without it |
+| `ICEBERG_LEDGER_READONLY_USER` / `ICEBERG_LEDGER_READONLY_PASSWORD` | `ledger_readonly` / none | The read-only account: SELECT on the ledger and nothing else. `scripts/bootstrap_ledger.py` makes it when the password is set. **The twin shipper requires it** where `POSTGRES_HOST` is set, never falls back to another login, and refuses any login that could do more than read. Give the customer's detector this account too (`--feed-dsn`), not `ledger_reader`, which can add rows. |
 | `FORTRESS_AUDIT_KEY` | unset | Secret that signs the `sage_k` audit log (`FORTRESS_AUDIT_LOG`). Unset → a random key held only by that process, with a warning, so the log cannot be verified after a restart. The literal `development-key` is a published value: warned about everywhere, refused in production. A record that cannot be written to `FORTRESS_AUDIT_LOG` raises `RuntimeError` and stops the cycle; it is never dropped silently. |
 | `FORTRESS_ENV` | unset | Set to exactly `production` to make `sage_k` refuse to import without a unique `FORTRESS_AUDIT_KEY`, `GsaUniversalAdapter` refuse to start without a GSA chain key, `api_key_auth` (imported by the ingress, `api_server_v2.py`) refuse to start without `ICEBERG_API_KEYS` instead of generating a development key, and the ledger (`PostgreSQLLedger`) refuse to start without `ICEBERG_LEDGER_ANCHOR_PATH` and refuse to start with either developer-only override set (`ICEBERG_LEDGER_CONSERVATION_DEV_OVERRIDE`, `ICEBERG_LEDGER_ATTESTATION_DEV_OVERRIDE`). The Docker image sets it to `production`, and the compose file states it for the ingress and the worker. Any other program run from the image (an audit script, say) is a production profile too and needs the anchor path. |
 | `GSA_CHAIN_KEY` | unset | Secret that HMAC-signs the `sage_k` GSA hash chain when no `chain_key` is passed to `GsaUniversalAdapter`. Unset outside production: the chain is unkeyed and a sender can forge it. Required in production. Use a distinct key per environment. |
@@ -270,12 +271,15 @@ variables above. CI installs PostgreSQL natively on the runner (so
 
 ### Provisioning the ledger database
 
-Two logins, two jobs:
+Three logins, three jobs:
 
 - **The owner** creates the table, the append-only triggers and the restricted
   account. It can also undo all of them, so it is used for that and nothing else.
 - **The runtime account** (`ICEBERG_LEDGER_RUNTIME_USER`, `ledger_reader` in
   docker-compose) reads and adds rows. The worker holds only this one.
+- **The read-only account** (`ICEBERG_LEDGER_READONLY_USER`, `ledger_readonly`)
+  reads, and cannot add a row. The twin shipper and the customer's detector use
+  it. The bootstrap makes it when `ICEBERG_LEDGER_READONLY_PASSWORD` is set.
 
 A person, or a deploy pipeline, provisions once. Nothing does it for you:
 

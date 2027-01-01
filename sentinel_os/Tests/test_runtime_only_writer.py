@@ -551,8 +551,10 @@ def test_the_twin_shipper_never_takes_the_owner_login(db, monkeypatch):
     monkeypatch.setenv("POSTGRES_DB", db[0])
     monkeypatch.setenv("POSTGRES_USER", PG_CONFIG["user"])
     monkeypatch.setenv("POSTGRES_PASSWORD", PG_CONFIG["password"])
+    monkeypatch.setenv("ICEBERG_LEDGER_READONLY_PASSWORD", "ro-pw")
+    assert _bootstrap(db[0])[0].returncode == 0
     conn = twin_shipper._ledger_conn()
     cur = conn.cursor()
     cur.execute("SELECT current_user, COUNT(*) FROM ledger_entries")
-    assert cur.fetchone()[0] == os.environ["ICEBERG_LEDGER_RUNTIME_USER"]
+    assert cur.fetchone()[0] == "ledger_readonly"
     conn.close()

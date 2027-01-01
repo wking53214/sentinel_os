@@ -33,10 +33,10 @@ import os
 import time
 from typing import Any, Dict, List
 
-import psycopg2
 import psycopg2.extras
 import redis
 
+from governance import readonly_account
 from queue_schema import TransmissionQueue
 from twin_custody import SHIPPED_COLUMNS, canonical_json, domain_from_cassette_version, seal
 
@@ -57,17 +57,23 @@ def load_targets(path: str) -> List[Dict[str, Any]]:
 
 def _ledger_conn():
     # Runs as the Sentinel service identity. Peer-auth socket by default, or
-    # the restricted runtime account when a host is set: it only reads, so it
-    # never takes the owner login (POSTGRES_USER / POSTGRES_PASSWORD).
+    # the read-only account when a host is set. It only reads, so it takes
+    # neither the owner login nor the runtime account, which can add rows, and
+    # refuses a login that could do more than read.
     if os.environ.get("POSTGRES_HOST"):
-        return psycopg2.connect(
+        if not os.environ.get(readonly_account.ENV_PASSWORD):
+            raise RuntimeError(
+                f"{readonly_account.ENV_PASSWORD} is not set. The twin shipper reads the "
+                f"ledger as the read-only account, which scripts/bootstrap_ledger.py creates; "
+                f"it does not fall back to an account that can write.")
+        return readonly_account.connect(
             host=os.environ["POSTGRES_HOST"],
             port=int(os.environ.get("POSTGRES_PORT", "5432")),
             dbname=os.environ.get("POSTGRES_DB", "iceberg"),
-            user=os.environ.get("ICEBERG_LEDGER_RUNTIME_USER") or "ledger_reader",
-            password=os.environ.get("ICEBERG_LEDGER_RUNTIME_PASSWORD", ""),
+            user=readonly_account.account_name(),
+            password=os.environ[readonly_account.ENV_PASSWORD],
         )
-    return psycopg2.connect(dbname=os.environ.get("POSTGRES_DB", "iceberg"))
+    return readonly_account.connect(dbname=os.environ.get("POSTGRES_DB", "iceberg"))
 
 
 def _row_plaintext(row: Dict[str, Any]) -> bytes:

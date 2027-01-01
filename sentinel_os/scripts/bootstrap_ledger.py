@@ -2,8 +2,10 @@
 """Set a ledger database up for the restricted runtime account, then exit.
 
 Thin CLI over `PostgreSQLLedger.provision()`: schema and migrations, the
-append-only triggers, the runtime account's grants and its password. It ends by
-connecting as that account to prove a writer would start. It is the only step that needs the database owner's login, so it is the only process that
+append-only triggers, the runtime account's grants and its password, and, when
+ICEBERG_LEDGER_READONLY_PASSWORD is set, the read-only account the twin shipper
+uses (ICEBERG_LEDGER_READONLY_USER, ledger_readonly by default). It ends by
+connecting as the runtime account to prove a writer would start. It is the only step that needs the database owner's login, so it is the only process that
 gets it. A person or a deploy pipeline runs it, before the first start and
 before the first start of a new version. No writer runs it, and a writer that
 finds the database not ready stops and says so.
@@ -70,7 +72,7 @@ _STATE = """
            || CASE WHEN a.grantee = 0 THEN 'everyone' ELSE a.grantee::regrole::text END
       FROM pg_namespace n, aclexplode(n.nspacl) a WHERE n.nspname = 'public'
     UNION ALL
-    SELECT 'account ' || rolname FROM pg_roles WHERE rolname IN ('ledger_reader', %s)
+    SELECT 'account ' || rolname FROM pg_roles WHERE rolname = ANY(%s)
 """
 
 # What this step did not create and does not judge: a person should know it.
@@ -111,12 +113,12 @@ def _review(target):
         conn.close()
 
 
-def _state(target, runtime_user):
+def _state(target, accounts):
     import psycopg2
     conn = psycopg2.connect(options="-c search_path=pg_catalog", **target)
     try:
         cur = conn.cursor()
-        cur.execute(_STATE, (runtime_user,))
+        cur.execute(_STATE, (["ledger_reader", *accounts],))
         found = {row[0] for row in cur.fetchall()}
         cur.execute("SELECT current_user, current_setting('server_version')")
         return found, cur.fetchone()
@@ -138,9 +140,13 @@ def main(argv=None) -> int:
                  f"signing key never share a process; unset it and run this again")
 
     from governance.ledger_locks import IMMUTABILITY_SQL
+    from governance import readonly_account
     from governance.ledger_postgres import PostgreSQLLedger
 
     runtime_user = os.environ["ICEBERG_LEDGER_RUNTIME_USER"]
+    readonly_user = readonly_account.account_name()
+    readonly_password = os.environ.get(readonly_account.ENV_PASSWORD)
+    accounts = [runtime_user, readonly_user]
     target = dict(host=os.environ.get("POSTGRES_HOST", "localhost"),
                   port=int(os.environ.get("POSTGRES_PORT", "5432")),
                   dbname=args.db or os.environ.get("POSTGRES_DB", "iceberg"),
@@ -150,20 +156,27 @@ def main(argv=None) -> int:
               "at": dt.datetime.now(dt.timezone.utc).isoformat(),
               "server": f"{target['host']}:{target['port']}", "database": target["dbname"],
               "runtime_account": runtime_user,
+              "readonly_account": readonly_user if readonly_password else
+              f"not set up: {readonly_account.ENV_PASSWORD} is not set",
               "immutability_sql_sha256": hashlib.sha256(IMMUTABILITY_SQL.read_bytes()).hexdigest()}
     before = None
     try:
-        before, (record["run_as"], record["server_version"]) = _state(target, runtime_user)
+        before, (record["run_as"], record["server_version"]) = _state(target, accounts)
         PostgreSQLLedger.provision(
             runtime_user=runtime_user,
             runtime_password=os.environ["ICEBERG_LEDGER_RUNTIME_PASSWORD"], **target)
-        after, _ = _state(target, runtime_user)
+        if readonly_password:
+            readonly_account.provision(
+                readonly_user=readonly_user, readonly_password=readonly_password,
+                runtime_user=runtime_user,
+                runtime_password=os.environ["ICEBERG_LEDGER_RUNTIME_PASSWORD"], **target)
+        after, _ = _state(target, accounts)
         review = _review(target)
     except Exception as exc:  # reported, never half-silent: the exit code says it
         record.update(result="refused", reason=f"{type(exc).__name__}: {exc}".strip())
         if before is not None:  # a refusal can come after a change
             try:
-                after, _ = _state(target, runtime_user)
+                after, _ = _state(target, accounts)
                 record.update(added=sorted(after - before), removed=sorted(before - after))
             except Exception as again:  # noqa: BLE001 -- the first reason stands
                 record["changes"] = f"not known ({type(again).__name__})"

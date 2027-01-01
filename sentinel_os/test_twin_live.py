@@ -50,18 +50,14 @@ os.environ.setdefault("TWIN_RECEIVER_REGISTRATION_SECRET", secrets.token_hex(32)
 REPO = os.path.dirname(os.path.abspath(__file__))
 PY = "python3"
 ICEBERG_DSN = dict(host="localhost", dbname="iceberg", user="iceberg", password="iceberg")
+# The account the shipper and the detector's feed read as. seed_ledger_rows
+# provisions it, with this run's own password.
+READONLY = dict(readonly_user="ledger_readonly", readonly_password=secrets.token_hex(16))
+
+
 def _feed_dsn() -> str:
-    """ledger_reader's password is set once per pytest session by the root
-    conftest.py fixture (_ensure_default_ledger_runtime_role), which every
-    test in the repo shares -- reading it here at call time (not as a
-    module-level constant, which would freeze it at import time before that
-    fixture has run) keeps this suite and the rest of the repo agreeing on
-    ledger_reader's actual current password instead of each hardcoding its
-    own and silently drifting apart when both run in one pytest session.
-    The literal fallback only matters for a standalone run of this file
-    where conftest.py's fixture didn't get a chance to run first."""
-    password = os.environ.get("ICEBERG_LEDGER_RUNTIME_PASSWORD", "reader_hashfeed")
-    return f"host=localhost port=5432 dbname=iceberg user=ledger_reader password={password}"
+    return (f"host=localhost port=5432 dbname=iceberg user={READONLY['readonly_user']} "
+            f"password={READONLY['readonly_password']}")
 REDIS_URL = "redis://localhost:6379/0"
 
 
@@ -274,8 +270,12 @@ def _iceberg_admin():
 def seed_ledger_rows(n: int, sid_prefix: str) -> List[Dict[str, Any]]:
     """Append n well-formed, hash-chained base rows to the REAL ledger via the
     shipped ledger append path, so every seeded row is a genuine chain link."""
+    from governance import readonly_account
     from governance.ledger_postgres import PostgreSQLLedger
     ledger = PostgreSQLLedger(**ICEBERG_DSN)
+    readonly_account.provision(runtime_user=os.environ["ICEBERG_LEDGER_RUNTIME_USER"],
+                               runtime_password=os.environ["ICEBERG_LEDGER_RUNTIME_PASSWORD"],
+                               **READONLY, **ICEBERG_DSN)
     sids = []
     for i in range(n):
         sid = f"{sid_prefix}{i:03d}"

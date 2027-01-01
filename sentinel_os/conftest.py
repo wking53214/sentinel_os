@@ -59,7 +59,7 @@ def _pg_available() -> bool:
 def _ensure_default_ledger_runtime_role():
     """Once per session: make sure `ledger_reader` has a known password,
     and that sentinelsvc (if the twin live-suite's OS identity exists)
-    is a member of it.
+    is a member of `ledger_readonly`, the account the twin shipper reads as.
 
     The role itself is created idempotently by ledger_immutability.sql
     (which every PostgreSQLLedger construction applies), but CREATE ROLE
@@ -77,12 +77,11 @@ def _ensure_default_ledger_runtime_role():
     membership too (for a bare `twin_ensure_services` run outside
     pytest), but if test_twin_live.py's own session-scoped `services`
     fixture happened to run before this one in a given collection
-    order, that script would find no ledger_reader role yet to grant
-    into and silently skip, leaving twin_shipper.py unable to read the
-    ledger for the rest of that session. Doing it here removes the
-    ordering dependency: by the time ANY test in the session needs
-    ledger_reader, both the role and (when applicable) sentinelsvc's
-    membership in it already exist.
+    order, that script would find no ledger role yet to grant into and
+    silently skip, leaving twin_shipper.py unable to read the ledger for
+    the rest of that session. Doing it here removes the ordering
+    dependency: by the time ANY test in the session needs them, both
+    roles and (when applicable) sentinelsvc's membership already exist.
     """
     if not _pg_available():
         yield
@@ -101,8 +100,12 @@ def _ensure_default_ledger_runtime_role():
     )
     cur.execute(
         "DO $$ BEGIN "
+        "IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='ledger_readonly') THEN "
+        "CREATE ROLE ledger_readonly WITH LOGIN; "
+        "END IF; "
         "IF EXISTS (SELECT FROM pg_roles WHERE rolname='sentinelsvc') THEN "
-        "GRANT ledger_reader TO sentinelsvc; "
+        "REVOKE ledger_reader FROM sentinelsvc; "
+        "GRANT ledger_readonly TO sentinelsvc; "
         "END IF; END $$;"
     )
     conn.close()
