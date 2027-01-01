@@ -49,7 +49,7 @@ holds when a part of it is hostile, which is a harder question, so the two numbe
 |---|---|---|
 | 1 | Any false record can be signed, approvals and overrides included. SIGNET records it and does not judge it | Whoever takes over the writer |
 | 2 | Ledger, anchor and signer log set back together pass every check | Whoever runs the machine or its backups |
-| 3 | Writing can be stopped by holding the lock. A junk row with a right link and a wrong hash can be added, and then stays as a finding for good | Anybody with the worker's database login |
+| 3 | Writing can be stopped by holding the lock, or by changing the login's own password or settings until the owner sets them back. A junk row with a right link and a wrong hash can be added, and then stays as a finding for good | Anybody with the worker's database login |
 | 4 | With the shared key, whoever can check can also forge | Everybody given the key |
 | 5 | Harm events without a name, shadow runs and scores without a name, and observed events are not signed | Anybody with the worker's database login |
 

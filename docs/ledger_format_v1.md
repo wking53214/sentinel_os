@@ -86,8 +86,8 @@ For a `governance_decision`, `parameter_changed` is `true` or `false`, never `nu
 | 64 hex digits alone | As `abv2`, with no key named |
 
 **The row's purpose** is `sentinel-ledger-person` for `human_selection`, `decision_supersession`, `reviewer_revocation`,
-`floor_policy`, `contract_approval` and `anchor_reseal` when the registry lists that purpose, and `sentinel-ledger-row`
-otherwise. A signature by a key of the other purpose is worthless, wherever in the ledger it stands.
+`floor_policy`, `contract_approval`, `anchor_reseal` and `regulatory_cassette_removed` when the registry lists a purpose, under
+any name, whose label is `sentinel-ledger-person/1 <ledger name>` and a newline. Otherwise it is `sentinel-ledger-row`. A signature by a key of the other purpose is worthless, wherever in the ledger it stands.
 
 A shared key's **fingerprint** is the first 16 hex digits of the hash of `sentinel_os.authorized_by.keyid.v1`, `0x00`, the key.
 
