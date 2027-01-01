@@ -297,6 +297,35 @@ def test_granting_itself_a_right_gives_the_writer_nothing(db):
         assert account_problems(cur) == []
 
 
+@pytest.mark.parametrize("number", ["-1", "1000000000", "DEFAULT"])
+def test_the_writer_cannot_choose_the_number_of_a_row(db, number):
+    """A forged row numbered below a marker would count as one written before its rule began,
+    and one numbered far above would stay the last row for good."""
+    name, run = db
+    _open(name).close()
+    conn = _writer(name)
+    with pytest.raises(psycopg2.errors.InsufficientPrivilege):
+        conn.cursor().execute("INSERT INTO ledger_entries (id, reason, previous_hash, current_hash) "
+                              f"VALUES ({number}, 'x', 'y', 'z')")
+    conn.close()
+    assert run("SELECT COUNT(*) FROM ledger_entries WHERE reason = 'x'") == [(0,)]
+
+
+def test_a_database_that_still_lets_the_writer_choose_is_refused_until_provisioned(db):
+    """What the version before this one left behind."""
+    name, run = db
+    run("GRANT INSERT ON ledger_entries TO ledger_reader")
+    with pytest.raises(RuntimeError, match="may choose the number of a row"):
+        _open(name)
+    _open(name, read_only=True).close()  # an audit still runs
+    done, record = _bootstrap(name)
+    assert done.returncode == 0
+    assert record["removed"] == ["grant INSERT on ledger_entries to ledger_reader"]
+    ledger = _open(name)
+    assert _append(ledger) and ledger.verify_chain()["ok"]
+    ledger.close()
+
+
 @pytest.mark.parametrize("right", SERVER_ROLES)
 def test_an_account_that_reaches_the_server_itself_is_refused(db, role, right):
     name, run = db

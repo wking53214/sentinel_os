@@ -68,6 +68,13 @@ _STATE = """
      WHERE c.oid IN (to_regclass('public.ledger_entries'),
                      to_regclass('public.ledger_entries_id_seq'))
     UNION ALL
+    SELECT 'grant ' || a.privilege_type || ' on ledger_entries ('
+           || string_agg(t.attname, ', ' ORDER BY t.attnum) || ') to '
+           || CASE WHEN a.grantee = 0 THEN 'everyone' ELSE a.grantee::regrole::text END
+      FROM pg_attribute t, aclexplode(t.attacl) a
+     WHERE t.attrelid = to_regclass('public.ledger_entries') AND NOT t.attisdropped
+     GROUP BY a.privilege_type, a.grantee
+    UNION ALL
     SELECT 'grant ' || a.privilege_type || ' on schema public to '
            || CASE WHEN a.grantee = 0 THEN 'everyone' ELSE a.grantee::regrole::text END
       FROM pg_namespace n, aclexplode(n.nspacl) a WHERE n.nspname = 'public'

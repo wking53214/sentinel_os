@@ -776,11 +776,15 @@ class PostgreSQLLedger:
         cursor.execute("SELECT to_regclass('public.ledger_entries') IS NULL")
         if cursor.fetchone()[0]:
             return ["there is no ledger_entries table"]
-        rights = ["SELECT"] if self._read_only else ["SELECT", "INSERT"]
+        # INSERT is asked of every column but id, which no writer may choose.
         cursor.execute("""
-            SELECT needed FROM unnest(%s::text[]) AS needed
-            WHERE NOT has_table_privilege('public.ledger_entries', needed)
-        """, (rights,))
+            SELECT 'SELECT' WHERE NOT has_table_privilege('public.ledger_entries', 'SELECT')
+            UNION ALL
+            SELECT 'INSERT' WHERE NOT %s AND EXISTS (
+                SELECT 1 FROM pg_attribute WHERE attrelid = 'public.ledger_entries'::regclass
+                   AND attnum > 0 AND NOT attisdropped AND attname <> 'id'
+                   AND NOT has_column_privilege(attrelid, attnum, 'INSERT'))
+        """, (self._read_only,))
         gaps = [f"it may not {row[0]} on ledger_entries (an account other than "
                 f"ledger_reader needs GRANT ledger_reader TO it first)"
                 for row in cursor.fetchall()]
@@ -802,6 +806,11 @@ class PostgreSQLLedger:
                              AND attname = 'id' AND (atthasdef OR attidentity <> ''))
         """)
         usable, numbered = cursor.fetchone()
+        cursor.execute("SELECT has_column_privilege('public.ledger_entries', 'id', 'INSERT')")
+        if cursor.fetchone()[0]:
+            gaps.append("it may choose the number of a row, so it could add one in front of "
+                        "rows already there (provisioning takes that from ledger_reader; take "
+                        "INSERT on the whole table from any other account that was given it)")
         if not usable:
             gaps.append("it may not use the sequence that numbers the rows")
         if not numbered:
@@ -1326,7 +1335,16 @@ class PostgreSQLLedger:
               AND grantee = 'ledger_reader';
         """)
         grants = {row[0] for row in cursor.fetchall()}
-        if grants != {"SELECT", "INSERT"}:
+        if grants != {"SELECT"}:
+            return False
+        # INSERT is granted by column: every one but the row's number.
+        cursor.execute("""
+            SELECT bool_and(has_column_privilege('ledger_reader', attrelid, attnum, 'INSERT')
+                            = (attname <> 'id'))
+            FROM pg_attribute WHERE attrelid = 'public.ledger_entries'::regclass
+              AND attnum > 0 AND NOT attisdropped
+        """)
+        if not cursor.fetchone()[0]:
             return False
         cursor.execute("SELECT has_sequence_privilege('ledger_reader', "
                        "'public.ledger_entries_id_seq', 'USAGE')")
