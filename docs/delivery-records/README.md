@@ -50,6 +50,7 @@ How to read them:
 | [`APPLY_precedent_transparency.md`](APPLY_precedent_transparency.md) | Precedent Transparency, Stage 1 (report mode) |
 | [`APPLY_precedent_watch_only.md`](APPLY_precedent_watch_only.md) | The mortgage precedent lens, wired watch-only with placeholder values |
 | [`APPLY_refused_swap.md`](APPLY_refused_swap.md) | A refused cassette swap leaves the current cassette governing |
+| [`APPLY_other_reason.md`](APPLY_other_reason.md) | A denial reason of "Other" with nothing after it is flagged |
 | [`APPLY_register_operator_secret.md`](APPLY_register_operator_secret.md) | Operator secret on the twin register route |
 | [`APPLY_registration_pinning.md`](APPLY_registration_pinning.md) | Operator-pinned customer key for replica registration |
 | [`APPLY_remove_rl_capability.md`](APPLY_remove_rl_capability.md) | Move reinforcement learning out of the kernel (DR-G4-020) |

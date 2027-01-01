@@ -29,6 +29,9 @@ full detail; this is the skim version.
   refused one. Nothing in this repository swaps while running; a program of its own that calls
   `swap_cassette` could have been affected. Every cassette and the Reg B lens have a new version
   label. Delivery record: `APPLY_refused_swap.md`.
+- **A denial reason of "Other" with nothing after it is flagged.** The Regulation B reason screen
+  used to pass it as specific, in the worker and in the fair lending test. Reports over the same
+  file can now show more flags. The lens label is 1.0.3. Delivery record: `APPLY_other_reason.md`.
 
 ## 2026-12-31
 
