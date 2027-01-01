@@ -63,8 +63,11 @@ from canonical_fields import (
     SIGNED_EVIDENCE_KINDS as _SIGNED_EVIDENCE_KINDS,
     SUBMISSION_JOB_ID_KEY as _SUBMISSION_JOB_ID_KEY,
     DECISION_ATTESTATION_RECORD_KIND as _DECISION_ATTESTATION_RECORD_KIND,
+    DECISION_READING_GATE,
+    DECISION_READING_KEY,
     apply_optional_hashed_fields,
     attestation_policy_canonical as _attestation_policy_canonical,
+    declaration_fault,
     gate_record as _gate_record,
     observed_event_canonical as _observed_event_canonical,
 )
@@ -668,6 +671,14 @@ def verify_gate_record(row: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
     if output["gate"] != expected:
         return False, (f"{VIOLATION_TRANSPLANTED}: gate record {output['gate']!r} is not "
                        f"the verdict this decision amounts to ({expected!r})")
+    # The writer marks a decision only after its declaration passed
+    # declaration_fault, so a marked row that fails it was not written by the
+    # writer, whatever its hash says. Unmarked rows predate the refusal and
+    # keep their reading.
+    if output.get(DECISION_READING_KEY) == DECISION_READING_GATE:
+        fault = declaration_fault(output)
+        if fault:
+            return False, f"{VIOLATION_TRANSPLANTED}: a decision marked as {fault}"
     return True, None
 
 
