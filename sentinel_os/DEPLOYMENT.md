@@ -112,6 +112,10 @@ signatures. See `governance/authorized_by_attestation.py`.
   signature is `UNATTESTED`. Decisions written earlier are left as they are.
   The ledger does the same for cassette bindings: it signs each one, and its
   first `bind_cassette_version` call writes one `binding_attestation` row.
+  The records a contract or disclosure conclusion is read from (data arrived,
+  left, was approved to leave or was deleted, and what a lens disclosed) are
+  signed over their content as well, from the `evidence_attestation` row every
+  writer makes sure of at its start.
   So is a contract approval, supersession, human selection or other row whose
   writer always names someone, when it names no one after the
   `attestation_policy` marker.
@@ -220,6 +224,37 @@ does not hold" means one of two things. If the key was yours, list it in
 insert rows added the binding: keep the row as evidence, find out who, and give
 the cassette a new version label. The log line `SECURITY: cassette binding N ...
 was not written by this ledger` reports a forged binding the ledger passed over.
+
+### Upgrading to signed contract, deletion and disclosure records
+
+In this order:
+
+1. **Whoever checks the ledger upgrades first.** A customer replaces
+   `twin_custody.py`, `canonical_fields.py` and `twin_detector.py` together. The
+   first start writes one row of a new kind, `evidence_attestation`, which older
+   copies report as altered.
+2. **Stop every older worker**, and any job that records contract events. Such a
+   record written by an older version after that row is `UNATTESTED` and no
+   report counts it.
+3. **Set `ICEBERG_LEDGER_READONLY_PASSWORD`, then run the bootstrap.** The new
+   version does not start until it has run: the runtime account loses the right
+   to choose a row's number or its time. The password also makes the read-only account.
+4. Start the worker. Give the twin shipper the two `..._READONLY_...` variables
+   and take the runtime password away from it. Give the customer the read-only
+   account for `--feed-dsn`.
+
+A caller that names no one still works: the row then names
+`sentinel_os:record_<kind>`, which is a program and not a person.
+
+The log line `SECURITY: contract_deletion row N is not counted (...)` means that
+somebody added a record this ledger did not write, or that its key is missing
+from `..._KEYS_PREVIOUS`. A key that is retired or dropped makes the real deletions
+and approvals it signed stop counting too, so reports read `overdue`. Keep the row, find out who, and expect `verify_chain`
+to report it for good. If a forged revocation stops an approval, record a new
+approval under a new id.
+
+**Going back.** No stored row changes. The version before this one checks its own
+form of the grant, so run that version's bootstrap before starting it.
 
 ### The queue
 

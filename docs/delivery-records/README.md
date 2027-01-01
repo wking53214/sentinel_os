@@ -57,6 +57,7 @@ How to read them:
 | [`APPLY_security_refresh_2026_11_16.md`](APPLY_security_refresh_2026_11_16.md) | Default-password sweep and the forgeable audit log |
 | [`APPLY_ship_token_anchor_cassette_labels.md`](APPLY_ship_token_anchor_cassette_labels.md) | Twin ship token name, production head anchor, kernel cassette labels |
 | [`APPLY_signed_bindings.md`](APPLY_signed_bindings.md) | Every cassette binding is signed, and one the ledger did not write no longer claims a version label |
+| [`APPLY_signed_evidence.md`](APPLY_signed_evidence.md) | Contract, deletion and disclosure records are signed over their content, the twin shipper can only read, and an event no decision lists is reported |
 | [`APPLY_submission_job_ids.md`](APPLY_submission_job_ids.md) | The submission check matches the job ids the worker seals, names corrections apart, and one request cannot fill the custodian log |
 | [`APPLY_twin_read_token.md`](APPLY_twin_read_token.md) | Twin receiver read token (AC-13 follow-up) |
 | [`APPLY_verdict_receipts.md`](APPLY_verdict_receipts.md) | Verdict receipts (TACK Layer 5, Blueprint B) |

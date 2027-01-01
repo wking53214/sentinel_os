@@ -96,6 +96,7 @@ Legend: 🟢 documented and usable · 🟡 partially documented · 🔴 not docu
 |---|---|---|
 | `iceberg` | Primary ledger owner | Owner; used by development and CI |
 | `ledger_reader` | Production runtime identity | SELECT and INSERT only |
+| `ledger_readonly` | The twin shipper and the customer's detector | SELECT on the ledger only |
 | `sentinelsvc` | Twin security domain | `UNKNOWN` — privileges not documented |
 | `twincustodian` | Twin custody identity | `UNKNOWN` — privileges not documented |
 | `twincustomer` | Twin security domain | `UNKNOWN` — privileges not documented |
@@ -474,7 +475,7 @@ This section extends the five-step summary in `sentinel_os/DEPLOYMENT.md` ("Ledg
 - Lines prefixed `?` are the separate `unscreened` list (lens floor, `AUDIT_PLAYBOOK.md` 7.9). They are not violations and do not change the exit code, unless a `floor_policy` row has set the lens floor to `enforced`; rows after it are reported as `!` violations. A `?` line alone is a screening question for the explanation 7.9 asks for, not an integrity incident.
 - Read the `entries` line too. On an empty table `verify_chain` runs its anchor check whenever the anchor file at `ICEBERG_LEDGER_ANCHOR_PATH` exists, so a full wipe (`AUDIT_PLAYBOOK.md` H5) under an anchor that sealed rows prints `FAILED` with `Chain: TRUNCATED (the chain holds 0 row(s) but the anchor sealed N; ...)`, the same detail `tools/verify_receipts.py` prints for an empty export. With no anchor configured, or with the anchor file removed as well, an empty table still returns `ok` with zero entries. Zero entries on a ledger that has carried traffic is a failure, whatever the `OK` says.
 - A verification run writes nothing. The script opens the ledger with `append_policy_marker=False` (asserted by `test_verify_ledger_readonly.py`).
-- Strict mode: `verify_chain()` with no argument runs `mode="strict"` and raises an exception carrying the whole violation list instead of returning. Any other mode returns one dict, `{"ok", "entries", "violations", "unscreened", "unevidenced", "downgraded", "unobligated"}`; the last four are reports, printed as `?` lines, and `unobligated` names a decision whose sealed policy enables outcome obligations but which owes none (its loan would never be followed). The `clean, findings = ledger.verify_chain()` form in §5 does not match the current code.
+- Strict mode: `verify_chain()` with no argument runs `mode="strict"` and raises an exception carrying the whole violation list instead of returning. Any other mode returns one dict, `{"ok", "entries", "violations", "unscreened", "unevidenced", "downgraded", "unobligated", "unlisted"}`; the last five are reports, printed as `?` lines, and `unobligated` names a decision whose sealed policy enables outcome obligations but which owes none (its loan would never be followed), and `unlisted` names an observed event that no signed decision lists, so it was added outside a decision. The `clean, findings = ledger.verify_chain()` form in §5 does not match the current code.
 - Run it with the writer's configuration, or checks are skipped or misreported. The ledger refuses to start without `ICEBERG_LEDGER_ATTESTATION_KEY` unless the dev-only override is set, and with no key held the `authorized_by` checks do not run. A key missing from `ICEBERG_LEDGER_ATTESTATION_KEYS_PREVIOUS` makes every row it signed report `unrecognised key` (DEPLOYMENT.md, "Key rotation"). The `TRUNCATED` check runs only when `ICEBERG_LEDGER_ANCHOR_PATH` is set, and the ledger checks at startup that the anchor's directory is writable, so point it at a copy of the anchor in a writable directory (§12.2 step 2).
 
 `GAP` Nothing runs any of these on a schedule or raises an alert. Detection is a person running a command, or a backup job that has `ledger_backup_verify.sh` wired in, which DEPLOYMENT.md ("Backups") asks for and the repository does not do. This is the Observation gap in §10.
@@ -502,7 +503,7 @@ This section extends the five-step summary in `sentinel_os/DEPLOYMENT.md` ("Ledg
 | `Entry N: authorized_by attestation invalid (...)` | the HMAC over the `authorized_by` claim, under the key the signature names | the claim changed after signing. Checked independently of the SHA-256 chain |
 | `Entry N: authorized_by signed by an unrecognised key (...)` | the signature's key fingerprint against current, previous and retired keys | a key missing from the verifier's configuration, or a signature made with a key the deployment never held. Always a violation |
 | `Entry N: authorized_by signed by a retired key and attestation is enforced (...)` | the signing key is in `..._KEYS_RETIRED` | history a distrusted key could have forged |
-| `Entry N: UNATTESTED (...)` | an `authorized_by` claim with no signature after the first `attestation_policy` row, or a decision with no service name or no signature after the `decision_attestation` row, or a cassette binding with no name or no signature after the `binding_attestation` row, or a row naming no one of a kind that always does (a contract approval, a supersession, a human selection) after the first `attestation_policy` row | a writer without a key, or a row added by someone without one |
+| `Entry N: UNATTESTED (...)` | an `authorized_by` claim with no signature after the first `attestation_policy` row, or a decision with no service name or no signature after the `decision_attestation` row, or a cassette binding with no name or no signature after the `binding_attestation` row, or a contract or disclosure row with no name or no signature over its content after the `evidence_attestation` row, or a row naming no one of a kind that always does (a contract approval, a supersession, a human selection) after the first `attestation_policy` row | a writer without a key, or a row added by someone without one |
 | `Entry N: TRANSPLANTED (subject_digest ...)` | the row's `subject_digest` recomputed from its own `input_data` | a verdict moved onto content it was not issued for |
 | `Entry N: SEED_FORGED (...)` | `shuffle_seed` re-derived under the held keys | the gate order was not chosen by the server |
 | `Ledger: UNLOCKED (...)` | the append-only triggers and the runtime role's rights, read from the database's own records | a trigger is off, altered or missing now, or the role can do more than read and add. It says nothing about any one row; the rows are still checked. The writer refuses to start in this state (DEPLOYMENT.md) |
@@ -537,7 +538,7 @@ With a twin, run the detector on customer-side credentials:
 
 ```bash
 python3 twin_detector.py --receiver-url <receiver> --replica-id <id> \
-  --feed-dsn "<read-only ledger_reader DSN>" --read-token <customer read token> \
+  --feed-dsn "<ledger_readonly DSN>" --read-token <customer read token> \
   [--submission-record <customer JSONL>] \
   [--key-file <custody A key> | --custodian-url <url> --sign-key-file <key>] \
   [--lens <lens JSON> ...]

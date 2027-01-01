@@ -35,8 +35,8 @@ independent checks now close that path:
    privileged, and refuses to start if it is. This catches
    misconfiguration, not just omission.
 
-The restricted role (`ledger_reader` by default: SELECT + INSERT only,
-no ALTER/TRIGGER) is created automatically by `ledger_immutability.sql`.
+The restricted role (`ledger_reader` by default: SELECT + INSERT only, and not
+the choice of a row's number or time; no ALTER/TRIGGER) is created automatically by `ledger_immutability.sql`.
 `scripts/bootstrap_ledger.py` runs that file and sets the role's password, as
 the database owner, once, and exits (`PostgreSQLLedger.provision`). Opening the
 ledger sets nothing up: it connects as the restricted role, proves the database

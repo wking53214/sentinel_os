@@ -29,7 +29,7 @@ The third line is what the signer is for. Until then the customer-held twin is t
 1. It said the ledger "requires the owner password on every construction". True then, but incomplete: the owner connection also compared the head anchor and appended the attestation marker, and the operator commands, the exporter, the twin shipper and the human-review routes used the owner login too. Changing the constructor alone would have left six other ways in.
 2. It treated the owner login as table ownership. In the shipped compose file it is a **superuser**: it can also read server files and run programs on the database host.
 3. It missed two routes from the restricted account up to the owner: creating objects in the `public` schema (the default before PostgreSQL 15, and kept by a database upgraded from it), and a runtime account that is given a password before it is checked. Both are closed in step 1.
-4. Its payload (section 3.4) is out of date. Decisions and cassette bindings are signed as `abv3`, which covers the row's hashed content. Two columns are in no hash on any row: `timestamp` and `call_sid`. Every other signed kind is still `abv2`, which covers only the name, the previous hash and the kind (INSPECTED, `governance/ledger_postgres.py`: only two callers pass `content_prehash`).
+4. Its payload (section 3.4) is out of date. Decisions, cassette bindings, and contract and disclosure rows are signed as `abv3`, which covers the row's hashed content. Two columns are in no hash on any row: `timestamp` and `call_sid`. Every other signed kind is still `abv2`, which covers only the name, the previous hash and the kind (INSPECTED, `governance/ledger_postgres.py`: only their writers pass `content_prehash`).
 5. It said a key pair costs a move away from the standard library. The repository already depends on `cryptography` and signs with Ed25519 in `twin_custody.py`, `twin_custodian.py` and `bar_signer.py` (INSPECTED). That cost is already paid.
 6. It had no answer for rows that carry no signature, or for a decision written together with its event rows in one transaction. Section 4 does.
 
@@ -98,7 +98,7 @@ The signer has its own database login: `SELECT` on `id`, `record_kind`, `action_
 
 1. each links to the one before, starting from **its own** head;
 2. each is accounted for by a request: a signed row carries exactly the signature it issued for that position, and an unsigned row is of a kind and number the request declared;
-3. at or before its head there are **exactly** as many rows as it sealed, the head still has the hash it recorded, and so does a sample of earlier positions. More rows is an alarm like fewer: the runtime account can choose a row's number, so it can slip one in behind the head. A full comparison of all positions runs daily.
+3. at or before its head there are **exactly** as many rows as it sealed, the head still has the hash it recorded, and so does a sample of earlier positions. More rows is an alarm like fewer. The runtime account can no longer choose a row's number (`APPLY_signed_evidence.md`, step 2), but numbers are given out before a row is committed, so one can still land behind the head. A full comparison of all positions runs daily.
 
 Then it adds `(position, current_hash)` for every new row to its own list and publishes a new **seal**: `ledger_id`, epoch, entries, head, time, key label and the hash of the previous seal, signed. A seal is never published for a head that does not extend the last one.
 
