@@ -64,6 +64,10 @@ approved-but-reduced — not just formal denials).
   decision that used to live here. See `_score_components` for the
   full reasoning and audit-trail requirement.
 
+- `governed_action_cassette.py`, for actions an action gate (observe-perceive) approved or refused: does the effect
+  log match the ruling? Kernel-only. It needs its lens, `../regulatory_cassettes/action_custody.py`, because every case has
+  to be recorded, clean ones included. The contract is in `../../docs/action_custody_v1.md`.
+
 ## Loading and tamper evidence
 
 Every load path — loader, registry, harness construction, direct

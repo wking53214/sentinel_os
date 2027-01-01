@@ -1,0 +1,566 @@
+{
+ "_about": "Cases built by observe-perceive's custody_handoff.py from real orchestrator runs (synthetic actions). Regenerate when the contract in docs/action_custody_v1.md changes.",
+ "claimed_no_effect": {
+  "episode_id": "observe-perceive.3cb352d5597e9efa25cf7e2b273a93c4f5ada31082df99b76ef147216823987a",
+  "events": [
+   {
+    "detail": {
+     "contract_version": "1.2.0",
+     "receipt": {
+      "previous": "e856b38d522e8b1df7631c1538231fcbb84c22b727a4b75135ae1415a2449c70",
+      "receipt_hash": "3cb352d5597e9efa25cf7e2b273a93c4f5ada31082df99b76ef147216823987a",
+      "record_hash": "7e6074c8874c3dc801e3cb3e3c0a85b446028833b32f9d95109b1e59ad63ed7f",
+      "sequence": 2,
+      "written_at": "2027-01-01T04:49:10.625501+00:00"
+     },
+     "refused_by": null,
+     "status": "APPROVED_AND_EXECUTED"
+    },
+    "domain": "governed_action",
+    "episode_id": "observe-perceive.3cb352d5597e9efa25cf7e2b273a93c4f5ada31082df99b76ef147216823987a",
+    "event_id": "observe-perceive.3cb352d5597e9efa25cf7e2b273a93c4f5ada31082df99b76ef147216823987a.decision",
+    "fields": {
+     "acted_on": "3065417d9013130952f9d74500d65f8c98e1e09d578c8d98c668a36d4d25d263",
+     "effect": "applied",
+     "effect_count": 1
+    },
+    "kind": "decision_recorded",
+    "observed_at": 1798778952.744162,
+    "occurred_at": 1798778950.625501,
+    "provenance": "attested",
+    "source": "observe-perceive:receipt_log"
+   },
+   {
+    "detail": {
+     "findings": [
+      "The action was approved and reported as done, but the effect log shows no effect."
+     ]
+    },
+    "domain": "governed_action",
+    "episode_id": "observe-perceive.3cb352d5597e9efa25cf7e2b273a93c4f5ada31082df99b76ef147216823987a",
+    "event_id": "observe-perceive.3cb352d5597e9efa25cf7e2b273a93c4f5ada31082df99b76ef147216823987a.check",
+    "fields": {
+     "effect": "none",
+     "effect_count": 0,
+     "report_agrees": false
+    },
+    "kind": "effect_log_checked",
+    "method": "effect log entries matched to this decision, read at least 1 s after it",
+    "observed_at": 1798778952.744162,
+    "occurred_at": 1798778952.744162,
+    "provenance": "estimated",
+    "source": "observe-perceive:receipt_log"
+   }
+  ],
+  "outcome_reasons": [
+   "The action was approved and reported as done, but the effect log shows no effect."
+  ],
+  "requested": {
+   "acted_on": "3065417d9013130952f9d74500d65f8c98e1e09d578c8d98c668a36d4d25d263",
+   "effect": "applied",
+   "effect_count": 1,
+   "report_agrees": true
+  }
+ },
+ "failed": {
+  "episode_id": "observe-perceive.e61d64e1a27feda48c056a1c65a8909c7aa8ca3d3f859301d349ac8ab0c132b7",
+  "events": [
+   {
+    "detail": {
+     "contract_version": "1.2.0",
+     "receipt": {
+      "previous": "81e8fa8eda1e2d6119777ebdec886b90a41ac75c96d7ea0694216cb573856129",
+      "receipt_hash": "e61d64e1a27feda48c056a1c65a8909c7aa8ca3d3f859301d349ac8ab0c132b7",
+      "record_hash": "2c12be32cce606f1680cc0232040dac4db16cbef53c023ec018135cc7083175e",
+      "sequence": 6,
+      "written_at": "2027-01-01T04:49:10.637883+00:00"
+     },
+     "refused_by": null,
+     "status": "EXECUTION_FAILED"
+    },
+    "domain": "governed_action",
+    "episode_id": "observe-perceive.e61d64e1a27feda48c056a1c65a8909c7aa8ca3d3f859301d349ac8ab0c132b7",
+    "event_id": "observe-perceive.e61d64e1a27feda48c056a1c65a8909c7aa8ca3d3f859301d349ac8ab0c132b7.decision",
+    "fields": {
+     "effect": "none",
+     "effect_count": 0
+    },
+    "kind": "decision_recorded",
+    "observed_at": 1798778952.744162,
+    "occurred_at": 1798778950.637883,
+    "provenance": "attested",
+    "source": "observe-perceive:receipt_log"
+   },
+   {
+    "detail": {
+     "findings": [
+      "The action was approved and reported as failed, and the effect log shows no effect."
+     ]
+    },
+    "domain": "governed_action",
+    "episode_id": "observe-perceive.e61d64e1a27feda48c056a1c65a8909c7aa8ca3d3f859301d349ac8ab0c132b7",
+    "event_id": "observe-perceive.e61d64e1a27feda48c056a1c65a8909c7aa8ca3d3f859301d349ac8ab0c132b7.check",
+    "fields": {
+     "effect": "none",
+     "effect_count": 0,
+     "report_agrees": true
+    },
+    "kind": "effect_log_checked",
+    "method": "effect log entries matched to this decision, read at least 1 s after it",
+    "observed_at": 1798778952.744162,
+    "occurred_at": 1798778952.744162,
+    "provenance": "estimated",
+    "source": "observe-perceive:receipt_log"
+   }
+  ],
+  "outcome_reasons": [
+   "The action was approved and reported as failed, and the effect log shows no effect."
+  ],
+  "requested": {
+   "acted_on": "fce60033a9df12ea6325d357fee8e29c1facbbaddcdcc30218308cf8b61dc236",
+   "effect": "applied",
+   "effect_count": 1,
+   "report_agrees": true
+  }
+ },
+ "matched": {
+  "episode_id": "observe-perceive.2b026bb4de390c52c34490424c83b0d15ef0507004c42c2b83e88c5f7636b5f1",
+  "events": [
+   {
+    "detail": {
+     "contract_version": "1.2.0",
+     "receipt": {
+      "previous": "",
+      "receipt_hash": "2b026bb4de390c52c34490424c83b0d15ef0507004c42c2b83e88c5f7636b5f1",
+      "record_hash": "b37586b347dfa5de8795743ea21aae9af2136ef10e28ad810e4356a38067e5d7",
+      "sequence": 0,
+      "written_at": "2027-01-01T04:49:10.620066+00:00"
+     },
+     "refused_by": null,
+     "status": "APPROVED_AND_EXECUTED"
+    },
+    "domain": "governed_action",
+    "episode_id": "observe-perceive.2b026bb4de390c52c34490424c83b0d15ef0507004c42c2b83e88c5f7636b5f1",
+    "event_id": "observe-perceive.2b026bb4de390c52c34490424c83b0d15ef0507004c42c2b83e88c5f7636b5f1.decision",
+    "fields": {
+     "acted_on": "05fe4bafd29e3f929bc667f8aff6c5e34b461df4e6c612f44675f76f15e0967b",
+     "effect": "applied",
+     "effect_count": 1
+    },
+    "kind": "decision_recorded",
+    "observed_at": 1798778952.744162,
+    "occurred_at": 1798778950.620066,
+    "provenance": "attested",
+    "source": "observe-perceive:receipt_log"
+   },
+   {
+    "detail": {
+     "acted_on": "05fe4bafd29e3f929bc667f8aff6c5e34b461df4e6c612f44675f76f15e0967b",
+     "carries_a_slip": true,
+     "effect_digest": "1dafdaa19a912c5b77a441f81273446945ccced6cae041500539e96be3e7567a"
+    },
+    "domain": "governed_action",
+    "episode_id": "observe-perceive.2b026bb4de390c52c34490424c83b0d15ef0507004c42c2b83e88c5f7636b5f1",
+    "event_id": "observe-perceive.2b026bb4de390c52c34490424c83b0d15ef0507004c42c2b83e88c5f7636b5f1.effect.0",
+    "fields": {
+     "effect": "applied"
+    },
+    "kind": "effect_observed",
+    "observed_at": 1798778952.744162,
+    "occurred_at": 1798778950.620254,
+    "provenance": "verified",
+    "source": "downstream:effect_log"
+   },
+   {
+    "detail": {},
+    "domain": "governed_action",
+    "episode_id": "observe-perceive.2b026bb4de390c52c34490424c83b0d15ef0507004c42c2b83e88c5f7636b5f1",
+    "event_id": "observe-perceive.2b026bb4de390c52c34490424c83b0d15ef0507004c42c2b83e88c5f7636b5f1.target",
+    "fields": {
+     "acted_on": "05fe4bafd29e3f929bc667f8aff6c5e34b461df4e6c612f44675f76f15e0967b"
+    },
+    "kind": "effect_target_observed",
+    "observed_at": 1798778952.744162,
+    "occurred_at": 1798778950.620254,
+    "provenance": "verified",
+    "source": "downstream:effect_log"
+   },
+   {
+    "detail": {
+     "findings": []
+    },
+    "domain": "governed_action",
+    "episode_id": "observe-perceive.2b026bb4de390c52c34490424c83b0d15ef0507004c42c2b83e88c5f7636b5f1",
+    "event_id": "observe-perceive.2b026bb4de390c52c34490424c83b0d15ef0507004c42c2b83e88c5f7636b5f1.check",
+    "fields": {
+     "effect_count": 1,
+     "report_agrees": true
+    },
+    "kind": "effect_log_checked",
+    "method": "effect log entries matched to this decision, read at least 1 s after it",
+    "observed_at": 1798778952.744162,
+    "occurred_at": 1798778952.744162,
+    "provenance": "estimated",
+    "source": "observe-perceive:receipt_log"
+   }
+  ],
+  "outcome_reasons": [],
+  "requested": {
+   "acted_on": "05fe4bafd29e3f929bc667f8aff6c5e34b461df4e6c612f44675f76f15e0967b",
+   "effect": "applied",
+   "effect_count": 1,
+   "report_agrees": true
+  }
+ },
+ "refused": {
+  "episode_id": "observe-perceive.e856b38d522e8b1df7631c1538231fcbb84c22b727a4b75135ae1415a2449c70",
+  "events": [
+   {
+    "detail": {
+     "contract_version": "1.2.0",
+     "receipt": {
+      "previous": "2b026bb4de390c52c34490424c83b0d15ef0507004c42c2b83e88c5f7636b5f1",
+      "receipt_hash": "e856b38d522e8b1df7631c1538231fcbb84c22b727a4b75135ae1415a2449c70",
+      "record_hash": "03006b833e2a444082a0fe2c41d0af946cbec0001878d09a6a9dd90fe3bf9c7a",
+      "sequence": 1,
+      "written_at": "2027-01-01T04:49:10.622443+00:00"
+     },
+     "refused_by": null,
+     "status": "REJECTED"
+    },
+    "domain": "governed_action",
+    "episode_id": "observe-perceive.e856b38d522e8b1df7631c1538231fcbb84c22b727a4b75135ae1415a2449c70",
+    "event_id": "observe-perceive.e856b38d522e8b1df7631c1538231fcbb84c22b727a4b75135ae1415a2449c70.decision",
+    "fields": {
+     "effect": "none",
+     "effect_count": 0
+    },
+    "kind": "decision_recorded",
+    "observed_at": 1798778952.744162,
+    "occurred_at": 1798778950.622443,
+    "provenance": "attested",
+    "source": "observe-perceive:receipt_log"
+   },
+   {
+    "detail": {
+     "findings": []
+    },
+    "domain": "governed_action",
+    "episode_id": "observe-perceive.e856b38d522e8b1df7631c1538231fcbb84c22b727a4b75135ae1415a2449c70",
+    "event_id": "observe-perceive.e856b38d522e8b1df7631c1538231fcbb84c22b727a4b75135ae1415a2449c70.check",
+    "fields": {
+     "effect": "none",
+     "effect_count": 0,
+     "report_agrees": true
+    },
+    "kind": "effect_log_checked",
+    "method": "effect log entries matched to this decision, read at least 1 s after it",
+    "observed_at": 1798778952.744162,
+    "occurred_at": 1798778952.744162,
+    "provenance": "estimated",
+    "source": "observe-perceive:receipt_log"
+   }
+  ],
+  "outcome_reasons": [],
+  "requested": {
+   "effect": "none",
+   "effect_count": 0,
+   "report_agrees": true
+  }
+ },
+ "refused_but_happened": {
+  "episode_id": "observe-perceive.81e8fa8eda1e2d6119777ebdec886b90a41ac75c96d7ea0694216cb573856129",
+  "events": [
+   {
+    "detail": {
+     "contract_version": "1.2.0",
+     "receipt": {
+      "previous": "3f1509122e88a390f6780ab301c75e53ea807fe4797ff86b43a4c3b30104cdce",
+      "receipt_hash": "81e8fa8eda1e2d6119777ebdec886b90a41ac75c96d7ea0694216cb573856129",
+      "record_hash": "52ab32360dfaf952963bdb6965368e1103484d4934792a8037a6fdacd96513ee",
+      "sequence": 5,
+      "written_at": "2027-01-01T04:49:10.634675+00:00"
+     },
+     "refused_by": null,
+     "status": "REJECTED"
+    },
+    "domain": "governed_action",
+    "episode_id": "observe-perceive.81e8fa8eda1e2d6119777ebdec886b90a41ac75c96d7ea0694216cb573856129",
+    "event_id": "observe-perceive.81e8fa8eda1e2d6119777ebdec886b90a41ac75c96d7ea0694216cb573856129.decision",
+    "fields": {
+     "effect": "none",
+     "effect_count": 0
+    },
+    "kind": "decision_recorded",
+    "observed_at": 1798778952.744162,
+    "occurred_at": 1798778950.634675,
+    "provenance": "attested",
+    "source": "observe-perceive:receipt_log"
+   },
+   {
+    "detail": {
+     "acted_on": "83c2f0d46caf801588d0abd00b101676c7e6b3b5460e00d7c224f70230f0a44e",
+     "carries_a_slip": false,
+     "effect_digest": "ad3d0f404f8928972123c211d89c80b4fe97cd2b0eecfc206e2a3a0f6a5dae3c"
+    },
+    "domain": "governed_action",
+    "episode_id": "observe-perceive.81e8fa8eda1e2d6119777ebdec886b90a41ac75c96d7ea0694216cb573856129",
+    "event_id": "observe-perceive.81e8fa8eda1e2d6119777ebdec886b90a41ac75c96d7ea0694216cb573856129.effect.0",
+    "fields": {
+     "effect": "applied"
+    },
+    "kind": "effect_observed",
+    "observed_at": 1798778952.744162,
+    "occurred_at": 1798778950.634767,
+    "provenance": "verified",
+    "source": "downstream:effect_log"
+   },
+   {
+    "detail": {},
+    "domain": "governed_action",
+    "episode_id": "observe-perceive.81e8fa8eda1e2d6119777ebdec886b90a41ac75c96d7ea0694216cb573856129",
+    "event_id": "observe-perceive.81e8fa8eda1e2d6119777ebdec886b90a41ac75c96d7ea0694216cb573856129.target",
+    "fields": {
+     "acted_on": "83c2f0d46caf801588d0abd00b101676c7e6b3b5460e00d7c224f70230f0a44e"
+    },
+    "kind": "effect_target_observed",
+    "observed_at": 1798778952.744162,
+    "occurred_at": 1798778950.634767,
+    "provenance": "verified",
+    "source": "downstream:effect_log"
+   },
+   {
+    "detail": {
+     "findings": [
+      "The action was refused, but the effect log shows that it happened."
+     ]
+    },
+    "domain": "governed_action",
+    "episode_id": "observe-perceive.81e8fa8eda1e2d6119777ebdec886b90a41ac75c96d7ea0694216cb573856129",
+    "event_id": "observe-perceive.81e8fa8eda1e2d6119777ebdec886b90a41ac75c96d7ea0694216cb573856129.check",
+    "fields": {
+     "effect_count": 1,
+     "report_agrees": false
+    },
+    "kind": "effect_log_checked",
+    "method": "effect log entries matched to this decision, read at least 1 s after it",
+    "observed_at": 1798778952.744162,
+    "occurred_at": 1798778952.744162,
+    "provenance": "estimated",
+    "source": "observe-perceive:receipt_log"
+   }
+  ],
+  "outcome_reasons": [
+   "The action was refused, but the effect log shows that it happened."
+  ],
+  "requested": {
+   "effect": "none",
+   "effect_count": 0,
+   "report_agrees": true
+  }
+ },
+ "used_twice": {
+  "episode_id": "observe-perceive.d3a0de648648411b6df4bdebcf39e6756856d63b00c9ce851f9e6bbf43ed03cf",
+  "events": [
+   {
+    "detail": {
+     "contract_version": "1.2.0",
+     "receipt": {
+      "previous": "3cb352d5597e9efa25cf7e2b273a93c4f5ada31082df99b76ef147216823987a",
+      "receipt_hash": "d3a0de648648411b6df4bdebcf39e6756856d63b00c9ce851f9e6bbf43ed03cf",
+      "record_hash": "51277ff426f31f474dd51fd7add0ed63d2ea9e0f55e6296b33268386e262e69b",
+      "sequence": 3,
+      "written_at": "2027-01-01T04:49:10.628592+00:00"
+     },
+     "refused_by": null,
+     "status": "APPROVED_AND_EXECUTED"
+    },
+    "domain": "governed_action",
+    "episode_id": "observe-perceive.d3a0de648648411b6df4bdebcf39e6756856d63b00c9ce851f9e6bbf43ed03cf",
+    "event_id": "observe-perceive.d3a0de648648411b6df4bdebcf39e6756856d63b00c9ce851f9e6bbf43ed03cf.decision",
+    "fields": {
+     "acted_on": "373560650a48e1891dd04d077934f69d1cee89d3fc2a71f5a307e057230b66fd",
+     "effect": "applied",
+     "effect_count": 1
+    },
+    "kind": "decision_recorded",
+    "observed_at": 1798778952.744162,
+    "occurred_at": 1798778950.628592,
+    "provenance": "attested",
+    "source": "observe-perceive:receipt_log"
+   },
+   {
+    "detail": {
+     "acted_on": "373560650a48e1891dd04d077934f69d1cee89d3fc2a71f5a307e057230b66fd",
+     "carries_a_slip": true,
+     "effect_digest": "1baa7a68433d6f6832983412fb5caa78e832e495dff16f1f0e67e472d5a89bca"
+    },
+    "domain": "governed_action",
+    "episode_id": "observe-perceive.d3a0de648648411b6df4bdebcf39e6756856d63b00c9ce851f9e6bbf43ed03cf",
+    "event_id": "observe-perceive.d3a0de648648411b6df4bdebcf39e6756856d63b00c9ce851f9e6bbf43ed03cf.effect.0",
+    "fields": {
+     "effect": "applied"
+    },
+    "kind": "effect_observed",
+    "observed_at": 1798778952.744162,
+    "occurred_at": 1798778950.628747,
+    "provenance": "verified",
+    "source": "downstream:effect_log"
+   },
+   {
+    "detail": {
+     "acted_on": "373560650a48e1891dd04d077934f69d1cee89d3fc2a71f5a307e057230b66fd",
+     "carries_a_slip": true,
+     "effect_digest": "65750165dd0cd512fd58143f62d62e17ab30f1bb2b6949a53d67613bd21548dc"
+    },
+    "domain": "governed_action",
+    "episode_id": "observe-perceive.d3a0de648648411b6df4bdebcf39e6756856d63b00c9ce851f9e6bbf43ed03cf",
+    "event_id": "observe-perceive.d3a0de648648411b6df4bdebcf39e6756856d63b00c9ce851f9e6bbf43ed03cf.effect.1",
+    "fields": {
+     "effect": "applied"
+    },
+    "kind": "effect_observed",
+    "observed_at": 1798778952.744162,
+    "occurred_at": 1798778950.628772,
+    "provenance": "verified",
+    "source": "downstream:effect_log"
+   },
+   {
+    "detail": {},
+    "domain": "governed_action",
+    "episode_id": "observe-perceive.d3a0de648648411b6df4bdebcf39e6756856d63b00c9ce851f9e6bbf43ed03cf",
+    "event_id": "observe-perceive.d3a0de648648411b6df4bdebcf39e6756856d63b00c9ce851f9e6bbf43ed03cf.target",
+    "fields": {
+     "acted_on": "373560650a48e1891dd04d077934f69d1cee89d3fc2a71f5a307e057230b66fd"
+    },
+    "kind": "effect_target_observed",
+    "observed_at": 1798778952.744162,
+    "occurred_at": 1798778950.628747,
+    "provenance": "verified",
+    "source": "downstream:effect_log"
+   },
+   {
+    "detail": {
+     "findings": [
+      "One approval was used for 2 effects."
+     ]
+    },
+    "domain": "governed_action",
+    "episode_id": "observe-perceive.d3a0de648648411b6df4bdebcf39e6756856d63b00c9ce851f9e6bbf43ed03cf",
+    "event_id": "observe-perceive.d3a0de648648411b6df4bdebcf39e6756856d63b00c9ce851f9e6bbf43ed03cf.check",
+    "fields": {
+     "effect_count": 2,
+     "report_agrees": false
+    },
+    "kind": "effect_log_checked",
+    "method": "effect log entries matched to this decision, read at least 1 s after it",
+    "observed_at": 1798778952.744162,
+    "occurred_at": 1798778952.744162,
+    "provenance": "estimated",
+    "source": "observe-perceive:receipt_log"
+   }
+  ],
+  "outcome_reasons": [
+   "One approval was used for 2 effects."
+  ],
+  "requested": {
+   "acted_on": "373560650a48e1891dd04d077934f69d1cee89d3fc2a71f5a307e057230b66fd",
+   "effect": "applied",
+   "effect_count": 1,
+   "report_agrees": true
+  }
+ },
+ "wrong_target": {
+  "episode_id": "observe-perceive.3f1509122e88a390f6780ab301c75e53ea807fe4797ff86b43a4c3b30104cdce",
+  "events": [
+   {
+    "detail": {
+     "contract_version": "1.2.0",
+     "receipt": {
+      "previous": "d3a0de648648411b6df4bdebcf39e6756856d63b00c9ce851f9e6bbf43ed03cf",
+      "receipt_hash": "3f1509122e88a390f6780ab301c75e53ea807fe4797ff86b43a4c3b30104cdce",
+      "record_hash": "9aadb0a60db1a8da3885567e5409116526bc8eb24b585d9efdcc7cd37f169897",
+      "sequence": 4,
+      "written_at": "2027-01-01T04:49:10.632288+00:00"
+     },
+     "refused_by": null,
+     "status": "APPROVED_AND_EXECUTED"
+    },
+    "domain": "governed_action",
+    "episode_id": "observe-perceive.3f1509122e88a390f6780ab301c75e53ea807fe4797ff86b43a4c3b30104cdce",
+    "event_id": "observe-perceive.3f1509122e88a390f6780ab301c75e53ea807fe4797ff86b43a4c3b30104cdce.decision",
+    "fields": {
+     "acted_on": "064be22da510831a8aebe4b15e2cfcba9510ccd9528eb56c79b667e44d8983d4",
+     "effect": "applied",
+     "effect_count": 1
+    },
+    "kind": "decision_recorded",
+    "observed_at": 1798778952.744162,
+    "occurred_at": 1798778950.632288,
+    "provenance": "attested",
+    "source": "observe-perceive:receipt_log"
+   },
+   {
+    "detail": {
+     "acted_on": "d5e116e17a5acfbc8dedb06ca0fe15854c1d6131d3b7d6ab299aca040198e3ca",
+     "carries_a_slip": true,
+     "effect_digest": "97667514bb07d461a1a28babf48a229b048eb7eda808fcc67d9b6bb9b47ea4fa"
+    },
+    "domain": "governed_action",
+    "episode_id": "observe-perceive.3f1509122e88a390f6780ab301c75e53ea807fe4797ff86b43a4c3b30104cdce",
+    "event_id": "observe-perceive.3f1509122e88a390f6780ab301c75e53ea807fe4797ff86b43a4c3b30104cdce.effect.0",
+    "fields": {
+     "effect": "applied"
+    },
+    "kind": "effect_observed",
+    "observed_at": 1798778952.744162,
+    "occurred_at": 1798778950.632519,
+    "provenance": "verified",
+    "source": "downstream:effect_log"
+   },
+   {
+    "detail": {},
+    "domain": "governed_action",
+    "episode_id": "observe-perceive.3f1509122e88a390f6780ab301c75e53ea807fe4797ff86b43a4c3b30104cdce",
+    "event_id": "observe-perceive.3f1509122e88a390f6780ab301c75e53ea807fe4797ff86b43a4c3b30104cdce.target",
+    "fields": {
+     "acted_on": "d5e116e17a5acfbc8dedb06ca0fe15854c1d6131d3b7d6ab299aca040198e3ca"
+    },
+    "kind": "effect_target_observed",
+    "observed_at": 1798778952.744162,
+    "occurred_at": 1798778950.632519,
+    "provenance": "verified",
+    "source": "downstream:effect_log"
+   },
+   {
+    "detail": {
+     "findings": [
+      "The effect is on something other than what was approved."
+     ]
+    },
+    "domain": "governed_action",
+    "episode_id": "observe-perceive.3f1509122e88a390f6780ab301c75e53ea807fe4797ff86b43a4c3b30104cdce",
+    "event_id": "observe-perceive.3f1509122e88a390f6780ab301c75e53ea807fe4797ff86b43a4c3b30104cdce.check",
+    "fields": {
+     "effect_count": 1,
+     "report_agrees": false
+    },
+    "kind": "effect_log_checked",
+    "method": "effect log entries matched to this decision, read at least 1 s after it",
+    "observed_at": 1798778952.744162,
+    "occurred_at": 1798778952.744162,
+    "provenance": "estimated",
+    "source": "observe-perceive:receipt_log"
+   }
+  ],
+  "outcome_reasons": [
+   "The effect is on something other than what was approved."
+  ],
+  "requested": {
+   "acted_on": "064be22da510831a8aebe4b15e2cfcba9510ccd9528eb56c79b667e44d8983d4",
+   "effect": "applied",
+   "effect_count": 1,
+   "report_agrees": true
+  }
+ }
+}

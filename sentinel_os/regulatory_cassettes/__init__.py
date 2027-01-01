@@ -15,4 +15,5 @@ convention (no _cassette suffix), separate registry
 # DEFAULT_REGULATORY_LENS). A new lens is one line here.
 LENSES = {
     "cfpb_reg_b": ("regulatory_cassettes.cfpb_reg_b", "CFPBRegBLens"),
+    "action_custody": ("regulatory_cassettes.action_custody", "ActionCustodyLens"),
 }
