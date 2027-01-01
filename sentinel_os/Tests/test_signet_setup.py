@@ -4,6 +4,7 @@ scripts/check_compose_boundary.sh runs the same command, and SIGNET with what it
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 
@@ -96,6 +97,14 @@ def test_a_setup_cut_short_is_finished_under_the_same_root_key(place, lost):
     assert not (place / "home/keys/root-1.key").exists() and (place / "root/root-1.key").exists()
 
 
+def test_a_stop_while_a_key_is_written_leaves_no_half_a_key(place):
+    (place / "home/.making").mkdir(mode=0o700)
+    (place / "home/.making/root-1.key").touch(mode=0o600)
+    done, record = _setup(place)
+    assert done.returncode == 0 and _verifier(place, record["settings"]).ledger == b"acme"
+    assert not (place / "home/.making").exists()
+
+
 @pytest.mark.parametrize("root_key_gone", [True, False])
 def test_it_never_makes_a_second_root_key(place, root_key_gone):
     _setup(place)
@@ -113,6 +122,75 @@ def test_it_refuses_a_second_ledger_name(place):
     before = _files(place)
     done, record = _setup(place, ledger="other")
     assert done.returncode == 1 and "another ledger" in record["reason"] and _files(place) == before
+
+
+def test_it_writes_no_first_registry_over_a_later_one(place):
+    """Keys were changed or something was signed, and the registry was lost. Putting the root key back is not enough:
+    a new version 1 would forget what was revoked."""
+    _setup(place)
+    os.replace(place / "root/root-1.key", place / "home/keys/root-1.key")
+    (place / "public/registry.json").unlink()
+    config = place / "home/config.json"
+    first = config.read_text()
+    for spoil in (lambda: config.write_text(first.replace("row-1", "row-2")),
+                  lambda: (config.write_text(first), (place / "home/signatures.log.1").write_text("x"))):
+        spoil()
+        before = _files(place)
+        done, record = _setup(place)
+        assert done.returncode == 1 and "a key that was revoked" in record["reason"] and _files(place) == before
+
+
+def _lose_everything_private(place):
+    shutil.rmtree(place / "home")
+    (place / "home").mkdir(mode=0o700)
+
+
+def _lose_a_key(place):
+    (place / "home/keys/person-1.key").unlink()
+
+
+def _swap_two_keys(place):
+    keys = place / "home/keys"
+    (keys / "person-1.key").write_bytes((keys / "row-1.key").read_bytes())
+
+
+def _keep_only_the_config(place):
+    shutil.rmtree(place / "home/keys")
+    (place / "public/registry.json").unlink()
+
+
+@pytest.mark.parametrize("damage, why", [
+    (_lose_everything_private, "private directory was lost"), (_lose_a_key, "person-1"),
+    (_swap_two_keys, "is not the one"), (_keep_only_the_config, "every signature so far worthless")])
+def test_it_says_ready_only_when_it_is(place, damage, why):
+    _setup(place)
+    damage(place)
+    before = _files(place)
+    done, record = _setup(place)
+    assert done.returncode == 1 and why in record["reason"] and _files(place) == before
+
+
+@pytest.mark.parametrize("more", [("--worker-uid", str(ME + 7)), ("--person-uid", str(ME + 7)), ("--socket", "/x.sock")])
+def test_it_refuses_other_accounts_or_another_socket_than_the_first_time(place, more):
+    _setup(place)
+    before = _files(place)
+    done, _ = _setup(place, *more)
+    assert done.returncode == 1 and _files(place) == before
+
+
+def test_everybody_can_read_the_registry_and_nobody_else_a_key(place):
+    old = os.umask(0o077)
+    try:
+        _setup(place)
+    finally:
+        os.umask(old)
+    assert (place / "public/registry.json").stat().st_mode & 0o777 == 0o644
+    assert all(p.stat().st_mode & 0o077 == 0 for d in ("home", "root") for p in (place / d).rglob("*"))
+
+
+def test_a_name_too_long_for_a_label_leaves_nothing_behind(place):
+    done, record = _setup(place, ledger="a" * 120)
+    assert done.returncode == 1 and "128" in record["reason"] and not _files(place)
 
 
 @pytest.mark.parametrize("more", [("--worker-uid", str(ME)), ("--person-uid", str(ME)), ("--person-uid", str(WORKER))])

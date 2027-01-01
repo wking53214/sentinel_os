@@ -165,6 +165,7 @@ except SignetRefused as exc:
 raise SystemExit("the worker got a person's signature")
 PY
 dc exec -T worker grep -qx "NoNewPrivs:[[:space:]]1" /proc/1/status || fail "the worker could gain an account it was not given"
+dc exec -T worker sh -c 'echo "" >> scripts/record_floor_policy.py' 2>/dev/null && fail "the worker can rewrite a command a person runs"
 floor=(python3 scripts/record_floor_policy.py --floor lens --level enforced --by Dana)
 if dc exec -T worker "${floor[@]}" >/dev/null 2>&1; then fail "the worker recorded what a person did"; fi
 dc run --rm --no-deps --user operator worker "${floor[@]}" || fail "a person's command could not record"

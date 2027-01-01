@@ -133,6 +133,8 @@ def signs_through_signet(tmp_path, monkeypatch):
     def switch():
         _use(monkeypatch, box)
         monkeypatch.setenv(sa.ENV_MIN_VERSION, "1")
+        # Production wants SIGNET under another account, and a test has only one. check_compose_boundary.sh has two.
+        monkeypatch.setattr(sa, "_own_account", lambda: box.uid + 1)
         return box
     yield switch
     box.stop()

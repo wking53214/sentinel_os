@@ -316,6 +316,10 @@ def verifier_from_env() -> Optional[SignetVerifier]:
         raise RuntimeError(f"{ENV_REGISTRY}={path!r} cannot be used: {exc}") from exc
 
 
+def _own_account() -> int:
+    return os.geteuid()
+
+
 def signer_from_env() -> Optional[SignetKey]:
     """The configured signer, or None when this process does not sign through SIGNET."""
     path = os.environ.get(ENV_SOCKET)
@@ -329,6 +333,9 @@ def signer_from_env() -> Optional[SignetKey]:
     if not (uid.isascii() and uid.isdigit()):
         raise RuntimeError(f"{ENV_SOCKET} is set, so {ENV_UID} must be the account number SIGNET runs as: without it "
                            f"any program that takes the socket's place would be asked to sign")
+    if os.environ.get("FORTRESS_ENV") == "production" and int(uid) == _own_account():
+        raise RuntimeError(f"SIGNET and this process are one account ({uid}), and with FORTRESS_ENV=production they must "
+                           f"be two: this process can open SIGNET's keys, and sign without it. See DEPLOYMENT.md")
     if os.environ.get("FORTRESS_ENV") == "production" and verifier.person_purpose is None:
         raise RuntimeError("SIGNET's registry lists no purpose for what a person did (sentinel-ledger-person), and with "
                            "FORTRESS_ENV=production it must: without it the worker can sign an approval in anybody's "

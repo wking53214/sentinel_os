@@ -26,8 +26,8 @@ OUT="${1:-ledger-$(date -u +%Y%m%dT%H%M%SZ).dump}"
 VERIFY_DB="ledger_verify_$$"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# Everything the owner login does runs without a signing key in its environment.
-NO_KEY=(env)
+# Everything the owner login does runs without a way to sign in its environment.
+NO_KEY=(env -u ICEBERG_LEDGER_SIGNET_SOCKET)
 for name in $(compgen -e ICEBERG_LEDGER_ATTESTATION_KEY || true); do NO_KEY+=(-u "$name"); done
 
 cleanup() { "${NO_KEY[@]}" dropdb -h "$HOST" -p "$PORT" -U "$USER" --if-exists "$VERIFY_DB" >/dev/null 2>&1 || true; }

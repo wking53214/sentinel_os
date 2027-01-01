@@ -15,9 +15,9 @@ or revoked again.
 It prints one JSON record with no secret in it. `settings` in that record is what the worker and every checker need.
 Take the root public key from there, not from a file beside the registry: it is what the registry is checked against.
 
-Safe to run again. It finishes a setup that was cut short, and replaces nothing that is there. It refuses a second
-ledger name, and it refuses to make a new root key where other keys are left: every signature so far would stop
-counting.
+Safe to run again. It finishes a setup that was cut short, and replaces nothing that is there. "ready" means it checked:
+every key is there and is the one the registry lists, for this ledger name and these accounts. It writes a registry
+only where nothing was ever signed: a lost one has to come back from a copy.
 
 Exit codes: 0 ready, 1 refused or failed, 2 wrong usage.
 """
@@ -42,6 +42,15 @@ class Refused(Exception):
     """What is there is not something this may add to."""
 
 
+def _sync(directory: Path) -> None:
+    """Have the names in a directory on the disk, and not only the files they name."""
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def _whole(path: Path, text: str) -> None:
     """Write a new private file whole or not at all."""
     part = path.with_name(f".{path.name}.part")
@@ -52,6 +61,7 @@ def _whole(path: Path, text: str) -> None:
         handle.flush()
         os.fsync(handle.fileno())
     os.replace(part, path)
+    _sync(path.parent)
 
 
 def _config(args) -> dict:
@@ -70,41 +80,84 @@ def _config(args) -> dict:
                      "sentinel-ledger-head": purpose("head", HEAD_LABEL, worker + person)}}
 
 
-def setup(args) -> dict:
+def _check(args, wanted: dict, config: Path, registry: Path) -> dict:
+    """What is there is whole, is what was asked for, and is what the registry says. Returns the registry's body."""
     from signet.config import load as load_config
-    from signet.keys import generate, load as load_key
+    from signet.keys import load as load_key
+    from signet.registry import public_key_hex
+
+    if not config.exists():
+        raise Refused(f"{registry} is there and {config} is not: SIGNET's private directory was lost. Restore it from "
+                      f"its backup")
+    there = load_config(config)
+    for name, want in wanted["purposes"].items():
+        found = there.purposes.get(name)
+        if found is None or found.label.decode() != want["label"]:
+            raise Refused(f"{config} is for another ledger: {name} is {found and found.label.decode()!r}")
+        if sorted(found.allowed_uids) != sorted(want["allowed_uids"]):
+            raise Refused(f"{config} lets the accounts {list(found.allowed_uids)} use {name}, and not "
+                          f"{want['allowed_uids']}")
+    if str(there.socket) != wanted["socket"]:
+        raise Refused(f"{config} says the socket is {there.socket}, and not {wanted['socket']}")
+    body = json.loads(registry.read_text(encoding="ascii"))["registry"]
+    current = {(k["purpose"], k["public_key"]) for k in body["keys"] if k["status"] == "current"}
+    for name, key_id in [("signet-log", there.log_key_id), *((p.name, p.key_id) for p in there.purposes.values())]:
+        if (name, public_key_hex(load_key(there.keys_dir, key_id))) not in current:
+            raise Refused(f"the key {key_id} is not the one {registry} lists for {name}")
+    return body
+
+
+def _first(args, wanted: dict, config: Path, registry: Path) -> None:
+    """Make the keys, the config and version 1 of the registry, or finish doing so. Only where nothing was signed."""
+    from signet.keys import generate
+
+    keys, making = args.home / "keys", args.home / ".making"
+    root = keys / f"{ROOT}.key"
+    made = [k for k in (LOG, *KEYS.values()) if (keys / f"{k}.key").exists()]
+    used = sorted(args.home.glob("signatures.log*")) or (
+        config.exists() and json.loads(config.read_text(encoding="ascii")) != wanted)
+    if used or (not root.exists() and (made or config.exists() or (args.root_dir / f"{ROOT}.key").exists())):
+        raise Refused(f"something was set up here before, and the registry {registry} is gone. Making it again could "
+                      f"make every signature so far worthless, or bring back a key that was revoked. Put the newest "
+                      f"registry back. If nothing was ever signed, and only then, start over with empty directories")
+    keys.mkdir(mode=0o700, exist_ok=True)
+    making.mkdir(mode=0o700, exist_ok=True)
+    for key_id in (ROOT, LOG, *KEYS.values()):  # the root key first: its absence then always means it was moved
+        if not (keys / f"{key_id}.key").exists():
+            (making / f"{key_id}.key").unlink(missing_ok=True)
+            generate(making, key_id)  # made aside and moved in whole: a stop halfway leaves no half a key
+            os.replace(making / f"{key_id}.key", keys / f"{key_id}.key")
+    making.rmdir()
+    _sync(keys)
+    if not config.exists():
+        _whole(config, json.dumps(wanted, indent=1) + "\n")
+    done = subprocess.run([sys.executable, "-m", "signet", "registry", "--config", str(config), "--out",
+                           str(registry)], capture_output=True, text=True, timeout=60)  # nosec B603
+    if done.returncode:
+        raise Refused(f"signet registry: {done.stderr.strip()}")
+
+
+def setup(args) -> dict:
+    from signet.keys import load as load_key
+    from signet.names import check_label
     from signet.registry import public_key_hex
 
     keys, config, registry = args.home / "keys", args.home / "config.json", args.public_dir / REGISTRY
-    keys.mkdir(mode=0o700, exist_ok=True)
     wanted = _config(args)
-    if config.exists():
-        there = {name: p.label.decode() for name, p in load_config(config).purposes.items()}
-        if there.get("sentinel-ledger-row") != wanted["purposes"]["sentinel-ledger-row"]["label"]:
-            raise Refused(f"{config} is for another ledger: {there}")
-    here, away = keys / f"{ROOT}.key", args.root_dir / f"{ROOT}.key"
+    for purpose in wanted["purposes"].values():
+        check_label(purpose["label"])
     if not registry.exists():
-        others = [k for k in (LOG, *KEYS.values()) if (keys / f"{k}.key").exists()]
-        if not here.exists() and (others or away.exists()):
-            raise Refused(f"there are keys here, but neither the registry {registry} nor the root key in {keys}. A new "
-                          f"root key would make every signature so far worthless. Put the registry back, or the root "
-                          f"key to write it again")
-        for key_id in (ROOT, LOG, *KEYS.values()):  # the root key first: its absence then always means it was moved
-            if not (keys / f"{key_id}.key").exists():
-                generate(keys, key_id)
-        if not config.exists():
-            _whole(config, json.dumps(wanted, indent=1) + "\n")
-        done = subprocess.run([sys.executable, "-m", "signet", "registry", "--config", str(config), "--out",
-                               str(registry)], capture_output=True, text=True, timeout=60)  # nosec B603
-        if done.returncode:
-            raise Refused(f"signet registry: {done.stderr.strip()}")
+        _first(args, wanted, config, registry)
+    body = _check(args, wanted, config, registry)
+    registry.chmod(0o644)  # it is public, and the worker and every checker read it under another account
+    here, away = keys / f"{ROOT}.key", args.root_dir / f"{ROOT}.key"
     if here.exists():
         if not away.exists():
             _whole(away, here.read_text(encoding="ascii"))
         if public_key_hex(load_key(args.root_dir, ROOT)) != public_key_hex(load_key(keys, ROOT)):
             raise Refused(f"{here} and {away} are two different root keys")
         here.unlink()
-    settings = {"ICEBERG_LEDGER_SIGNET_MIN_VERSION": str(json.loads(registry.read_text())["registry"]["version"])}
+    settings = {"ICEBERG_LEDGER_SIGNET_MIN_VERSION": str(body["version"])}
     if away.exists():
         settings["ICEBERG_LEDGER_SIGNET_ROOT_KEY"] = public_key_hex(load_key(args.root_dir, ROOT))
         root = f"{away}: copy it offline, twice, then delete it here"

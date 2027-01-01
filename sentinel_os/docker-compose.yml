@@ -86,7 +86,8 @@ services:
   # (1001), and writes down every signature it makes. The worker asks it over a
   # socket and holds no key. It needs no network and has none. Who may ask for
   # what is in its config: account 1000 (the worker) for ordinary rows, account
-  # 1002 (the people's commands) for what a named person did.
+  # 1002 (the people's commands) for what a named person did. Start those with
+  # `run --user operator`, a fresh container, and never `exec` in the worker's.
   #
   # One machine, so whoever runs this machine still controls both. Before real
   # customers SIGNET belongs on a machine of its own (DEPLOYMENT.md).
@@ -119,7 +120,13 @@ services:
     build: .
     container_name: sentinel-signet
     user: "1001:1001"
-    command: ["python3", "-m", "signet", "serve", "--config", "/var/lib/signet/config.json"]
+    command:
+      - sh
+      - -c
+      - >-
+        test -f /var/lib/signet/config.json || { echo "SIGNET is not set up. Run once:
+        docker compose run --rm signet-setup --ledger <name>" >&2; exit 2; };
+        exec python3 -m signet serve --config /var/lib/signet/config.json
     network_mode: none
     read_only: true
     cap_drop: ["ALL"]
@@ -239,8 +246,8 @@ services:
       # The worker constructs the ledger and signs every accountable claim in
       # it, through SIGNET (above). It holds no signing key, and with
       # FORTRESS_ENV=production the ledger refuses to start if it does.
-      # signet-setup prints the two values that come from .env. They are empty
-      # until it has run, and then the worker stops and names what is missing.
+      # signet-setup prints the two values that come from .env. Until it has
+      # run, signet says so in its log and the worker is not started.
       # Raise MIN_VERSION each time a registry is published: it is what keeps
       # one from before a key was revoked from being put back.
       ICEBERG_LEDGER_SIGNET_SOCKET: /run/signet/signet.sock

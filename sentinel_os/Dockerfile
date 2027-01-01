@@ -40,11 +40,14 @@ ENV FORTRESS_ENV=production
 # operator (1002) is for the commands that record what a named person did. The
 # last shares iceberg's group, and the anchor's directory is open to that
 # group, because both seal the anchor. SIGNET's directories are its own.
+# The code belongs to root, and every account only reads it: a worker that was
+# taken over must not rewrite a command that a person, or a check, runs next.
 RUN useradd --create-home --uid 1000 iceberg \
     && useradd --create-home --uid 1001 signet \
     && useradd --create-home --uid 1002 --gid iceberg operator \
     && mkdir -p /var/lib/sentinel/anchor \
-    && chown -R iceberg:iceberg /app /var/lib/sentinel/anchor \
+    && chown iceberg:iceberg /var/lib/sentinel/anchor \
+    && chmod -R a+rX,go-w /app \
     && chmod 0770 /var/lib/sentinel/anchor \
     && install -d -o signet -g signet -m 0700 /var/lib/signet /var/lib/signet-root \
     && install -d -o signet -g signet -m 0755 /var/lib/signet-public /run/signet

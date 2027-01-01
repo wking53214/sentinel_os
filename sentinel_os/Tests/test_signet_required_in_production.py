@@ -4,6 +4,7 @@ With the shared key, whoever can check a signature can make one, and the writer 
 development and for reading a ledger that was signed so. It no longer starts a production writer.
 """
 import os
+import subprocess
 
 import pytest
 import yaml
@@ -57,6 +58,30 @@ def test_signet_with_a_shared_key_beside_it_does_not_start(production, signs_thr
     production.setenv(att.ENV_KEY, _SHARED)
     with pytest.raises(RuntimeError, match="still set"):
         PostgreSQLLedger(**_NO_DATABASE)
+
+
+def test_signet_under_the_writers_own_account_does_not_start(production, signs_through_signet):
+    box = signs_through_signet()
+    production.setattr(sa, "_own_account", lambda: box.uid)
+    with pytest.raises(RuntimeError, match="one account"):
+        PostgreSQLLedger(**_NO_DATABASE)
+
+
+def test_the_backup_check_gives_the_owner_login_no_way_to_sign(tmp_path):
+    """scripts/ledger_backup_verify.sh, with each program it runs replaced by one that writes down what it was given."""
+    fakes, seen = tmp_path / "bin", tmp_path / "seen"
+    fakes.mkdir()
+    for name in ("pg_dump", "createdb", "pg_restore", "dropdb", "python3", "du"):
+        (fakes / name).write_text(f'#!/bin/bash\n{{ echo "== {name} $*"; env; }} >> "{seen}"\n')
+        (fakes / name).chmod(0o755)
+    done = subprocess.run(
+        ["bash", "scripts/ledger_backup_verify.sh", str(tmp_path / "out")], cwd=_APP, capture_output=True, text=True,
+        env={"PATH": f"{fakes}:/usr/bin:/bin", "POSTGRES_PASSWORD": "o", "ICEBERG_LEDGER_RUNTIME_PASSWORD": "r",
+             sa.ENV_SOCKET: "/run/signet/signet.sock", att.ENV_KEY: _SHARED}, timeout=30)
+    assert done.returncode == 0, done.stderr
+    ran = {part.split(" ", 1)[0]: part for part in seen.read_text().split("== ")[1:] if "verify_ledger" not in part}
+    for name in ("pg_dump", "createdb", "pg_restore", "dropdb", "python3"):
+        assert sa.ENV_SOCKET not in ran[name] and att.ENV_KEY not in ran[name], name
 
 
 @pytest.mark.parametrize("profile", [None, "staging", "development"])
