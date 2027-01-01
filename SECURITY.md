@@ -19,7 +19,7 @@ there are no separate patch releases (see below).
 
 There are no published releases. The repo has three old git tags (`v1-soft-release`, `v0.4.0-governor-hardening`, `harness-complete-verified`), and none of them is a supported line. **`main` is the only supported line.** Consumers
 pin a commit (as GSA-815 does) and move the pin forward deliberately. A
-security fix is a normal commit to `main` with an entry in `docs/CHANGELOG.md`.
+security fix is a normal commit to `main` with an entry in `docs/changelog/`.
 
 ## What this system is, and what it does not defend against
 

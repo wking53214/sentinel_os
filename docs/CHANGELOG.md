@@ -6,6 +6,9 @@
 Dated, human-readable summary of notable changes. Git history has the
 full detail; this is the skim version.
 
+**New entries do not go here.** Each is one file in [`changelog/`](changelog/README.md), so two pull
+requests never edit the same lines. This file holds the entries written before that, up to 2027-01-01.
+
 ## 2027-01-01
 
 - **Two pull requests no longer collide on `COMPLIANCE.md`.** Each re-check of it is now its own file in
