@@ -52,6 +52,14 @@ echo "$setup"
 [ "$setup" = "$(dc run --rm signet-setup --ledger boundary-check)" ] || fail "a second signet-setup changed something"
 sed -nE 's/^ *"(ICEBERG_LEDGER_SIGNET_[A-Z_]+)": "([0-9a-f]+)",?$/\1=\2/p' <<<"$setup" >> .env
 [ "$(grep -c '^ICEBERG_LEDGER_SIGNET_' .env)" = 2 ] || fail "signet-setup did not print the two settings"
+# A source is registered while the root key is at hand. Its own key would be made on its own machine; here it is thrown away.
+register='set -e; python3 scripts/evidence_source.py keygen --keys-dir /tmp/source --key-id bank-1 > /tmp/made
+  python3 scripts/evidence_source.py register --registry /var/lib/signet-public/registry.json --root-dir /var/lib/signet-root \
+    --source core_banking --role observer --key-id bank-1 --current-version 1 \
+    --public-key "$(sed -nE "s/.*\"public_key\": \"([0-9a-f]+)\".*/\1/p" /tmp/made)"'
+out="$(dc run --rm -T --entrypoint sh signet-setup -c "$register")" || { echo "$out"; fail "a source could not be registered"; }
+grep -q '"ICEBERG_LEDGER_SIGNET_MIN_VERSION": "2"' <<<"$out" || { echo "$out"; fail "registering a source made no new registry"; }
+sed -i 's/^ICEBERG_LEDGER_SIGNET_MIN_VERSION=.*/ICEBERG_LEDGER_SIGNET_MIN_VERSION=2/' .env
 # As DEPLOYMENT.md says: out of the volume, then gone from it.
 [ "$(dc run --rm -T --entrypoint cat signet-setup /var/lib/signet-root/root-1.key | head -1)" = "signet-key/1" ] \
   || fail "the root key cannot be copied out"
@@ -72,9 +80,19 @@ grep -q '"added": \[\]' /tmp/bootstrap.$$ && grep -q '"removed": \[\]' /tmp/boot
   || { cat /tmp/bootstrap.$$; fail "a second bootstrap changed something"; }
 rm -f /tmp/bootstrap.$$
 
-echo "== 3. The worker starts with the restricted account only"
+echo "== 3. The worker starts once a person has required signed cases, and with the restricted account only"
+source_floor=(python3 scripts/record_floor_policy.py --floor source --level enforced --by Dana)
 dc up -d worker
-worker_runs 1 || fail "the worker did not start"
+for _ in $(seq 30); do dc logs worker 2>&1 | grep -q "nobody has required" && break; sleep 1; done
+dc logs worker 2>&1 | grep -q "nobody has required" || fail "the worker does not say why it waits"
+[ "$(dc logs worker 2>&1 | grep -c "Worker starting")" = 0 ] || fail "the worker started before anybody required signed cases"
+if dc run --rm --no-deps worker "${source_floor[@]}" >/dev/null 2>&1; then fail "the worker met its own condition"; fi
+dc run --rm --no-deps --user operator worker "${source_floor[@]}" || fail "a person could not require signed cases"
+worker_runs 1 || fail "the worker did not start by itself afterwards"
+if out="$(dc run --rm --no-deps --user operator worker "${source_floor[@]/enforced/report}" 2>&1)"; then
+  fail "the requirement was taken down in production"
+fi
+grep -q "not taken down" <<<"$out" || { echo "$out"; fail "not refused for being production"; }
 held="$(dc exec -T worker env | cut -d= -f1)"
 grep -qx "ICEBERG_LEDGER_RUNTIME_PASSWORD" <<<"$held" || fail "the worker has no runtime login"
 if grep -qxE "POSTGRES_USER|POSTGRES_PASSWORD|PGPASSWORD" <<<"$held"; then
@@ -169,7 +187,7 @@ dc exec -T worker sh -c 'echo "" >> scripts/record_floor_policy.py' 2>/dev/null 
 floor=(python3 scripts/record_floor_policy.py --floor lens --level enforced --by Dana)
 if dc exec -T worker "${floor[@]}" >/dev/null 2>&1; then fail "the worker recorded what a person did"; fi
 dc run --rm --no-deps --user operator worker "${floor[@]}" || fail "a person's command could not record"
-[ "$(owner "SELECT split_part(authorized_by_sig, '.', 2) FROM ledger_entries WHERE record_kind = 'floor_policy'")" \
+[ "$(owner "SELECT split_part(authorized_by_sig, '.', 2) FROM ledger_entries WHERE data->>'floor' = 'lens'")" \
   = person-1 ] || fail "what a person did is not signed for a person"
 # With a shared key as well, or in place of SIGNET, it does not start.
 for with in "" "-e ICEBERG_LEDGER_SIGNET_SOCKET="; do

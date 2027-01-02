@@ -312,6 +312,12 @@ two settings it prints in `.env`. See "Signing through SIGNET" in
 `docker compose logs signet` says why. "SIGNET is not set up" means that
 `signet-setup` was never run. Jobs the ingress took meanwhile wait in the queue.
 
+### The worker keeps restarting: "nobody has required that on this ledger yet"
+
+In production only cases signed by the system they come from are recorded, and the worker waits until a person has required it.
+Register that system and record the floor: [Who may say what a case is](sentinel_os/DEPLOYMENT.md#who-may-say-what-a-case-is).
+The worker then starts by itself.
+
 ### The worker stops with "is not ready for the runtime account" or "Cannot connect to the ledger as the runtime account"
 
 Nobody has set this database up for this version, or the runtime password

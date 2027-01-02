@@ -234,7 +234,9 @@ services:
     environment:
       PYTHONUNBUFFERED: 1
       # The repo's production switch, also the image default. With it the
-      # ledger refuses to start without the head anchor set below.
+      # ledger refuses to start without the head anchor set below, and this
+      # worker waits until a person has required that every case is signed by
+      # the system it comes from (DEPLOYMENT.md, "Who may say what a case is").
       FORTRESS_ENV: production
       # The rule pack this worker governs with (cassettes/<name>_cassette.py).
       SENTINEL_CASSETTE: ${SENTINEL_CASSETTE:-mortgage}

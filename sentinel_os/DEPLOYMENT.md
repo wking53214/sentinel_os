@@ -12,7 +12,7 @@
 | `ICEBERG_LEDGER_RUNTIME_PASSWORD` | none (required) | Password of the restricted runtime role, the one login the worker, the human-review routes and the operator commands use. The role name comes from `ICEBERG_LEDGER_RUNTIME_USER`, which has no default in the ledger and is required (docker-compose sets `ledger_reader`; `scripts/verify_ledger.py` defaults to it). Nothing that opens the ledger starts without it |
 | `ICEBERG_LEDGER_READONLY_USER` / `ICEBERG_LEDGER_READONLY_PASSWORD` | `ledger_readonly` / none | The read-only account: SELECT on the ledger and nothing else. `scripts/bootstrap_ledger.py` makes it when the password is set. **The twin shipper requires it** where `POSTGRES_HOST` is set, never falls back to another login, and refuses any login that could do more than read. Give the customer's detector this account too (`--feed-dsn`), not `ledger_reader`, which can add rows. |
 | `FORTRESS_AUDIT_KEY` | unset | Secret that signs the `sage_k` audit log (`FORTRESS_AUDIT_LOG`). Unset → a random key held only by that process, with a warning, so the log cannot be verified after a restart. The literal `development-key` is a published value: warned about everywhere, refused in production. A record that cannot be written to `FORTRESS_AUDIT_LOG` raises `RuntimeError` and stops the cycle; it is never dropped silently. |
-| `FORTRESS_ENV` | unset | **One of `production`, `staging`, `development`, `dev`, `test`, `testing`, `ci`, `local`, or unset.** Any other value (`Production`, `prod`) stops every program here that reads it, since it may be `production` misspelt. Set to exactly `production` to make `sage_k` refuse to import without a unique `FORTRESS_AUDIT_KEY`, `GsaUniversalAdapter` refuse to start without a GSA chain key, `api_key_auth` (imported by the ingress, `api_server_v2.py`) refuse to start without `ICEBERG_API_KEYS` instead of generating a development key, and the ledger (`PostgreSQLLedger`) refuse to start without `ICEBERG_LEDGER_ANCHOR_PATH` and refuse to start with either developer-only override set (`ICEBERG_LEDGER_CONSERVATION_DEV_OVERRIDE`, `ICEBERG_LEDGER_ATTESTATION_DEV_OVERRIDE`). The Docker image sets it to `production`, and the compose file states it for the ingress and the worker. Any other program run from the image (an audit script, say) is a production profile too and needs the anchor path. |
+| `FORTRESS_ENV` | unset | **One of `production`, `staging`, `development`, `dev`, `test`, `testing`, `ci`, `local`, or unset.** Any other value (`Production`, `prod`) stops every program here that reads it, since it may be `production` misspelt. Set to exactly `production` to make `sage_k` refuse to import without a unique `FORTRESS_AUDIT_KEY`, `GsaUniversalAdapter` refuse to start without a GSA chain key, `api_key_auth` (imported by the ingress, `api_server_v2.py`) refuse to start without `ICEBERG_API_KEYS` instead of generating a development key, and the ledger (`PostgreSQLLedger`) refuse to start without `ICEBERG_LEDGER_ANCHOR_PATH` and refuse to start with either developer-only override set (`ICEBERG_LEDGER_CONSERVATION_DEV_OVERRIDE`, `ICEBERG_LEDGER_ATTESTATION_DEV_OVERRIDE`). The worker also refuses to start, and the ledger to record a decision, until a person has required [signed cases](#who-may-say-what-a-case-is). The Docker image sets it to `production`, and the compose file states it for the ingress and the worker. Any other program run from the image (an audit script, say) is a production profile too and needs the anchor path. |
 | `GSA_CHAIN_KEY` | unset | Secret that HMAC-signs the `sage_k` GSA hash chain when no `chain_key` is passed to `GsaUniversalAdapter`. Unset outside production: the chain is unkeyed and a sender can forge it. Required in production. Use a distinct key per environment. |
 | `CLAUDE_API_KEY` | unset | The governor's key, read by `sentinel_worker.py`. Without it the worker runs and every decision that needs a governor is recorded not approved (`No API client configured`). GSA-815's own governor client reads the same name. |
 | `GOVERNOR_TIMEOUT_S` | `20` | The most one governor call may take, in total. Then the decision is recorded not approved. |
@@ -212,8 +212,9 @@ docker compose up -d
 `docker-compose.yml` is the governed-lane stack for this kernel: `ledger`
 (Postgres) + `redis` + `ingress` (`api_server_v2.py`) + `signet` (the signer)
 + `worker` (`sentinel_worker.py` → `GovernanceHarness`). Before the first start
-it needs two one-off commands: [`signet-setup`](#with-the-compose-file) and
-[`ledger-bootstrap`](#provisioning-the-ledger-database).
+it needs two one-off commands, [`signet-setup`](#with-the-compose-file) and
+[`ledger-bootstrap`](#provisioning-the-ledger-database), and the worker waits for
+a third, which [requires signed cases](#who-may-say-what-a-case-is).
 
 ### Upgrading to 1.2.0: new cassette and lens labels
 
@@ -602,7 +603,12 @@ Once, before the first start. Choose the ledger's name with care: it is in every
        docker compose run --rm --entrypoint rm signet-setup /var/lib/signet-root/root-1.key
 
    Lose it and no key can ever be changed or revoked. Whoever has it can make every checker believe a key of theirs.
-3. `docker compose run --rm ledger-bootstrap`, then `docker compose up -d`.
+   **Before you delete it here,** register the first system that cases come from: steps 1 and 2 of
+   [Who may say what a case is](#who-may-say-what-a-case-is). It saves bringing the root key back.
+3. `docker compose run --rm ledger-bootstrap`, then `docker compose up -d`. The worker writes the ledger's first rows, says in
+   its log that nobody has required signed cases yet, and waits.
+4. A person requires them: step 4 under [Who may say what a case is](#who-may-say-what-a-case-is). The worker then starts by
+   itself, within a minute or so.
 
 SIGNET runs as account 1001, in a container with no network. The worker (account 1000) reaches its socket and its registry
 and none of its keys. A command that records what a named person did runs as a third account, `operator` (1002), because
@@ -662,14 +668,19 @@ SIGNET shows which program asked for a signature. It cannot show that anybody su
 comes from signs it, with a key of its own that no machine here holds:
 
 1. On that system: `python3 scripts/evidence_source.py keygen --help`. The private half never leaves it.
-2. With the root key at hand: `evidence_source.py register`, with `--current-version` the version every checker has now, so that an
+2. With the root key at hand: `evidence_source.py register` (in the compose file, `docker compose run --rm -T --entrypoint python3
+   signet-setup scripts/evidence_source.py register --registry /var/lib/signet-public/registry.json --root-dir
+   /var/lib/signet-root ...`). It prints the new `ICEBERG_LEDGER_SIGNET_MIN_VERSION`, which goes into `.env` at once. Give it `--current-version` the version every checker has now, so that an
    old copy of the registry cannot bring back a key that was cancelled since. An `observer` saw what it reports and may state a whole case. An
    `actor` (a decision engine, an AI) may only state its own claims, which are never judged as fact.
 3. That system adds its signed statement to each submission. `governance/source_statement.py` has the exact form, and `sign`.
-4. When every source signs: `scripts/record_floor_policy.py --floor source --level enforced --by <name>`, as a person. From that row
-   on a case without a source's signature is refused, and one on the ledger is a violation in every checker.
+4. `scripts/record_floor_policy.py --floor source --level enforced --by <name>`, as a person (in the compose file, with
+   `docker compose run --rm --no-deps --user operator worker python3` in front). From that row on a case without a source's
+   signature is refused, and one on the ledger is a violation in every checker.
 
-Without step 4 an unsigned case is recorded as before, and a worker that was taken over can invent one. **What it shows is that
+**With `FORTRESS_ENV=production` step 4 is not optional.** Until it is done the worker does not start and the ledger records no
+decision, and it cannot be undone there. So nothing goes live before the system its cases come from can sign them. Anywhere else
+it is a choice, and without it an unsigned case is recorded as before: a worker that was taken over can invent one. **What it shows is that
 this source said exactly this. It does not show that it is true**, nor that what Sentinel then found was recorded honestly.
 
 ### The signer on its own machine
@@ -689,7 +700,8 @@ On the writer machine, with `-f docker-compose.yml -f deploy/separate-signer/wri
 5. `run --rm -T --no-deps --entrypoint bash signet /opt/separate-signer/link.sh keygen` prints this machine's public key. The
    signer's administrator writes it to `/etc/signet-gate/accounts/ledger-worker` in the gate's volume (owner root, not writable
    by others).
-6. `run --rm ledger-bootstrap`, then `up -d`.
+6. `run --rm ledger-bootstrap`, then `up -d`. The worker waits until a person, from their own machine (below), has required
+   signed cases.
 
 **People sign from a machine of their own**, never the writer's: the same link with `SIGNER_ACCOUNT=ledger-people`, its key in
 `accounts/ledger-people`. Open the port to those machines only. Removing a file from `accounts` and restarting the gate shuts
@@ -702,7 +714,7 @@ that machine out at once.
 | Sign as a person | No, if people sign from elsewhere | **Yes** |
 | Change or remove signed rows unseen | No: SIGNET's log shows it, if somebody compares | Not without the ledger's database |
 | Stop everything | **Yes** | **Yes** |
-| Make a case a source did not sign pass | No, with the source floor enforced | With the ledger's database, **yes**: by signing a row that lifts the floor. That row stays on the chain |
+| Make a case a source did not sign pass | No, with the source floor enforced | With the ledger's database, **yes**: by signing a row that lifts the floor. That row stays on the chain, and an honest production worker stops on it |
 | Decide which keys are believed | No | No: that is the root key, which is on neither |
 
 Both together can rewrite everything, except that they cannot make a source's signature, and cannot reach what somebody else

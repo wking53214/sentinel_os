@@ -45,14 +45,18 @@ directory:
 ```bash
 export POSTGRES_PASSWORD="choose-one"
 export ICEBERG_LEDGER_RUNTIME_PASSWORD="choose-another"
-export ICEBERG_LEDGER_ATTESTATION_KEY="$(openssl rand -hex 32)"
 export ICEBERG_API_KEYS="yourkey:yourname"
+docker compose run --rm signet-setup --ledger yourname   # once: makes the signing keys, prints two settings
 docker compose run --rm ledger-bootstrap   # once: sets the database up, then exits
 docker compose up -d
 ```
 
-The worker stops, and says so, on a database the bootstrap has not set up.
-`docker compose up` refuses to start unless all four are set (see
+Put the two settings in `.env` before the second command. The worker then waits
+until a person has required that every case is signed by the system it comes
+from. [DEPLOYMENT.md](DEPLOYMENT.md#with-the-compose-file) has each step, and
+what to do with the root key. The worker stops, and says so, on a database the
+bootstrap has not set up.
+`docker compose up` refuses to start unless all three are set (see
 [.env.example](.env.example) and [TROUBLESHOOTING.md](../TROUBLESHOOTING.md)).
 Only the ingress is published, on port 8000. The database and Redis stay inside
 Docker's network.

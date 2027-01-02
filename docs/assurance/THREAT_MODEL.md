@@ -99,7 +99,7 @@ people to hold the two sides. Whether two people do is outside what this reposit
 
 Shared limits: the worker and people share the `head` purpose and its rate, so a worker that was taken over can use it up and keep
 people's records from being written. The queue has no password inside the compose network: with the source floor enforced a forged
-submission is refused, and without it, it is not.
+submission is refused, and without it, it is not. In production the worker does not run without it (`APPLY_signed_cases_required.md`).
 
 ## 7. Assumptions
 

@@ -1,6 +1,7 @@
 # Production readiness, January 2, 2027
 
-**Not ready for production. Ready for a supervised pilot in which no real outcome depends on it.** Code assessed: `d78e494`.
+**Not ready for production. Ready for a supervised pilot in which no real outcome depends on it.** Code assessed: `d78e494`,
+and decision 11 below, built after it. The scores were not taken again.
 How it was tested, and the two scorecards in full: `EVIDENCE_TRUST_REPORT.md`.
 
 | | Before this campaign | Now |
@@ -27,14 +28,15 @@ it agrees on 652 of 652 ledgers.
 **What could not be proved?** That a case is true. That a named person was there. Anything about two real machines, two real
 administrators, a real source, a real AI provider, or days of running.
 
-**What remains dangerous?** The source floor is **off until a person turns it on**, and no real source signs yet. Until both, a
-writer that was taken over can still invent a case.
+**What remains dangerous?** No real source signs yet, so nothing shows the signed path working with one. Production no longer runs
+without the source floor (decision 11). Outside production it is still a choice, and without it a writer that was taken over can
+invent a case.
 
 ## 2. Residual risks
 
 | # | Risk | Who can use it | What limits it |
 |---|---|---|---|
-| 1 | The source floor is off, or a source does not sign | Whoever takes over the writer | Turn it on with the first real source. **Owner: should production refuse to run without it?** |
+| 1 | The writer is taken over **before** the source floor is recorded, or a ledger runs outside the production profile without it | Whoever takes over the writer | In production nothing is decided before the floor (decision 11). A taken-over program does not obey that, and a checker has no objection to an unsigned decision from before the floor row: look for one when you record it |
 | 2 | A source that lies, or was taken over, signs false cases that verify | The source | Nothing here. Its name is on them |
 | 3 | A case left out or held back | The writer, or whoever holds the queue | A gap in the source's count. A cut at the end does not show: compare with the source |
 | 4 | Sentinel's own finding misstated about a true case | The writer | The case is sealed, so it can be judged again |
@@ -54,7 +56,7 @@ writer that was taken over can still invent a case.
 ## 3. Production blockers
 
 1. No review by a person outside the project.
-2. No real source signs, and the source floor is off until somebody turns it on.
+2. No real source signs. Since decision 11 that also keeps the worker from starting in production.
 3. Signer and writer were never run on two real machines by two people.
 4. Nothing runs the checks on a schedule, or keeps anchors and SIGNET's log somewhere else.
 5. No run with a real AI provider, real volume, or for longer than hours.
@@ -62,7 +64,7 @@ writer that was taken over can still invent a case.
 7. The letter step is not connected to anything that sends letters.
 8. COMPLIANCE.md's legal mappings have had no lawyer's review.
 
-**For a supervised pilot:** have the source sign, turn the source floor on, run SIGNET as the compose file does, run
+**For a supervised pilot:** have the source sign, require it (the worker waits for that), run SIGNET as the compose file does, run
 `verify_ledger.py` and the comparison with SIGNET's log every day, copy each anchor off the machine, and have a person decide every
 real case without relying on this.
 
@@ -70,7 +72,8 @@ real case without relying on this.
 
 Made on January 1, 2027. Each recommendation was attacked before it was put to the owner, and nine of the first twelve changed.
 **Built since:** numbers 5, 6 and 10 (`APPLY_link_people_settings.md`), number 1 (`APPLY_signet_required.md`), and numbers 2, 7
-and the first half of 9 (`APPLY_evidence_trust.md`). Number 3 is how it always worked. **Not built:** number 8, the two people of
+and the first half of 9 (`APPLY_evidence_trust.md`). Number 11 was made and built on January 1, after the others
+(`APPLY_signed_cases_required.md`). Number 3 is how it always worked. **Not built:** number 8, the two people of
 number 4, and the harm and shadow kinds of number 9.
 
 | | Decision | Chosen | What it does not do |
@@ -85,6 +88,7 @@ number 4, and the harm and shadow kinds of number 9.
 | 8 | A receipt for one decision | Built before applicants are promised a check | It cannot show a later correction, and a whole row shows the lender's rules |
 | 9 | Kinds not signed yet | Observed events first, then harm and shadow kinds once something writes them | An event is sealed in its signed decision, and signed by its source where the floor is on |
 | 10 | A safety setting missing or misspelt in production | Refuse to start | A setting that is present but old still passes |
+| 11 | Cases nobody signed, in production | Refused: no worker and no decision until a person requires signatures | No customer goes live before their system can sign. A signed case may still be false |
 
 **Dropped.** What to do with rows from before, and with 32-bit row numbers. The owner says no ledger is running outside tests, and
 a new one starts with SIGNET and 64-bit numbers.

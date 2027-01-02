@@ -135,6 +135,13 @@ class SourceRefused(ValueError):
     breaker_not_at_fault = True  # the database answered; circuit_breaker.py
 
 
+#: Why a production ledger records no decision, and its worker does not start, before a person asked for signed cases.
+SOURCE_FLOOR_IN_PRODUCTION = (
+    "a production profile (FORTRESS_ENV=production) records only cases their source signed, and nobody has required "
+    "that on this ledger yet. Register the source (scripts/evidence_source.py), then, as a person: "
+    "scripts/record_floor_policy.py --floor source --level enforced --by <name>. DEPLOYMENT.md, \"Who may say what a "
+    "case is\"")
+
 #: How far a source's clock may run ahead of this one.
 SOURCE_CLOCK_SKEW_MS = 300_000
 
@@ -2030,6 +2037,9 @@ class PostgreSQLLedger:
         if not isinstance(set_by, str) or not set_by.strip():
             raise ValueError("record_floor_policy requires set_by: a floor "
                              "moved by no one is the act this row exists to rule out")
+        if (floor, level) == (SOURCE_FLOOR, LEVEL_REPORT) and os.getenv("FORTRESS_ENV") == "production":
+            raise ValueError("a production profile (FORTRESS_ENV=production) records only cases their source signed, so "
+                             "this floor is not taken down there: no decision could be recorded after it")
         if (floor, level) == (SOURCE_FLOOR, LEVEL_ENFORCED):
             signet = attestation_keyset().signet
             if signet is None or not sources_of(signet):
@@ -2585,9 +2595,12 @@ class PostgreSQLLedger:
 
     def _source_fault_on_chain(self, cursor, statements: Any, episode_id: Any,
                                replaces_hash: Optional[str]) -> Optional[str]:
-        """The two questions only the chain answers, asked under the lock a write holds."""
+        """The questions only the chain answers, asked under the lock a write holds."""
+        required = self._judge().source_required(cursor)
+        if not required and os.getenv("FORTRESS_ENV") == "production":
+            return SOURCE_FLOOR_IN_PRODUCTION
         if statements is None:
-            if self._judge().source_required(cursor):
+            if required:
                 return "this ledger records only a case its source signed, and no source signed this one"
             return None
         if replaces_hash:
@@ -2597,6 +2610,15 @@ class PostgreSQLLedger:
                 return "it replaces no earlier decision of this ledger about the same episode"
         said = whole_case({"decision_output": {SOURCE_STATEMENTS_KEY: statements}})
         return said and out_of_order(said, self._judge().last_statement(cursor, said))
+
+    def source_required(self) -> bool:
+        """Whether a person's signed row says that every case has to be signed by its source."""
+        conn = self.pool.getconn()
+        try:
+            return self._judge().source_required(conn.cursor())
+        finally:
+            conn.rollback()
+            self.pool.putconn(conn)
 
     def source_fault(self, statements: Any, episode_id: str, digest: str, events: List[Any],
                      replaces_hash: Optional[str] = None, node: Any = None) -> Optional[str]:

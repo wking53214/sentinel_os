@@ -59,6 +59,13 @@ dc --profile bootstrap build --quiet worker ledger-bootstrap signet signet-setup
 setup="$(dc run --rm signet-setup --ledger drills)"
 sed -nE 's/^ *"(ICEBERG_LEDGER_SIGNET_[A-Z_]+)": "([0-9a-f]+)",?$/\1=\2/p' <<<"$setup" >> .env
 dc run --rm -T --entrypoint cat signet-setup /var/lib/signet-root/root-1.key > "$kept/root-1.key"
+# A source is registered while the root key is at hand. Its own key would be made on its own machine; here it is thrown away.
+register='set -e; python3 scripts/evidence_source.py keygen --keys-dir /tmp/source --key-id bank-1 > /tmp/made
+  python3 scripts/evidence_source.py register --registry /var/lib/signet-public/registry.json --root-dir /var/lib/signet-root \
+    --source core_banking --role observer --key-id bank-1 --current-version 1 \
+    --public-key "$(sed -nE "s/.*\"public_key\": \"([0-9a-f]+)\".*/\1/p" /tmp/made)"'
+dc run --rm -T --entrypoint sh signet-setup -c "$register" >/dev/null || fail "a source could not be registered"
+setting ICEBERG_LEDGER_SIGNET_MIN_VERSION 2
 dc run --rm --entrypoint rm signet-setup /var/lib/signet-root/root-1.key
 dc up -d --wait ledger redis signet
 dc run --rm ledger-bootstrap | grep '"result": "ready"' || fail "bootstrap"
@@ -84,6 +91,8 @@ refused "a check with the old registry" "version|older" worker_py scripts/verify
 put_registry "$kept/registry-3"; verifies "with the right registry back"
 
 echo "== 4. The database goes away while the worker runs, and comes back"
+dc run --rm -T --no-deps --user operator worker python3 scripts/record_floor_policy.py --floor source --level enforced --by Dana \
+  || fail "a person could not require signed cases"
 dc up -d worker; sleep 3
 dc stop ledger >/dev/null 2>&1
 refused "a row with no database" "connect|refused|translate" ingest X-2
