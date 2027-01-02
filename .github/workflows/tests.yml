@@ -362,3 +362,15 @@ jobs:
           # then starts with the restricted account only, and the attacks run
           # from inside its container with everything it holds.
           sentinel_os/scripts/check_compose_boundary.sh
+
+  separate-signer:
+    # The two-machine arrangement (sentinel_os/deploy/separate-signer), with
+    # root on the writer machine as the attacker. Both "machines" are container
+    # sets on one runner: this shows what crosses the wire, not that two real
+    # machines have two administrators.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: A writer machine with root lost cannot sign for a person or hide a cut
+        run: sentinel_os/scripts/check_separate_signer.sh
