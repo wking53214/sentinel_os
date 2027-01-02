@@ -522,3 +522,23 @@ def test_a_thief_of_a_source_key_and_the_owner_login_rewrites_an_old_decision(pl
     _clean(place.ledger, place.run, place.dbname)
     late = place.process_call(place.sources.signed(_case("C-3")))
     assert late["error"] == "source_refused"
+
+
+def test_a_key_replaced_before_it_ever_signed_is_not_the_newer_one(place, monkeypatch):
+    """person-1 was replaced before any person recorded anything. Whoever kept it signs a release of the floor, and its
+    first row comes after person-2's."""
+    box = place.sources.box
+    assert signet_keys.main(["--name", "person", "--to", "person-2", "--home", str(box.root), "--registry",
+                             str(box.registry), "--root-dir", str(box.keys), "--root-key-id", "root.1"]) == 0
+    box.stop()
+    box.start()
+    _require(place)
+    rows = _rows(place.run)
+    policy = next(r for r in rows if r["record_kind"] == "floor_policy")
+    _insert(place.run, _resign(box, {**policy, "data": {**policy["data"], "level": "report"},
+                                     "previous_hash": rows[-1]["current_hash"]}, "person-1"))
+    out = answers(place, monkeypatch, _rows(place.run)[-1]["id"])
+    assert found_by_all(out)
+    assert any("person-2 replaced" in v for v in out["verify_chain"]), out
+    assert not any(f"Entry {policy['id']}:" in v for v in out["verify_chain"]), "the honest row still counts"
+    assert "no source signed" in place.process_call(_case("N-1"))["detail"]

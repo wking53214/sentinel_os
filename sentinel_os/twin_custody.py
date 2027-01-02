@@ -867,17 +867,23 @@ def outdated_signature(row: Dict[str, Any], firsts: Dict[str, Any], keys: Any) -
     has the old key can make a signature that holds, and no honest row carries
     one: a writer does not sign with a key that was replaced, so an operator who
     wants the old one back makes a new one. A key for a person's acts and one for
-    other rows replace nothing of each other. `firsts` is note_signet_key's."""
+    other rows replace nothing of each other. The key the registry has in use is the
+    newest whenever its first row came: one it replaced may never have signed
+    before. `firsts` is note_signet_key's."""
     if not firsts:
         return None
     late = shared_key_after_signet(row, min(
         (first for first in firsts.values() if first < row.get("id")), default=None))
-    key_id = _signet_key_id(row.get(_SIGNATURE_FIELD))
-    if late or key_id not in firsts:
+    key_id, signet = _signet_key_id(row.get(_SIGNATURE_FIELD)), _as_keyset(keys).signet
+    purpose = signet and signet.key_purpose(key_id)
+    if late or purpose is None:
         return late
-    purpose_of = _as_keyset(keys).signet.key_purpose
+    began, in_use = firsts.get(key_id, row.get("id")), signet.registry.current(purpose)
+    if in_use is not None and in_use.key_id == key_id:
+        return None
     taken_over = min(((first, other) for other, first in firsts.items()
-                      if firsts[key_id] < first < row.get("id") and purpose_of(other) == purpose_of(key_id)),
+                      if first < row.get("id") and signet.key_purpose(other) == purpose and other != key_id
+                      and (first > began or in_use is not None and other == in_use.key_id)),
                      default=None)
     return taken_over and (f"signed with SIGNET key {key_id}, which {taken_over[1]} replaced at row "
                            f"{taken_over[0]}")

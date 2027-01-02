@@ -95,7 +95,7 @@ A shared key's **fingerprint** is the first 16 hex digits of the hash of `sentin
 **SIGNET's registry** is an object with `registry` and `signature`. The signature is hex; decoded, it is a key id, `:`, and 64 bytes
 of Ed25519 by the root key over `signet-registry/1`, a newline, and the compact JSON of `registry`. That object holds `keys`, a list
 (`key_id`, `public_key`, `purpose`, `status`: `current`, `verify-only` or `revoked`) and `purposes`, an object by name, each with its
-`label`. `public_key` is 64 hex digits.
+`label`. `public_key` is 64 hex digits. A `verify-only` key was replaced: it signs no more, and what it signed while it was in use counts.
 
 **A revoked key.** Nothing it signed counts, unless `purposes` has one named `sentinel-cut.<key id>` whose label is exactly
 `sentinel-key-held-until/1 <key id> <row> <64 hex>` and a newline, with no leading zero in the number. Then a row with an `id` up
@@ -111,7 +111,7 @@ it holds another one there, or passes that `id` without it, history was written 
 | `binding_attestation` | `cassette_binding` is named and signed |
 | `evidence_attestation` | `contract_ingest`, `contract_egress`, `contract_approval`, `contract_deletion`, `regulatory_disclosure` is signed by content (`abv3`, `abv4`) |
 | row signed `abv4` | signature is `abv4` too |
-| row signed by a newer SIGNET key | signature by the one of the same purpose that it replaced is worthless. Newer is the one whose first row comes later |
+| row signed by a newer SIGNET key | signature by the one of the same purpose that it replaced is worthless. Newest is the one the registry calls `current`, wherever its first row is. Of two others, the one whose first row comes later |
 
 ## 5. The anchor
 
@@ -160,6 +160,7 @@ holds them. A decision older than that lists the ids only, or nothing.
 `<key id>.<86 characters>`, as in `abv4`, over a label and then the compact JSON of `statement`, by a key the registry lists for the
 purpose `sentinel-source.<source>`. That purpose's label is `sentinel-source-observer/1 <source> <ledger name>` or
 `sentinel-source-actor/1 <source> <ledger name>`, and a newline. What is revoked and from where on is as for a row, by the decision's `id`.
+The order of keys is not asked here: a source's replaced key keeps counting until it is revoked.
 
 A statement has exactly `schema` (`sentinel-source-statement/1`), `ledger`, `source`, `episode_id`, `episode_digest` (64 hex, or
 empty), `correction`, `sequence`, `issued_at` and `events`, a list of `{"event_id", "sha256"}`. They hold together when:
