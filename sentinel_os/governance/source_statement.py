@@ -244,10 +244,11 @@ class SourceWalk:
         (row, _, bodies, since), self._open = self._open, None
         asked = row.get("input_data")
         episode = asked.get("episode_id") if isinstance(asked, dict) else None
-        self._episodes[row.get("current_hash")] = episode
         answer, why = check(row, bodies, self._signet)
-        if answer == SOURCED and self._episodes.get(row.get("replaces_hash"), episode) != episode:
-            answer, why = FALSE, "it replaces a decision about another episode"
+        replaced = row.get("replaces_hash")
+        if answer == SOURCED and replaced and self._episodes.get(replaced) != episode:
+            answer, why = FALSE, "it replaces no earlier decision of this ledger about the same episode"
+        self._episodes[row.get("current_hash")] = episode
         if answer == SOURCED or (answer == UNSOURCED and since is None) or (answer == UNCHECKABLE and self._blind):
             return None
         if answer == UNSOURCED:

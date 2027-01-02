@@ -27,7 +27,7 @@ from Tests.test_submission_job_ids import _body
 from canonical_fields import SOURCE_RECEIVED_AT_KEY, SOURCE_STATEMENTS_KEY
 from cassettes.mortgage_cassette import MortgageCassette
 from governance import signet_attestation as sa
-from governance.authorized_by_attestation import KeySet, attestation_keyset
+from governance.authorized_by_attestation import KeySet, attestation_keyset, signet_row_payload
 from governance.counted_rows import COUNTED, RowJudge
 from governance.ledger_postgres import PostgreSQLLedger, SourceRefused
 from governance.source_statement import SourceWalk, sign
@@ -357,10 +357,39 @@ def test_a_signed_correction_cannot_be_turned_on_another_case(place, monkeypatch
     other = [r for r in _rows(place.run) if r["record_kind"] == "governance_decision"][0]["current_hash"]
     fix = place.sources.signed(_case("V-2", 240000.0, "d2", correction=True))
     monkeypatch.setattr(place.ledger, "latest_episode_decision_hash", lambda episode_id: other)
-    assert "another episode" in place.process_call(fix)["detail"]
+    assert "about the same episode" in place.process_call(fix)["detail"]
     _taken_over(monkeypatch)
     assert place.process_call(fix)["error"] is None
-    assert "another episode" in _every_checker(place, monkeypatch)[1]
+    assert "about the same episode" in _every_checker(place, monkeypatch)[1]
+
+
+def test_a_signed_correction_cannot_be_turned_on_nothing(place, monkeypatch):
+    """The decision it corrects would stay in force beside it. The ledger's own code does not write such a row, so this
+    one is put in with SQL, signed by SIGNET as the worker may ask."""
+    _require(place)
+    place.process_call(place.sources.signed(_case("V-3")))
+    assert place.process_call(place.sources.signed(_case("V-3", 240000.0, "d2", correction=True)))["error"] is None
+    rows = _rows(place.run)
+    at = max(i for i, r in enumerate(rows) if r["record_kind"] == "governance_decision")
+    decision = {**rows[at], "replaces_hash": "ab" * 32}
+    signet, raw = attestation_keyset().signet, load(place.sources.box.keys, "row-1")
+    decision["authorized_by_sig"] = "abv4." + sa.encode_signature(b"row-1:" + raw.sign(signet_row_payload(
+        signet.label_of("governance_decision"), decision["authorized_by"], decision["previous_hash"],
+        "governance_decision", tc.content_prehash_of(decision))))
+    decision["current_hash"] = tc.recompute_current_hash(decision)
+    event = {**rows[at + 1], "previous_hash": decision["current_hash"]}
+    event["current_hash"] = tc.recompute_current_hash(event)
+    for row in (decision, event):
+        place.run("ALTER TABLE ledger_entries DISABLE TRIGGER ALL; UPDATE ledger_entries SET replaces_hash = %s, "
+                  "authorized_by_sig = %s, previous_hash = %s, current_hash = %s WHERE id = %s; "
+                  "ALTER TABLE ledger_entries ENABLE TRIGGER ALL", row["replaces_hash"], row["authorized_by_sig"],
+                  row["previous_hash"], row["current_hash"], row["id"])
+    conn = psycopg2.connect(**{**PG_CONFIG, "dbname": place.dbname})
+    assert RowJudge(attestation_keyset()).judge(conn.cursor(), [decision["id"]])[decision["id"]][0] != COUNTED
+    conn.close()
+    for found in (tc.verify_rows(_rows(place.run), attestation_keyset())[2],
+                  " ".join(place.ledger.verify_chain(mode="full")["violations"])):
+        assert "about the same episode" in found, found
 
 
 def test_a_decision_is_not_replaced_without_a_signed_correction(place, monkeypatch):

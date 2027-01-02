@@ -190,10 +190,11 @@ class RowJudge:
         answer, why = check_sources(row, bodies, self.keys.signet)
         if answer == SOURCED and row.get("replaces_hash"):
             cursor.execute("SELECT count(*) AS n FROM ledger_entries WHERE current_hash = %s "
-                           "AND input_data->>'episode_id' = %s", (row["replaces_hash"], row["input_data"]["episode_id"]))
+                           "AND record_kind = 'governance_decision' AND input_data->>'episode_id' = %s AND id < %s",
+                           (row["replaces_hash"], row["input_data"]["episode_id"], row["id"]))
             found = cursor.fetchone()
             if not (found["n"] if isinstance(found, dict) else found[0]):
-                answer, why = FALSE, "it replaces a decision about another episode"
+                answer, why = FALSE, "it replaces no earlier decision of this ledger about the same episode"
         required = next((on for since, on in reversed(policies) if since < row["id"]), False)
         if answer == FALSE or (answer == UNSOURCED and required):
             return NOT_OURS, why

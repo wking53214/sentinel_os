@@ -2594,7 +2594,7 @@ class PostgreSQLLedger:
             cursor.execute("SELECT input_data->>'episode_id' FROM ledger_entries WHERE current_hash = %s "
                            "AND record_kind = 'governance_decision'", (replaces_hash,))
             if cursor.fetchone() != (episode_id,):
-                return "it replaces a decision about another episode"
+                return "it replaces no earlier decision of this ledger about the same episode"
         return None
 
     def source_fault(self, statements: Any, episode_id: str, digest: str, events: List[Any],
