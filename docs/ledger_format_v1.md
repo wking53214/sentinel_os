@@ -93,7 +93,12 @@ A shared key's **fingerprint** is the first 16 hex digits of the hash of `sentin
 
 **SIGNET's registry** is an object with `registry` and `signature`. The signature is hex; decoded, it is a key id, `:`, and 64 bytes
 of Ed25519 by the root key over `signet-registry/1`, a newline, and the compact JSON of `registry`. That object holds `keys`
-(`key_id`, `public_key`, `purpose`, `status`: `current`, `previous` or `revoked`) and `purposes`, each with its `label`.
+(`key_id`, `public_key`, `purpose`, `status`: `current`, `verify-only` or `revoked`) and `purposes`, each with its `label`.
+
+**A revoked key.** Nothing it signed counts, unless `purposes` has one named `sentinel-cut.<key id>` whose label is exactly
+`sentinel-key-held-until/1 <key id> <row> <64 hex>` and a newline, with no leading zero in the number. Then a row with an `id` up
+to `<row>` counts as if the key were `verify-only`, and the chain must hold a row with that `id` and that `current_hash`. Where
+it holds another one there, or passes that `id` without it, history was written again. A whole chain that ends before it was cut.
 
 **Markers.** A row of these kinds says from where on a rule holds. Use the first one of each.
 
@@ -135,6 +140,40 @@ With a `subject_digest`, a decision's `decision_output.gate` must be `name` = `c
 `subject_digest`, every later decision has one.
 
 `shuffle_seed` is an HMAC over `sentinel_os.shuffle_seed.v1`, `0x00`, and the compact JSON of `previous_hash` and `record_kind`.
+
+### Its events
+
+A decision's `decision_output.recorded_events` lists the ids of its events and `recorded_event_digests` the hash of what each one
+says, in the same order. The digest is the hash of the spaced JSON of the keys the table in section 3 lists for
+`observed_event`, all of them, without `previous_hash`.
+
+Their rows come directly after the decision, in that order, each with its `event_id` and its digest. From the first decision
+with `recorded_event_digests` on, no `observed_event` row may stand anywhere else. Event rows carry no signature: this is what
+holds them. A decision older than that lists the ids only, or nothing.
+
+### Who it came from
+
+`decision_output.source_statements`, where there is one, is a list of `{"statement", "signature"}`. `signature` is
+`<key id>.<86 characters>`, as in `abv4`, over a label and then the compact JSON of `statement`, by a key the registry lists for the
+purpose `sentinel-source.<source>`. That purpose's label is `sentinel-source-observer/1 <source> <ledger name>` or
+`sentinel-source-actor/1 <source> <ledger name>`, and a newline. What is revoked and from where on is as for a row, by the decision's `id`.
+
+A statement has exactly `schema` (`sentinel-source-statement/1`), `ledger`, `source`, `episode_id`, `episode_digest` (64 hex, or
+empty), `correction`, `sequence`, `issued_at` and `events`, a list of `{"event_id", "sha256"}`. They hold together when:
+
+- each of the decision's events is in exactly one statement, and `sha256` is the digest above;
+- that event's `source` is the statement's `source`, or starts with it and `:`;
+- exactly one statement has an `episode_digest`, and it is `decision_output.episode_digest`;
+- `ledger` is this ledger's name, and `episode_id` is that of the decision's `input_data`;
+- an `actor` has no `episode_digest`, and its events have `provenance` = `attested`;
+- where the decision has a `replaces_hash`, the statement with the digest has `correction` = `true`, and the decision it replaces
+  is about the same `episode_id`.
+
+One that does not hold is a violation. A decision without any is one only after a signed `floor_policy` row with `floor` = `source`
+and `level` = `enforced`, until one with another level.
+
+**It shows that the named source signed exactly this case. It does not show that the case is true**, and it says nothing about
+what Sentinel then found, which is the writer's own statement.
 
 ## 7. What no hash covers
 
