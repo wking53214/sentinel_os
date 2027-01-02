@@ -98,7 +98,10 @@ class GovernedActionCassette(Cassette):
             # one time limit, and an answer the ledger cannot store is a refused
             # answer), so the code hash moved. This cassette's own behaviour is
             # UNCHANGED.
-            version="1.0.1",
+            # 1.0.1 -> 1.0.2: governance_harness.py changed (a rule set with a label that is
+            # not text is refused at start and at swap), so the code hash moved. This
+            # cassette's own behaviour is UNCHANGED.
+            version="1.0.2",
             description="Approved and refused actions held against an effect log",
             domain="governed_action",
         )

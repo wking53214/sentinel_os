@@ -188,7 +188,10 @@ class IvrCassette(Cassette, TelephonyIngest, RoutingTopology,
             # answer), so the code hash moved. This cassette's own behaviour is
             # UNCHANGED.
             # 2.0.14 is a label the GSA-815 repo has used.
-            version="2.0.15",
+            # 2.0.15 -> 2.0.16: governance_harness.py changed (a rule set with a label that is
+            # not text is refused at start and at swap), so the code hash moved. This
+            # cassette's own behaviour is UNCHANGED.
+            version="2.0.16",
             description="Traditional call center IVR",
             domain="ivr"
         )
