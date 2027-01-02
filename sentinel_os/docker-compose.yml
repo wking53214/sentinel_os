@@ -203,6 +203,9 @@ services:
       # message when the variable is unset, before anything starts.
       ICEBERG_REQUIRE_API_KEYS: "true"
       ICEBERG_API_KEYS: ${ICEBERG_API_KEYS:?set ICEBERG_API_KEYS=yourkey:name before starting the governed lane}
+      # The names above whose key is a reviewer's: such a key reviews and
+      # submits nothing, and no other key reviews.
+      ICEBERG_REVIEWERS: ${ICEBERG_REVIEWERS:-}
     restart: always
     depends_on:
       redis:
