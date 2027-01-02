@@ -41,7 +41,7 @@ Everything in this playbook queries `ledger_entries`. There's no separate table 
 
 ## 1. What `verify_chain()` Actually Verifies
 
-`verify_chain()` reads every row of `ledger_entries` in `id` order and does the rest in Python. `scripts/verify_ledger.py` runs it. `tools/verify_receipts.py` checks the chain, the signatures and the anchor offline, from an export, and names the same row. Two things it leaves out: the floors (`tools/verify_precedent.py` has those), and a row under a retired key, which it accepts if you list that key's fingerprint as trusted. To write your own checker, use `docs/ledger_format_v1.md`.
+`verify_chain()` reads every row of `ledger_entries` in `id` order and does the rest in Python. `scripts/verify_ledger.py` runs it. `tools/verify_receipts.py` checks the chain, the signatures, the anchor and the enforced floors offline, from an export, and names the same row. One thing it treats differently: a row under a retired key, which it accepts if you list that key's fingerprint as trusted. To write your own checker, use `docs/ledger_format_v1.md`.
 
 For every row it checks, before anything else, two things:
 

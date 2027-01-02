@@ -46,7 +46,8 @@ Witness checks (deep verification only): an opened row must be the row its
 slot names (its id, current_hash and previous_hash are the slot's), or it is
 DIVERGE. When every replica entry was opened and verified, none is still
 awaited inside the SLA, and the first starts the chain, the detector walks
-the rows as a chain (twin_custody.verify_rows, with no keys) and also runs,
+the rows as a chain (twin_custody.verify_rows; with --signet-registry every
+signature is checked too, which takes public keys only) and also runs,
 over them, the lens, evidence and strictness floors and,
 for each lens the customer holds (--lens), the Binding Precedent replay
 (witness_checks, the same code tools/verify_precedent.py runs). A floor
@@ -251,7 +252,8 @@ def run_detection(replica_entries: List[Dict[str, Any]],
                   replica_id: str = "",
                   now: Optional[float] = None,
                   primary_id_range: Optional[tuple] = None,
-                  lens_specs: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+                  lens_specs: Optional[List[Dict[str, Any]]] = None,
+                  keys: Optional[Any] = None) -> Dict[str, Any]:
     now = now if now is not None else time.time()
     by_pid = {e["primary_id"]: e for e in replica_entries}
 
@@ -425,7 +427,7 @@ def run_detection(replica_entries: List[Dict[str, Any]],
                if "primary_id" in m and m["primary_id"] < replica_max]
     beyond = sorted(p["id"] for p in primary_feed if p["id"] > replica_max)
     witness = (None if decryptor is None
-               else witness_findings(ordered, opened, lens_specs or (), awaited))
+               else witness_findings(ordered, opened, lens_specs or (), awaited, keys))
     witness_failed = witness is not None and witness["ran"] and not witness["ok"]
     verdict = ("CLEAN" if not (diverge or missing or extra or not chain_ok or witness_failed)
                else "FINDINGS")
@@ -453,13 +455,14 @@ def run_detection(replica_entries: List[Dict[str, Any]],
 
 
 def witness_findings(ordered_entries: List[Dict[str, Any]], opened: Dict[int, Dict[str, Any]],
-                     lens_specs: Any = (), awaited: Any = ()) -> Dict[str, Any]:
+                     lens_specs: Any = (), awaited: Any = (), keys: Any = None) -> Dict[str, Any]:
     """The replay and the floors over the rows deep verification opened, run
     only when every entry was opened, none is still awaited inside the SLA,
     and the first links to the chain's start. The rows are then walked as a
-    chain (twin_custody.verify_rows, with no keys: links, hashes, and an
-    unsigned accountable claim after an attestation_policy marker), so a
-    hole hidden from the feed as well, or an unsigned floor release, fails."""
+    chain (twin_custody.verify_rows), so a hole hidden from the feed as well, or
+    an unsigned floor release, fails. With `keys` every signature is checked,
+    the ledger's and each source's. Without, only that one is there: the
+    report says which, under "signatures"."""
     if not ordered_entries:
         return {"ran": False, "why": "the replica holds no entries"}
     unopened = [e["primary_id"] for e in ordered_entries if e["primary_id"] not in opened]
@@ -477,11 +480,11 @@ def witness_findings(ordered_entries: List[Dict[str, Any]], opened: Dict[int, Di
     from twin_custody import verify_rows
     from witness_checks import check_rows       # lazy: only deep verification needs it
     result = check_rows(rows, lens_specs)
-    failing = verify_rows(rows)
+    failing = verify_rows(rows, keys)
     if failing is not None:
         result["reasons"].insert(0, f"rows: entry {failing[0]} {failing[1]} ({failing[2]})")
         result["ok"] = False
-    return {"ran": True, **result}
+    return {"ran": True, "signatures": "checked" if keys is not None else "not checked: no registry given", **result}
 
 
 def detect(receiver_url: str, replica_id: str, feed_dsn: str,
@@ -490,7 +493,8 @@ def detect(receiver_url: str, replica_id: str, feed_dsn: str,
            decryptor: Optional[Any] = None,
            primary_id_range: Optional[tuple] = None,
            read_token: Optional[str] = None,
-           lens_specs: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+           lens_specs: Optional[List[Dict[str, Any]]] = None,
+           keys: Optional[Any] = None) -> Dict[str, Any]:
     meta = fetch_replica_meta(receiver_url, replica_id, read_token)
     sla = sla_seconds if sla_seconds is not None else int(meta.get("max_lag_seconds", 30))
     report = run_detection(
@@ -498,7 +502,7 @@ def detect(receiver_url: str, replica_id: str, feed_dsn: str,
         primary_feed=fetch_primary_feed(feed_dsn),
         submission_record=load_submission_record(submission_record_path),
         sla_seconds=sla, decryptor=decryptor, replica_id=replica_id,
-        primary_id_range=primary_id_range, lens_specs=lens_specs)
+        primary_id_range=primary_id_range, lens_specs=lens_specs, keys=keys)
     report["custody_model"] = meta.get("custody_model")
     report["site"] = meta.get("site")
     report["is_primary_evidence"] = meta.get("is_primary_evidence")
@@ -522,7 +526,19 @@ def main() -> None:
     ap.add_argument("--lens", action="append", default=[],
                     help="a lens the customer holds (JSON: name, version, profile, regulation, "
                          "authority); repeatable. Replayed when deep verification is on")
+    ap.add_argument("--signet-registry", default=None,
+                    help="SIGNET's signed registry file: every signature is then checked. It holds "
+                         "public keys only, so holding it lets nobody sign")
+    ap.add_argument("--signet-root-key", default=None,
+                    help="SIGNET's root public key, 64 hex, from somebody other than who sent the registry")
     args = ap.parse_args()
+    from governance.authorized_by_attestation import attestation_keyset
+    from governance.signet_attestation import ENV_REGISTRY, ENV_ROOT_KEY
+    for name, given in ((ENV_REGISTRY, args.signet_registry), (ENV_ROOT_KEY, args.signet_root_key)):
+        if given:
+            os.environ[name] = given
+    keys = attestation_keyset()
+    keys = None if keys.is_empty() else keys
     lens_specs = []
     for path in args.lens:
         with open(path, "r", encoding="utf-8") as fh:
@@ -538,13 +554,16 @@ def main() -> None:
 
     report = detect(args.receiver_url, args.replica_id, args.feed_dsn,
                     args.submission_record, args.sla_seconds, decryptor,
-                    read_token=args.read_token, lens_specs=lens_specs)
+                    read_token=args.read_token, lens_specs=lens_specs, keys=keys)
     print(json.dumps(report, indent=2, default=str))
     beyond = report["beyond_replica"]
     if beyond:
         print(f"WARNING: the primary holds {beyond['rows']} row(s) newer than the replica's "
               f"newest (ids {beyond['first']}..{beyond['last']}); each is PENDING inside the "
               f"SLA and MISSING after it", file=sys.stderr)
+    if keys is None and decryptor is not None:
+        print("WARNING: no signature was checked. Give --signet-registry and --signet-root-key; "
+              "without them a row somebody else wrote looks like one of the ledger's own", file=sys.stderr)
     raise SystemExit(0 if report["verdict"] == "CLEAN" else 2)
 
 

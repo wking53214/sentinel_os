@@ -34,6 +34,8 @@ from governance.source_statement import SourceWalk, sign
 from governance_harness import GovernanceHarness
 from sentinel_worker import SOURCE_REFUSED, GovernanceHarnessJobAdapter
 from signet.keys import generate, load
+from twin_detector import OptionADecryptor, run_detection
+from witness_checks import FLOORS
 
 _SCRIPT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts", "evidence_source.py")
 _spec = importlib.util.spec_from_file_location("evidence_source", _SCRIPT)
@@ -102,12 +104,27 @@ def _taken_over(monkeypatch):
         monkeypatch.setattr(PostgreSQLLedger, name, lambda *a, **k: None)
 
 
+def _customers_detector(rows, keys):
+    """What the customer runs on their own sealed copy (twin_detector), holding public keys only."""
+    private, public = tc.generate_recipient_keypair()
+    replica = [{"primary_id": r["id"], "previous_hash": r["previous_hash"], "current_hash": r["current_hash"],
+                "envelope": tc.seal(tc.canonical_json(r), public, {"replica_id": "r1", "primary_id": r["id"],
+                                                                   "current_hash": r["current_hash"]})} for r in rows]
+    feed = [{"id": r["id"], "previous_hash": r["previous_hash"], "current_hash": r["current_hash"], "t": None,
+             "cassette_snapshot": r.get("cassette_snapshot")} for r in rows]
+    return run_detection(replica, feed, [], sla_seconds=0, replica_id="r1", decryptor=OptionADecryptor(private),
+                         keys=keys)
+
+
 def _every_checker(place, monkeypatch):
     """Each reader's answer about the newest decision. They must all be one answer: (holds, why)."""
     rows, keys = _rows(place.run), attestation_keyset()
     decision = [r for r in rows if r["record_kind"] == "governance_decision"][-1]["id"]
     primary = place.ledger.verify_chain(mode="full")
     customer = tc.verify_rows(rows, keys)
+    detector = _customers_detector(rows, KeySet(None, signet=keys.signet))
+    assert detector["witness_checks"].get("signatures") == "checked", detector
+    assert (detector["verdict"] == "CLEAN") == (customer is None), detector
     conn = psycopg2.connect(**{**PG_CONFIG, "dbname": place.dbname})
     judged, why = RowJudge(keys).judge(conn.cursor(), [decision])[decision]
     conn.close()
@@ -117,6 +134,7 @@ def _every_checker(place, monkeypatch):
     if customer is None:
         assert primary["ok"] and auditor[0] == "VERIFIED" and judged == COUNTED, (primary, auditor, judged, why)
         return True, ""
+    assert detector["witness_checks"]["reasons"][0] == f"rows: entry {customer[0]} UNATTESTED ({customer[2]})"
     assert customer[0] == auditor[1] and customer[2] == auditor[2] and customer[1] == auditor[0] == "UNATTESTED"
     assert primary["violations"] == [f"Entry {customer[0]}: UNATTESTED ({customer[2]})"]
     assert (customer[0] == decision) == (judged != COUNTED), (customer, judged, why)
@@ -416,6 +434,34 @@ def test_a_checker_without_the_registry_does_not_pass_what_it_cannot_check(place
         "there is no registry here to check its source statements with"]
     blind = SourceWalk(None)
     assert not any(map(blind.see, rows)), "a reader given no keys says nothing about signatures"
+
+
+def test_a_customer_with_no_registry_is_told_that_no_signature_was_checked(place, monkeypatch):
+    """A statement signed by nobody's key passes there, so the report may not read as if it were checked."""
+    body = _own_key(place.sources)
+    _taken_over(monkeypatch)
+    assert place.process_call(body)["error"] is None
+    rows = _rows(place.run)
+    blind = _customers_detector(rows, None)
+    assert blind["verdict"] == "CLEAN" and blind["witness_checks"]["signatures"].startswith("not checked")
+    assert _customers_detector(rows, attestation_keyset())["verdict"] == "FINDINGS"
+
+
+def test_the_auditors_tool_holds_an_enforced_floor_as_the_ledger_does(place, monkeypatch):
+    """It used to print VERIFIED for a decision the ledger's own check fails (T7)."""
+    assert place.process_call(_case("F-1"))["error"] is None
+    place.ledger.record_floor_policy("evidence", "enforced", "Dana")
+    place.require_events = False
+    bare = {k: v for k, v in _case("F-2").items() if k != "events"}
+    assert place.process_call({**bare, "actual": {"granted": True, "amount": 250000.0}})["error"] is None
+    rows, keys = _rows(place.run), attestation_keyset()
+    primary = place.ledger.verify_chain(mode="full")["violations"]
+    with monkeypatch.context() as no_anchor:
+        no_anchor.setattr(tc, "check_head_anchor", lambda *a, **k: None)
+        word, row_id, why, _ = verify_receipts.verify(rows, {}, keys)
+    assert word == "UNEVIDENCED" and len(primary) == 1 and primary[0].startswith(f"Entry {row_id}: UNEVIDENCED (")
+    assert why.split(";")[0] in primary[0]
+    assert word in verify_receipts.VERDICTS and set(verify_receipts.FLOOR_WORDS) == {n for n, _ in FLOORS}
 
 
 # --- the registry ------------------------------------------------------------------------------------------------------
