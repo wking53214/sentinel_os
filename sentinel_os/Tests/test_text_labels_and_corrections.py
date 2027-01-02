@@ -112,3 +112,38 @@ def test_a_refused_rule_set_leaves_the_current_one_governing():
         assert _count() == before
     finally:
         harness.shutdown()
+
+
+# ---------------------------------------------------------------------------
+# Step 3: a correction says one thing, as a decision must
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def decided_id(test_ledger):
+    from test_verdict_receipts import _params, _record, _rows
+    assert test_ledger.append_decision(_record(), governance_params=_params())
+    return _rows("record_kind = 'governance_decision'")[-1]["id"]
+
+
+@requires_pg
+@pytest.mark.parametrize("corrected", [
+    {"approved": "false"}, {"approved": 1}, {"safe": None},
+    {"approved": True, "safe": False}, {"approved": False, "safe": True},
+])
+def test_a_correction_that_does_not_say_one_thing_is_refused(test_ledger, decided_id, corrected):
+    before = _count()
+    with pytest.raises(ValueError, match="Supersession rejected: output"):
+        test_ledger.supersede_decision(decided_id, "ann", "appeal", corrected)
+    assert _count() == before
+
+
+@requires_pg
+@pytest.mark.parametrize("corrected", [
+    {"approved": False}, {"safe": True}, {"approved": True, "safe": True}, {"outcome": "approved"},
+])
+def test_a_clear_correction_is_written_and_verified_by_both(test_ledger, decided_id, corrected):
+    import twin_custody as tc
+    from test_verdict_receipts import _rows
+    assert test_ledger.supersede_decision(decided_id, "ann", "appeal", corrected)
+    assert test_ledger.verify_chain()["ok"]
+    assert tc.verify_rows(_rows()) is None

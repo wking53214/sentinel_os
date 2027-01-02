@@ -4388,6 +4388,11 @@ class PostgreSQLLedger:
         if not isinstance(corrected_output, dict) or not corrected_output:
             raise ValueError("supersede_decision requires a non-empty corrected_output")
         corrected_output = _stored(corrected_output, "corrected_output", "Supersession")
+        # A correction says one thing or it is refused, as a decision is. Here
+        # only: a correction already on a chain verifies as it always has.
+        fault = declaration_fault(corrected_output)
+        if fault:
+            raise ValueError(f"Supersession rejected: {fault}")
 
         conn = self.pool.getconn()
         try:
