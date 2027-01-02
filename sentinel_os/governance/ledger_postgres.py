@@ -342,6 +342,10 @@ def jsonb_unfaithful(value: Any, path: str = "") -> Optional[str]:
       * text holding U+0000, in a key or a value. jsonb refuses it, so the
         insert fails after the decision has already passed every gate.
 
+    A key that is not a str is refused as well. jsonb hands every key back as
+    text, and text does not sort as numbers do ({2, 10} returns as {"10",
+    "2"}), so the content hash, taken over sorted keys, would not recompute.
+
     Two more are refused by PostgreSQL itself, and are named here so the
     refusal comes before the row rather than as a driver error at insert:
     NaN and the infinities (Python writes `NaN`, which is not JSON), and
@@ -362,7 +366,7 @@ def jsonb_unfaithful(value: Any, path: str = "") -> Optional[str]:
     if isinstance(value, dict):
         for key, item in value.items():
             here = f"{path}[{key!r}]"
-            if isinstance(key, str) and _jsonb_refuses_text(key):
+            if not isinstance(key, str) or _jsonb_refuses_text(key):
                 return here
             found = jsonb_unfaithful(item, here)
             if found:
@@ -411,9 +415,10 @@ def jsonb_stored_form(value: Any, field: str, what: str = "Governance decision")
         raise ValueError(
             f"{what} rejected: {field}{unfaithful} would not be "
             "stored as given (jsonb rewrites a float of magnitude 1e16 or "
-            "more as an integer, and refuses NaN, the infinities and text "
-            "holding U+0000 or a lone surrogate), so the hash taken over it "
-            "would not survive storage; send it as text or as an integer")
+            "more as an integer, returns every label as text, and refuses NaN, "
+            "the infinities and text holding U+0000 or a lone surrogate), so "
+            "the hash taken over it would not survive storage; send a value "
+            "as text or as an integer, and a label as text")
     return _without_negative_zero(value)
 
 
