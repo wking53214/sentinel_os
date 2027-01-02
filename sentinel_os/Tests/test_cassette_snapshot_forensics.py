@@ -12,6 +12,7 @@ Proves that:
 import pytest
 import json
 from governance.ledger_postgres import GovernanceDecisionRecord
+from Tests.test_floor_policy import marked_ledger  # noqa: F401  (fixture)
 from cassette_schema import validate_cassette, cassette_version_of
 from cassette_forensics import (
     serialize_cassette_for_ledger,
@@ -318,11 +319,12 @@ class TestCassetteSnapshot:
         assert len(decision_row["current_hash"]) == 64
 
 
-def test_a_decision_edited_in_the_database_is_not_served_as_verified(test_ledger, test_cassette):
+def test_a_decision_edited_in_the_database_is_not_served_as_verified(marked_ledger, test_cassette):
     """The cassette proof alone said integrity_verified=True for a decision whose approval had been flipped by a
     database owner with the append-only triggers disabled (found in an end-to-end run, 2026-11-24). The lookup now
     recomputes the row's own hash, so that edit makes the proof unverified."""
     import psycopg2
+    test_ledger = marked_ledger        # wiped afterwards: this test leaves an edited row behind
     governance_params = validate_cassette(test_cassette)
     test_ledger.append_decision(GovernanceDecisionRecord(
         action_type="governance", node="test_node", cassette_version=cassette_version_of(test_cassette),
