@@ -29,17 +29,17 @@ from regulatory_cassettes.cfpb_reg_b import CFPBRegBLens
 
 # cassette_version (domain:name:version) -> cassette_code_hash
 RECORDED_CODE_HASHES = {
-    "mortgage:mortgage-v1:1.0.7": "8822b38ce783f980664094b731f0b3309b66759ac23c3ade9a10ba9cb09ee827",
-    "ivr:standard-ivr:2.0.15": "ef97df7e298a65bee668520ed1fd17936e7b812b62118180045f3348c7563b6c",
-    "banking:banking-v1:2.0.10": "5e6bda6e6dc05afc6f7ae6b7d928928c03d067f063922681ab17ef649845674d",
-    "governed_action:governed-action-v1:1.0.1": "d495eec932f2c1725827031745316834dcdd1d050832be72ca315013e0757810",
+    "mortgage:mortgage-v1:1.0.8": "18c5eb68380ef704523801c58d638fba2344a30b8a9e9b65e655029b3da33834",
+    "ivr:standard-ivr:2.0.16": "83a2bdc9f181c4299fcc2874cb19ff06fc5190d6ef1226255829ec52827401cb",
+    "banking:banking-v1:2.0.11": "b6f32b1b88c5150eca57a1c5a09615089aa52b6a545d9f395dfc37582ee528e1",
+    "governed_action:governed-action-v1:1.0.2": "d5dae612489309c46be5f2a73fb543e967a52de2ac30e776047c6de3bb0cd570",
 }
 
 # The same promise for the lens this repo ships with a label of its own. The
 # Binding Precedent lens has none: whoever configures it names its version.
 RECORDED_LENS_CODE_HASHES = {
-    "regulatory:cfpb-ecoa-reg-b:1.0.5": "23c503f53999c966a5bf0ed90481c0a52a4d80b6ec1afa85e87908c2c84a8ad7",
-    "regulatory:action-custody:1.0.1": "6ff83a6ebae9539fce6c9579b9922f1ed9b1c2d2cc1d192b8b020142a1dab59e",
+    "regulatory:cfpb-ecoa-reg-b:1.0.6": "54239c4411ddad4fd33f96d81c24dd58526ea2326ae18b77a324e98538b8e830",
+    "regulatory:action-custody:1.0.2": "212124d300336fe5f3fcff9effc95df32bbb5910bd0937f17e6ad0d9c9c6f28e",
 }
 
 _CASSETTE_DIR = Path(__file__).resolve().parent.parent / "cassettes"

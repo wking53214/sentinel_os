@@ -19,7 +19,20 @@ Source: an independent review of the CNS decision work (pull requests 202, 203, 
    refused at start and at swap, and the current one keeps governing.
 3. `supersede_decision` runs `declaration_fault`. The verifiers are unchanged.
 
-No pre-existing test was edited.
+## Version labels moved, caused by step 2
+
+`governance_harness.py` is on the shared code-hash surface, so step 2 moved every fingerprint. As for earlier
+changes to that surface, each label moves: mortgage 1.0.8, ivr 2.0.16, banking 2.0.11, governed action 1.0.2,
+Reg B lens 1.0.6, action custody lens 1.0.2, case facts review and stated figures 1.1.1. No rule's behaviour
+changed. A deployment binds the new labels at its next start, and earlier rows are untouched.
+
+Not checked: whether the GSA-815 repo has already used ivr 2.0.16 (this run could not read it). Check before merge.
+
+## Pre-existing tests edited, all caused by step 2
+
+Only the version label or recorded code hash changed in each:
+`test_cassette_version_labels.py`, `test_stated_figures.py`, `test_case_facts_review.py`,
+`test_governance_harness.py`, `test_mortgage_cassette.py`, `test_rl_out_of_kernel.py`.
 
 ## Behaviour to know about
 

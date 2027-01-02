@@ -30,7 +30,7 @@ MODEL = "stand-in-model"
 
 # The label names one code hash, as for the shipped lenses in test_cassette_version_labels.py. When this fails, give
 # the lens a new LENS_VERSION and record the new pair here.
-RECORDED = ("1.1.0", "76e2325a1fbf427737057a74421cbb79ad456de13134ce1afb7daa9746b81560")
+RECORDED = ("1.1.1", "cfba1c6fe99e49dd2a57d1277a4dd1f1e7592082be2218aa6d3d72c6c24fb064")
 
 
 class StubDecider:

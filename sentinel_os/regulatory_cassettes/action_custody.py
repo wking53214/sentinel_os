@@ -49,7 +49,10 @@ class ActionCustodyLens(RegulatoryCassette):
             # one time limit, and an answer the ledger cannot store is a refused
             # answer), so the code hash moved. This cassette's own behaviour is
             # UNCHANGED.
-            version="1.0.1",
+            # 1.0.1 -> 1.0.2: governance_harness.py changed (a rule set with a label that is
+            # not text is refused at start and at swap), so the code hash moved. This
+            # cassette's own behaviour is UNCHANGED.
+            version="1.0.2",
             description="Records every governed action; refuses one that cannot be checked",
             regulation=_RULE,
             authority="The deploying organization",

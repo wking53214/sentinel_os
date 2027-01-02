@@ -56,7 +56,7 @@ from regulatory_checks import _name_matches
 
 LENS_NAME = "case-facts-review"
 # Bump it when this file, or any file on the shared code-hash surface, changes: see Tests/test_case_facts_review.py.
-LENS_VERSION = "1.1.0"
+LENS_VERSION = "1.1.1"
 CHECK_NAME = "case_facts_review"
 STATUS_NO_CONCERN = "no_concern"
 STATUS_CONCERN = "concern"

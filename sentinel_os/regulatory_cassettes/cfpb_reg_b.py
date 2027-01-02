@@ -292,7 +292,7 @@ class CFPBRegBLens(RegulatoryCassette):
     def __init__(self, block_on_placeholder: bool = False,
                  enable_input_authorization_tier_screen: bool = False,
                  enable_narrative_legitimacy_screen: bool = False,
-                 version: str = "1.0.5"):
+                 version: str = "1.0.6"):
         # 1.0.0 -> 1.0.1: the shared code-hash surface moved (fingerprint scope
         # 2, see any cassette's version comments), and a ledger that bound this
         # lens as 1.0.0 would refuse it. What the lens screens is UNCHANGED.
@@ -302,6 +302,8 @@ class CFPBRegBLens(RegulatoryCassette):
         # it is a placeholder reason.
         # 1.0.3 -> 1.0.4: what it screens CHANGED: text with no letters, one
         # letter repeated, and keys typed in a row are placeholder reasons.
+        # 1.0.5 -> 1.0.6: governance_harness.py changed (a rule set with a label that
+        # is not text is refused). What it screens is UNCHANGED.
         # 1.0.4 -> 1.0.5: governance_decider.py changed (one time limit for the
         # whole governor call, and an answer the ledger cannot store is refused).
         # What it screens is UNCHANGED.

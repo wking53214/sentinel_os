@@ -45,7 +45,7 @@ from regulatory_cassette_interface import (
 
 LENS_NAME = "stated-figures"
 # Bump it when this file, or any file on the shared code-hash surface, changes: see Tests/test_stated_figures.py.
-LENS_VERSION = "1.1.0"
+LENS_VERSION = "1.1.1"
 ATTRIBUTE = "herald_handoff"
 CHECK_SOURCE = "source_file"
 CHECK_REASONS = "reason_figures"
