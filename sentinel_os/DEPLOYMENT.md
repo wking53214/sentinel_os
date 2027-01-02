@@ -634,7 +634,8 @@ One command, run by a person. Put the root key back for it, and take it away aga
     docker compose run --rm --entrypoint rm signet-setup /var/lib/signet-root/root-1.key
 
 `--name` is `row`, `person`, `head` or `log` (which signs SIGNET's own log). Put the `ICEBERG_LEDGER_SIGNET_MIN_VERSION` it
-prints into `.env`, restart `signet`, then `docker compose up -d`, and give every checker the new registry and version.
+prints into `.env` at once, restart `signet`, then `docker compose up -d`, and give every checker the new registry and version.
+The next change starts from that version or refuses: from an older registry it could bring a cancelled key back.
 What the old key signed keeps counting. If it was cut short, run it again with the same words.
 
 **If a key was stolen, or may have been**, add `--revoke-old` and say what still counts. This cannot be taken back:
@@ -747,7 +748,8 @@ already holds a copy of.
 6. Set SIGNET's `max_connections_per_account` (16 is enough for a worker, an ingress and a command). Without it, any
    account on the machine can hold all of SIGNET's 64 connections, and nothing is written meanwhile.
 
-**Changing SIGNET's key.** `scripts/signet_keys.py`, as above, with `--home`, `--registry` and `--root-dir`. From the new key's
+**Changing SIGNET's key.** `scripts/signet_keys.py`, as above, with `--home`, `--registry`, `--root-dir` and, where
+`ICEBERG_LEDGER_SIGNET_MIN_VERSION` is not set, `--current-version`. From the new key's
 first row, a row signed with the old key counts nowhere and every check names it. Until that first row exists, a row signed with
 the old key still counts, so write one at once. **Never make an old key current again**: the writer refuses, before it asks
 SIGNET, and says to make a new one. Its rows could not be told from those of whoever copied it.

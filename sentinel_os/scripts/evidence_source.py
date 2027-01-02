@@ -40,7 +40,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 def _registry(args) -> dict:
     """Register or revoke: the next version, signed with the root key, in place of the file."""
     from governance.signet_attestation import ROW_LABEL
-    from governance.signet_registry import cut_for, publish_next
+    from governance.signet_registry import cut_for, one_at_a_time, publish_next
     from governance.source_statement import PURPOSE, label_for
     from signet.names import check_label, check_name
     from signet.registry import next_body
@@ -66,8 +66,9 @@ def _registry(args) -> dict:
         return next_body(before, {purpose: label}, {purpose: (args.key_id, args.public_key)},
                          approvals=before.approvals)
 
-    version = publish_next(args.registry, args.root_dir, args.root_key_id,
-                           revoke if args.command == "revoke" else register, current=args.current_version)
+    with one_at_a_time(args.registry):
+        version = publish_next(args.registry, args.root_dir, args.root_key_id,
+                               revoke if args.command == "revoke" else register, current=args.current_version)
     return {"registry": str(args.registry), "settings": {"ICEBERG_LEDGER_SIGNET_MIN_VERSION": str(version)}}
 
 

@@ -85,6 +85,7 @@ def place(world, tmp_path, monkeypatch):  # noqa: F811
     open_ledger, run, _ = world
     box = _Apart(tmp_path / "signet").start()
     _use(monkeypatch, box)
+    monkeypatch.setenv(sa.ENV_MIN_VERSION, "1")
     sources = Sources(tmp_path, box).register()
     harness = GovernanceHarness({**_CONFIG, "postgres_db": open_ledger.dbname}, MortgageCassette(), decider=_Yes(),
                                 service_identity=SERVICE)

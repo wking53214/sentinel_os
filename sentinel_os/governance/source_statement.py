@@ -53,9 +53,10 @@ import re
 import time
 from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
-from canonical_fields import (FLOOR_POLICY_RECORD_KIND, RECORDED_EVENTS_KEY,
+from canonical_fields import (FLOOR_POLICY_RECORD_KIND, RECORDED_EVENT_DIGESTS_KEY, RECORDED_EVENTS_KEY,
                               SOURCE_STATEMENTS_KEY, observed_event_digest)
 from .authorized_by_attestation import _as_keyset
+from .event_coverage import events_fault
 from .floor_policy import LEVEL_ENFORCED, SOURCE_FLOOR, policy_of_row
 from .signet_attestation import encode_signature
 
@@ -255,6 +256,7 @@ class SourceWalk:
         self._open: Optional[Tuple[Mapping[str, Any], int, List[Any], Any, bool]] = None
         self._episodes: Dict[Any, Any] = {}
         self._last: Dict[Tuple[str, str], int] = {}
+        self._sealing = False
 
     def see(self, row: Mapping[str, Any], believed: bool = True) -> Optional[Tuple[Any, str]]:
         """(the decision's row id, why), or None. Comes with the decision's last event."""
@@ -292,8 +294,11 @@ class SourceWalk:
             late = out_of_order(said, self._last.get((episode, said["source"])))
             if late:
                 answer, why = FALSE, late
-            elif believed:
+            elif believed and not events_fault(row, ({"record_kind": "observed_event", "input_data": body}
+                                                     for body in bodies), self._sealing):
                 self._last[episode, said["source"]] = said["sequence"]
+        output = row.get("decision_output")
+        self._sealing = self._sealing or isinstance(output, dict) and output.get(RECORDED_EVENT_DIGESTS_KEY) is not None
         if answer == SOURCED or (answer == UNSOURCED and since is None) or (answer == UNCHECKABLE and self._blind):
             return None
         if answer == UNSOURCED:

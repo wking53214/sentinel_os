@@ -2,7 +2,7 @@
 
 Each acts with what the attacker really has: the restricted login (SET ROLE), SIGNET asked for an ordinary row's
 signature, or the owner's login with a stolen key. Each asserts that every checker names it, so a failure is a hole. Most
-of these were holes when they were written (docs/assurance/ADVERSARIAL_FINDINGS.md, H1 to H9).
+of these were holes when they were written (docs/assurance/ADVERSARIAL_FINDINGS.md, H1 to H9, R1 to R6).
 """
 # ruff: noqa: F811  (fixtures)
 import copy
@@ -542,3 +542,142 @@ def test_a_key_replaced_before_it_ever_signed_is_not_the_newer_one(place, monkey
     assert any("person-2 replaced" in v for v in out["verify_chain"]), out
     assert not any(f"Entry {policy['id']}:" in v for v in out["verify_chain"]), "the honest row still counts"
     assert "no source signed" in place.process_call(_case("N-1"))["detail"]
+
+
+# The second round: attacks on the corrections of the first.
+
+def _made(place, sent, replaces=None):
+    """(row, event bodies) a taken-over worker would write for a signed submission."""
+    bodies = [event_v1_to_body(e) for e in _payload_events(place.harness.cassette, sent)]
+    row = copy.deepcopy(decisions(place)[0])
+    row["input_data"]["episode_id"] = sent["episode_id"]
+    row["decision_output"].update(source_statements=sent["source_statements"], episode_digest=whole_digest(sent),
+                                  recorded_events=[b["event_id"] for b in bodies],
+                                  recorded_event_digests=[observed_event_digest(b) for b in bodies])
+    return {**row, "replaces_hash": replaces}, bodies
+
+
+def _as_owner(run, sql, *values):
+    run("ALTER TABLE ledger_entries DISABLE TRIGGER ALL")
+    run(sql, *values)
+    run("ALTER TABLE ledger_entries ENABLE TRIGGER ALL")
+
+
+def test_a_row_written_anew_after_this_process_judged_it(place):
+    """The owner's login and a stolen key that was cut: a worker that runs for weeks kept its first answer."""
+    _require(place)
+    box = place.sources.box
+    place.process_call(place.sources.signed(_case("T-1")))
+    place.process_call(place.sources.signed(_case("T-2")))
+    assert signet_keys.main(["--name", "row", "--to", "row-2", "--revoke-old", "--held-until", _last(place.run), "--home",
+                             str(box.root), "--registry", str(box.registry), "--root-dir", str(box.keys),
+                             "--root-key-id", "root.1"]) == 0
+    assert place.ledger.decision_in_force("T-1")[1] == "ok"
+    new = _resign(box, {**decisions(place)[0], "reason": "written anew"}, "row-1")
+    _overwrite(place.run, new)
+    _as_owner(place.run, "UPDATE ledger_entries SET reason = 'written anew' WHERE id = %s", new["id"])
+    found, status = place.ledger.decision_in_force("T-1")
+    assert found["reason"] == "written anew" and status != "ok"
+
+
+@pytest.mark.parametrize("what", ["decision", "event"])
+def test_a_row_changed_in_place_after_this_process_judged_it(place, what):
+    _require(place)
+    place.process_call(place.sources.signed(_case("T-1")))
+    assert place.ledger.episode_decision_digests("T-1")
+    rows, conn = _rows(place.run), psycopg2.connect(**{**PG_CONFIG, "dbname": place.dbname})
+    conn.autocommit = True
+    judge, event = RowJudge(attestation_keyset()), rows[-1]
+    assert {a for a, _ in judge.judge(conn.cursor(), [r["id"] for r in rows]).values()} == {COUNTED}
+    if what == "decision":
+        row = decisions(place)[0]
+        _as_owner(place.run, "UPDATE ledger_entries SET decision_output = jsonb_set(decision_output::jsonb, "
+                             "'{episode_digest}', '\"forged\"') WHERE id = %s", row["id"])
+        with pytest.raises(Exception, match="."):
+            place.ledger.episode_decision_digests("T-1")
+    else:
+        row = {**event, "input_data": {**event["input_data"], "fields": {"amount": 1.0}}}
+        _as_owner(place.run, "UPDATE ledger_entries SET input_data = %s, current_hash = %s WHERE id = %s",
+                  json.dumps(row["input_data"]), tc.recompute_current_hash(row), row["id"])
+    assert judge.judge(conn.cursor(), [row["id"]])[row["id"]][0] != COUNTED
+    conn.close()
+
+
+@pytest.mark.parametrize("floor", [False, True])
+@pytest.mark.parametrize("gone", ["dropped", "null"])
+def test_a_decision_that_leaves_its_digests_out(place, monkeypatch, floor, gone):
+    """Nothing held the event row to it then, and only the walks of the chain said so."""
+    if floor:
+        _require(place)
+    place.process_call(place.sources.signed(_case("G-0")))
+    row, bodies = _made(place, place.sources.signed(_case("G-1")))
+    row["decision_output"].pop("recorded_event_digests")
+    if gone == "null":
+        row["decision_output"]["recorded_event_digests"] = None
+    if not floor:
+        row["decision_output"].pop("source_statements")
+        bodies[0]["fields"]["amount"] = 1.0
+    row = write(place, row, bodies)
+    for row_id in (row["id"], _rows(place.run)[-1]["id"]):
+        assert found_by_all(answers(place, monkeypatch, row_id))
+
+
+def test_a_false_decision_does_not_use_up_the_sources_numbers(place):
+    """The source's real number 9 on a decision whose event says more than it sealed; then the source's number 5."""
+    _require(place)
+    place.process_call(place.sources.signed(_case("X-1")))
+    write(place, *_made(place, place.sources.signed(_case("X-1", 7.0, "d8", correction=True), sequence=8), "e" * 64))
+    row, bodies = _made(place, place.sources.signed(_case("X-1", 9.0, "d9", correction=True), sequence=9),
+                        decisions(place)[-1]["current_hash"])
+    bodies[0]["note"] = "x"
+    false = write(place, row, bodies)
+    done = place.process_call(place.sources.signed(_case("X-1", 240000.0, "d5", correction=True), sequence=5))
+    assert done["error"] is None
+    honest = decisions(place)[-1]
+    found = place.ledger.verify_chain(mode="full")["violations"]
+    assert found and not any(v.startswith(f"Entry {honest['id']}:") for v in found), found
+    conn = psycopg2.connect(**{**PG_CONFIG, "dbname": place.dbname})
+    judged = RowJudge(attestation_keyset()).judge(conn.cursor(), [false["id"], honest["id"]])
+    conn.close()
+    assert judged[honest["id"]][0] == COUNTED and judged[false["id"]][0] != COUNTED
+
+
+def test_a_key_change_says_which_registry_is_in_use(box, tmp_path, monkeypatch, capsys):
+    """bank-1 is cancelled on the offline copy. A key change on the signer's older copy brought it back."""
+    assert _register(box.registry, box, _version(box)) == 0
+    copied = tmp_path / "copy.json"
+    shutil.copy(box.registry, copied)
+    assert evidence_source.main(["revoke", "--registry", str(copied), "--root-dir", str(box.keys), "--root-key-id",
+                                 "root.1", "--key-id", "bank-1", "--nothing-counts", "--current-version",
+                                 str(_version(box))]) == 0
+    out, was = json.loads(copied.read_text())["registry"]["version"], box.registry.read_bytes()
+    monkeypatch.delenv(sa.ENV_MIN_VERSION)
+    args = ["--name", "row", "--to", "row-2", "--home", str(box.root), "--registry", str(box.registry), "--root-dir",
+            str(box.keys), "--root-key-id", "root.1"]
+    capsys.readouterr()
+    assert signet_keys.main(args) == 1 and "--current-version" in capsys.readouterr().out
+    assert signet_keys.main([*args, "--current-version", str(out)]) == 1 and "in use" in capsys.readouterr().out
+    assert box.registry.read_bytes() == was
+    shutil.copy(copied, box.registry)
+    assert signet_keys.main([*args, "--current-version", str(out)]) == 0
+    assert statuses(box)["bank-1"] == "revoked" and statuses(box)["row-2"] == "current"
+
+
+def test_two_key_changes_at_once_are_both_in_the_config(box, monkeypatch):
+    """The config was read before the lock: SIGNET was left signing with a key the other change had cancelled."""
+    ways = ["--home", str(box.root), "--registry", str(box.registry), "--root-dir", str(box.keys), "--root-key-id",
+            "root.1"]
+    real, other = governance.signet_registry.publish_next, []
+
+    def meanwhile(*a, **k):
+        other.append(subprocess.Popen([sys.executable, signet_keys.__file__, "--name", "row", "--to", "row-2",
+                                       "--revoke-old", "--nothing-counts", *ways]))
+        time.sleep(3)
+        assert other[0].poll() is None, "it did not wait"
+        return real(*a, **k)
+    monkeypatch.setattr(governance.signet_registry, "publish_next", meanwhile)
+    assert signet_keys.main(["--name", "person", "--to", "person-2", *ways]) == 0
+    assert other[0].wait(30) == 0
+    signs = json.loads(box.config.read_text())["purposes"]
+    assert (signs["sentinel-ledger-row"]["key_id"], signs["sentinel-ledger-person"]["key_id"]) == ("row-2", "person-2")
+    assert statuses(box)["row-1"] == "revoked" and statuses(box)["person-2"] == "current"

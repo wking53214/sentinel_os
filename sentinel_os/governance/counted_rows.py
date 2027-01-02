@@ -46,7 +46,7 @@ from .authorized_by_attestation import (SIGNATURE_FIELD, STATUS_ABSENT, STATUS_I
                                         STATUS_RETIRED_KEY, STATUS_UNATTESTED, STATUS_UNKNOWN_KEY,
                                         STATUS_UNVERIFIABLE, KeySet, attestation_keyset, covers_content,
                                         key_fingerprint)
-from .event_coverage import EventWalk
+from .event_coverage import events_fault
 from .floor_policy import LEVEL_ENFORCED, SOURCE_FLOOR, policy_of_row
 from .source_statement import FALSE, SOURCED, UNSOURCED, check as check_sources, out_of_order, whole_case
 
@@ -111,7 +111,7 @@ class RowJudge:
         """`told` hears of each row once, when it is first judged."""
         self.keys, self.told = keys, told
         self._held: Dict[Tuple[Any, int], bool] = {}
-        self._standing: Tuple[Any, Dict[int, Verdict]] = (None, {})
+        self._standing: Tuple[Any, Dict[int, Tuple[Any, Verdict]]] = (None, {})
         self._stretch: Optional[Tuple[array, bytes]] = None
 
     def first(self, cursor: Any, where: str, value: Any, what: Any,
@@ -224,26 +224,32 @@ class RowJudge:
         output = row.get("decision_output")
         output = output if isinstance(output, dict) else {}
         ids, events = output.get(RECORDED_EVENTS_KEY), []
-        for event in whole_rows(cursor, "id > %s", (row["id"], len(ids)), "ORDER BY id LIMIT %s") \
-                if isinstance(ids, list) and ids else ():
+        many = max(len(ids) if isinstance(ids, list) else 0, 1)
+        for event in whole_rows(cursor, "id > %s", (row["id"], many), "ORDER BY id LIMIT %s"):
             if event["record_kind"] != "observed_event":
                 break
             events.append(event)
-        walk = EventWalk()
-        found = next((f for f in map(walk.see, [row, *events]) if f), None) or walk.end()
-        return found and found[1], events
+        since = self._sealed_since(cursor)
+        return events_fault(row, events, since is not None and since < row["id"]), events
+
+    def _sealed_since(self, cursor: Any) -> Optional[int]:
+        """The first decision that seals what its events say."""
+        return self.first(cursor, f"record_kind = 'governance_decision' AND jsonb_typeof(decision_output->"
+                                  f"'{RECORDED_EVENT_DIGESTS_KEY}') <> 'null' AND id > %s", 0, "digests", None)
 
     def _event(self, cursor: Any, row: Dict[str, Any]) -> Optional[Verdict]:
         """What to think of an event row, which no signature covers: what its decision is worth, once decisions seal
         their events. None before that."""
-        sealed = f"record_kind = 'governance_decision' AND decision_output->'{RECORDED_EVENT_DIGESTS_KEY}' IS NOT NULL"
-        since = self.first(cursor, f"{sealed} AND id > %s", 0, "digests", None)
+        since = self._sealed_since(cursor)
         if since is None or since > row["id"]:
             return None
         before = whole_rows(cursor, "record_kind IS DISTINCT FROM 'observed_event' AND id < %s", (row["id"],),
                             "ORDER BY id DESC LIMIT 1")
-        if before and before[0]["record_kind"] == "governance_decision" \
-                and any(event["id"] == row["id"] for event in self._events_of(cursor, before[0])[1]):
+        fault, events = self._events_of(cursor, before[0]) if before \
+            and before[0]["record_kind"] == "governance_decision" else (None, [])
+        if any(event["id"] == row["id"] for event in events):
+            if fault:
+                return NOT_OURS, f"its decision, row {before[0]['id']}: {fault}"
             answer, why = self.judge(cursor, before)[before[0]["id"]]
             return answer, why and f"its decision, row {before[0]['id']}: {why}"
         return NOT_OURS, "an observed event that no decision sealed"
@@ -287,8 +293,10 @@ class RowJudge:
         return "it is not a link of the chain a SIGNET key was revoked on"
 
     def judge(self, cursor: Any, rows: Iterable[Any]) -> Dict[int, Verdict]:
-        """{row id: (answer, why)}. `rows` are whole rows, or the ids of rows
-        to read only when they were not judged before."""
+        """{row id: (answer, why)}. `rows` are whole rows, or the ids of rows.
+        An answer given before is given again for the same content only: the
+        owner of the database may have written the row anew since. One that was
+        not believed needs no second look at its content."""
         firsts, current_from = self.signet_firsts(cursor), self._current_from(cursor)
         check = self._checker(firsts)
         # The first marker of each kind that may be believed. The policy marker is
@@ -302,13 +310,24 @@ class RowJudge:
             self._standing = (basis, {})
         known, policies = self._standing[1], None
         given = {row["id"] if isinstance(row, dict) else row: row for row in rows}
-        new = [row for row_id, row in given.items() if row_id not in known]
+
+        def same(row_id, row):
+            was, (answer, _) = known.get(row_id, (None, (None, None)))
+            if answer in (NOT_OURS, UNKNOWN_KEY):
+                return not isinstance(row, dict) or row.get("current_hash") == was
+            if answer is None or not isinstance(row, dict):
+                return False
+            try:
+                return row.get("current_hash") == was == recompute_current_hash(row)
+            except Exception:    # a row of any shape
+                return False
+        new = [row for row_id, row in given.items() if not same(row_id, row)]
         unread = [row for row in new if not isinstance(row, dict)]
         pages = [[row for row in new if isinstance(row, dict)]]
         pages += [unread[start:start + 500] for start in range(0, len(unread), 500)]
         for page in pages:
             if page and not isinstance(page[0], dict):
-                page = whole_rows(cursor, "id = ANY(%s)", (page,))
+                page = [row for row in whole_rows(cursor, "id = ANY(%s)", (page,)) if not same(row["id"], row)]
             for row in page:
                 answer, why = _judge(cursor, row, began, check)
                 if answer == RETIRED and row["id"] > (current_from or row["id"]):
@@ -320,9 +339,10 @@ class RowJudge:
                 elif row["record_kind"] == "observed_event" and answer == COUNTED:
                     answer, why = self._event(cursor, row) or (answer, why)
                 misplaced = self._misplaced(cursor, row) if answer in (COUNTED, RETIRED) else None
-                known[row["id"]] = (NOT_OURS, misplaced) if misplaced else (answer, why)
-                self.told(row, *known[row["id"]])
-        return {row_id: known[row_id] for row_id in given}
+                verdict = (NOT_OURS, misplaced) if misplaced else (answer, why)
+                known[row["id"]] = (row.get("current_hash"), verdict)
+                self.told(row, *verdict)
+        return {row_id: known[row_id][1] for row_id in given}
 
 
 def judge_over(ledger_conn: Any, rows: List[Dict[str, Any]]) -> Dict[int, Verdict]:

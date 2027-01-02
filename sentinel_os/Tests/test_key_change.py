@@ -47,6 +47,7 @@ class Box(_Apart):
 def box(tmp_path, world, monkeypatch):  # noqa: F811
     made = Box(tmp_path / "signet").start()
     _use(monkeypatch, made)
+    monkeypatch.setenv(sa.ENV_MIN_VERSION, "1")
     yield made
     made.stop()
 

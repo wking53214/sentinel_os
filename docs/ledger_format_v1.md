@@ -150,7 +150,8 @@ says, in the same order. The digest is the hash of the spaced JSON of the keys t
 `observed_event`, all of them, without `previous_hash`.
 
 Their rows come directly after the decision, in that order, each with its `event_id` and its digest. From the first decision
-with `recorded_event_digests` on, no `observed_event` row may stand anywhere else, and the event of such a row has no other key
+with `recorded_event_digests` on, no `observed_event` row may stand anywhere else, not even after a decision that has no
+digests (or `null` there), and the event of such a row has no other key
 than those, since no hash would cover it. Event ids are text. Event rows carry no signature: this is what
 holds them. A decision older than that lists the ids only, or nothing.
 
@@ -179,7 +180,7 @@ empty), `correction`, `sequence`, `issued_at` and `events`, a list of `{"event_i
   is about the same `episode_id`.
 
 `sequence` and `issued_at` are the source's own count and clock. The whole statement's `sequence` has to be higher than that of
-every whole statement by the same source about the same `episode_id` on an earlier decision that held: an older figure does not
+every whole statement by the same source about the same `episode_id` on an earlier decision that held, by this section and by the one before ("Its events"): an older figure does not
 replace a newer one. A gap in the count is a question to ask the source, not a fault.
 
 One that does not hold is a violation. A decision without any is one only after a signed `floor_policy` row with `floor` = `source`

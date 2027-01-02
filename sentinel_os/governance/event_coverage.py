@@ -80,6 +80,19 @@ def unlisted_findings(rows: Iterable[Mapping[str, Any]]) -> List[Tuple[Any, str]
     return found
 
 
+def events_fault(decision: Mapping[str, Any], events: Iterable[Mapping[str, Any]], begun: bool = False
+                 ) -> Optional[str]:
+    """Why the event rows after a decision are not the ones it seals, or None. `begun`: an earlier decision of this
+    chain sealed digests, so one that does not may have no events."""
+    events = list(events)
+    output = decision.get("decision_output")
+    if begun and events and (not isinstance(output, dict) or output.get(RECORDED_EVENT_DIGESTS_KEY) is None):
+        return "it has events and does not seal what they say, as decisions before it do"
+    walk = EventWalk()
+    found = next((f for f in map(walk.see, [decision, *events]) if f), None) or walk.end()
+    return found and found[1]
+
+
 class EventWalk:
     """Holds each event row to what its decision sealed. Give `see` every row
     of a chain, oldest first, with parsed "decision_output" and "input_data"."""

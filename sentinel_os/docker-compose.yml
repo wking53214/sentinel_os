@@ -107,6 +107,9 @@ services:
     network_mode: none
     cap_drop: ["ALL"]
     security_opt: ["no-new-privileges:true"]
+    environment:
+      # Which registry is in use now: a key change does not start from an older one.
+      ICEBERG_LEDGER_SIGNET_MIN_VERSION: ${ICEBERG_LEDGER_SIGNET_MIN_VERSION:-}
     volumes:
       - signet_private:/var/lib/signet
       - signet_public:/var/lib/signet-public

@@ -80,7 +80,7 @@ def change(args) -> dict:
                          approvals=now.approvals)
 
     try:
-        version = publish_next(args.registry, args.root_dir, args.root_key_id, build)
+        version = publish_next(args.registry, args.root_dir, args.root_key_id, build, args.current_version)
     except _Done as done:
         version = done.version
     if spec[field] != args.to:
@@ -100,7 +100,7 @@ class _Done(Exception):
 
 
 def main(argv=None) -> int:
-    from governance.signet_registry import held_until
+    from governance.signet_registry import held_until, one_at_a_time
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--name", choices=sorted(PURPOSES), required=True, help="what the key signs")
     ap.add_argument("--to", required=True, help="a name for the new key that was never used")
@@ -113,6 +113,8 @@ def main(argv=None) -> int:
     ap.add_argument("--registry", type=Path, default=Path("/var/lib/signet-public/registry.json"))
     ap.add_argument("--root-dir", type=Path, default=Path("/var/lib/signet-root"))
     ap.add_argument("--root-key-id", default="root-1")
+    ap.add_argument("--current-version", type=int, help="the registry version in use now. Needed where "
+                    "ICEBERG_LEDGER_SIGNET_MIN_VERSION is not set; an older copy of the registry is refused")
     args = ap.parse_args(argv)
     if args.revoke_old != bool(args.held_until or args.nothing_counts):
         ap.error("--revoke-old goes with --held-until or --nothing-counts: which of its signatures still count?")
@@ -122,7 +124,8 @@ def main(argv=None) -> int:
                  "(scripts/accept_and_reseal_anchor.py)")
     record = {"action": "signet_key_change", "signs": args.name}
     try:
-        record.update(result="done", **change(args))
+        with one_at_a_time(args.registry):    # SIGNET's config is part of the change
+            record.update(result="done", **change(args))
     except Exception as exc:  # noqa: BLE001 -- reported, and the exit code says it
         record.update(result="refused", reason=f"{type(exc).__name__}: {exc}")
     print(json.dumps(record, indent=1))
