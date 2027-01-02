@@ -98,7 +98,7 @@ Goal A: have a case believed that nobody submitted
     [ ] record a false finding about a true case          the verdict is the writer's own statement
   [ ] take over the source                                its signature is then genuine
   [x] send a case to the queue without a source key
-  [ ] any of these where the source floor is off          it is off until a person turns it on
+  [ ] any of these where the source floor is off          production does not decide there; elsewhere a choice
 
 Goal B: make a person seem to have approved
   [x] ask SIGNET with the worker's account                refused by account
@@ -133,7 +133,7 @@ Six claims, and who can make each one true now:
 |---|---|---|
 | The source signs, outside SIGNET | One more SIGNET signature | A key the writer's side can ask for says nothing about the source |
 | One statement covers the whole case, and lists every event | Each event signed alone | Signed events can be left out. That was H1 |
-| A floor that a person's signature turns on | On by default | No real source signs yet, and a default that nothing can meet would be switched off. **Put to the owner** |
+| A floor that a person's signature turns on | On by default | No real source signs yet, and a default that nothing can meet would be switched off. Put to the owner, who then chose to require it in production (`APPLY_signed_cases_required.md`) |
 | A cut that names a row **and the hash of the chain there** | "Revoked at a time" | `timestamp` is in no hash, and a row number alone lets the stretch before it be written again |
 | A forwarded socket over SSH to another machine | A network service of our own | No new protocol, and SIGNET is unchanged |
 | A split of who may submit and who may review | Personal signatures | The owner chose one account for people (decision 5) |
