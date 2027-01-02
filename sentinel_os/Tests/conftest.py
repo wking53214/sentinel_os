@@ -122,6 +122,24 @@ def test_cassette():
     return IvrCassette()
 
 
+@pytest.fixture
+def signs_through_signet(tmp_path, monkeypatch):
+    """A running SIGNET, and this process set up to sign through it as production demands. Call it to take the shared
+    key away: a test can first write with that key, as a ledger from before SIGNET was written."""
+    from Tests.test_signet_connection import _Apart, _use  # lazy: it imports this file
+    from governance import signet_attestation as sa
+    box = _Apart(tmp_path / "production-signet").start()
+
+    def switch():
+        _use(monkeypatch, box)
+        monkeypatch.setenv(sa.ENV_MIN_VERSION, "1")
+        # Production wants SIGNET under another account, and a test has only one. check_compose_boundary.sh has two.
+        monkeypatch.setattr(sa, "_own_account", lambda: box.uid + 1)
+        return box
+    yield switch
+    box.stop()
+
+
 @contextmanager
 def before_the_link_check(run):
     """For a test about what the readers and checkers do with a row out of place. The database refuses one now

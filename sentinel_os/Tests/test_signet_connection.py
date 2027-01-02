@@ -1100,6 +1100,7 @@ def test_production_needs_the_newest_registry_version(signet, monkeypatch, versi
 
 def test_production_needs_the_purpose_for_people(signet, apart, monkeypatch):
     monkeypatch.setenv("FORTRESS_ENV", "production")
+    monkeypatch.setattr(sa, "_own_account", lambda: signet.uid + 1)
     monkeypatch.setenv(sa.ENV_MIN_VERSION, "1")
     assert sa.signer_from_env().verifier.person_purpose == PERSON
     _use(monkeypatch, signet)

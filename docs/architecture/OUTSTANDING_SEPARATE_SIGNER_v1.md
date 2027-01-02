@@ -1,6 +1,6 @@
 # Outstanding item: a separate signer for row attestation and the head anchor (v1)
 
-Status: **PARTLY COVERED BY SIGNET, opt-in and off by default (section 14). The head-tracking signer described here is not built.** The next sentence is from before that. Step 1 of section 12 (take the owner password out of the writer) is done; the rest waits for the five decisions in section 11. First written 2026-11-19. Revised 2027-01-01 against `main` @ `d47911b` plus the step 1 branch. Evidence labels: EXECUTED (run), INSPECTED (read in the code or config), PROPOSED (not built). Everything from section 3 on is PROPOSED unless it says otherwise. The body is written for the recommended answers, **A(2), B either, C(1), D(1), E(2)**, because a protocol has to be written for something. Another answer changes the parts marked with that letter. An independent review attacked the first draft of this revision and found ten faults. They are corrected here.
+Status: **PARTLY COVERED BY SIGNET, required in production (section 14). The head-tracking signer described here is not built.** The next sentence is from before that. Step 1 of section 12 (take the owner password out of the writer) is done; the rest waits for the five decisions in section 11. First written 2026-11-19. Revised 2027-01-01 against `main` @ `d47911b` plus the step 1 branch. Evidence labels: EXECUTED (run), INSPECTED (read in the code or config), PROPOSED (not built). Everything from section 3 on is PROPOSED unless it says otherwise. The body is written for the recommended answers, **A(2), B either, C(1), D(1), E(2)**, because a protocol has to be written for something. Another answer changes the parts marked with that letter. An independent review attacked the first draft of this revision and found ten faults. They are corrected here.
 
 ## 1. The problem in plain words
 
@@ -270,4 +270,5 @@ nothing is decided for a ledger until somebody turns it on. E (who runs it) is a
 is open.
 
 **January 1, 2027: answered.** The owner has since decided them, and five more: see section 4 of
-`docs/assurance/PRODUCTION_READINESS.md`. SIGNET is to be required in production, on its own machine before real customers.
+`docs/assurance/PRODUCTION_READINESS.md`. SIGNET is required in production since `APPLY_signet_required.md`. It is still to get a
+machine of its own before real customers.

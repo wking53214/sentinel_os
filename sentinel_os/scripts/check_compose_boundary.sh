@@ -15,17 +15,16 @@ for real in ../ledger_data .env; do
 done
 secret() { od -An -N24 -tx1 /dev/urandom | tr -d ' \n'; }
 POSTGRES_PASSWORD="$(secret)"; ICEBERG_LEDGER_RUNTIME_PASSWORD="$(secret)"
-ICEBERG_LEDGER_ATTESTATION_KEY="$(secret)"; ICEBERG_API_KEYS="$(secret):check"
+ICEBERG_API_KEYS="$(secret):check"
 # In .env, as .env.example says to do it, so the build sees the file too.
 (umask 077; printf '%s=%s\n' POSTGRES_PASSWORD "$POSTGRES_PASSWORD" \
   ICEBERG_LEDGER_RUNTIME_PASSWORD "$ICEBERG_LEDGER_RUNTIME_PASSWORD" \
-  ICEBERG_LEDGER_ATTESTATION_KEY "$ICEBERG_LEDGER_ATTESTATION_KEY" \
   ICEBERG_API_KEYS "$ICEBERG_API_KEYS" > .env)
 export COMPOSE_PROJECT_NAME=sentinel-boundary-check
 dc() { docker compose -f docker-compose.yml ${EXTRA_COMPOSE_FILE:+-f "$EXTRA_COMPOSE_FILE"} "$@"; }
 cleanup() {
   code=$?
-  [ "$code" = 0 ] || dc logs --tail 30 worker ledger || true
+  [ "$code" = 0 ] || dc logs --tail 30 worker signet ledger || true
   dc --profile bootstrap down --volumes --remove-orphans >/dev/null 2>&1 || true
   # The data directory belongs to the database container's own user.
   docker run --rm -v "$(cd .. && pwd):/parent" postgres:15-alpine rm -rf /parent/ledger_data || true
@@ -43,14 +42,30 @@ worker_runs() {  # the ledger has let the worker in, $1 times by now
   return 1
 }
 
+dc --profile bootstrap build --quiet worker ledger-bootstrap signet signet-setup  # never a stale image
+
+echo "== 0. SIGNET is set up once, by a person, and its root key leaves its reach"
+out="$(dc run --rm --no-deps worker 2>&1)" && fail "the worker ran with nothing to sign with"
+grep -q "ICEBERG_LEDGER_SIGNET_ROOT_KEY" <<<"$out" || { echo "$out"; fail "the refusal does not name SIGNET's settings"; }
+setup="$(dc run --rm signet-setup --ledger boundary-check)" || { echo "$setup"; fail "signet-setup"; }
+echo "$setup"
+[ "$setup" = "$(dc run --rm signet-setup --ledger boundary-check)" ] || fail "a second signet-setup changed something"
+sed -nE 's/^ *"(ICEBERG_LEDGER_SIGNET_[A-Z_]+)": "([0-9a-f]+)",?$/\1=\2/p' <<<"$setup" >> .env
+[ "$(grep -c '^ICEBERG_LEDGER_SIGNET_' .env)" = 2 ] || fail "signet-setup did not print the two settings"
+# As DEPLOYMENT.md says: out of the volume, then gone from it.
+[ "$(dc run --rm -T --entrypoint cat signet-setup /var/lib/signet-root/root-1.key | head -1)" = "signet-key/1" ] \
+  || fail "the root key cannot be copied out"
+dc run --rm --entrypoint rm signet-setup /var/lib/signet-root/root-1.key
+again="$(dc run --rm signet-setup --ledger boundary-check)"
+grep -q "not here, as it should be" <<<"$again" || { echo "$again"; fail "the root key is still here"; }
+
 echo "== 1. A worker on a database nobody set up stops and says what to run"
-dc --profile bootstrap build --quiet worker ledger-bootstrap  # never a stale image
-dc up -d --wait ledger redis
+dc up -d --wait ledger redis signet
 out="$(dc run --rm --no-deps worker 2>&1)" && fail "the worker ran on an unprovisioned database"
 grep -q "bootstrap_ledger.py" <<<"$out" || { echo "$out"; fail "the refusal does not name the bootstrap"; }
 
 echo "== 2. 'up' does not run the bootstrap; a person does, and may do it twice"
-[ -z "$(dc config --services | grep -x ledger-bootstrap)" ] || fail "'up' would start the bootstrap"
+[ -z "$(dc config --services | grep -xE "ledger-bootstrap|signet-setup")" ] || fail "'up' would start the bootstrap"
 dc run --rm ledger-bootstrap | tee /tmp/bootstrap.$$ | grep '"result": "ready"'
 dc run --rm ledger-bootstrap > /tmp/bootstrap.$$
 grep -q '"added": \[\]' /tmp/bootstrap.$$ && grep -q '"removed": \[\]' /tmp/bootstrap.$$ \
@@ -130,7 +145,52 @@ PY
 [ "$before" = "$(owner "SELECT md5(string_agg(l::text, '' ORDER BY id)) FROM ledger_entries l")" ] \
   || fail "the rows changed"
 
-echo "== 5. The running worker survives a bootstrap rerun, and the audit passes"
+echo "== 5. The worker cannot sign but through SIGNET, nor sign as a person"
+if grep -qE "ATTESTATION_KEY(_FILE)?$" <<<"$held"; then fail "the worker holds a signing key"; fi
+if dc exec -T worker grep -rqs --exclude-dir=proc --exclude-dir=sys "^signet-key/1$" / ; then
+  fail "a file with a private key is in the worker's reach"
+fi
+for path in /run/signet/x /var/lib/signet-public/registry.json; do
+  if dc exec -T worker sh -c "echo x >> $path" 2>/dev/null; then fail "the worker can write $path"; fi
+done
+dc exec -T worker python3 - <<'PY' || fail "SIGNET signed for the wrong account"
+import os
+from signet.client import SignetRefused, request
+sock, uid = os.environ["ICEBERG_LEDGER_SIGNET_SOCKET"], int(os.environ["ICEBERG_LEDGER_SIGNET_UID"])
+try:
+    request(sock, "sentinel-ledger-person", b"sentinel-ledger-person/1 boundary-check\n{}", expected_uid=uid)
+except SignetRefused as exc:
+    print("refused:", exc)
+    raise SystemExit(exc.code != "not-allowed")  # for who asked, not for what it sent
+raise SystemExit("the worker got a person's signature")
+PY
+dc exec -T worker grep -qx "NoNewPrivs:[[:space:]]1" /proc/1/status || fail "the worker could gain an account it was not given"
+dc exec -T worker sh -c 'echo "" >> scripts/record_floor_policy.py' 2>/dev/null && fail "the worker can rewrite a command a person runs"
+floor=(python3 scripts/record_floor_policy.py --floor lens --level enforced --by Dana)
+if dc exec -T worker "${floor[@]}" >/dev/null 2>&1; then fail "the worker recorded what a person did"; fi
+dc run --rm --no-deps --user operator worker "${floor[@]}" || fail "a person's command could not record"
+[ "$(owner "SELECT split_part(authorized_by_sig, '.', 2) FROM ledger_entries WHERE record_kind = 'floor_policy'")" \
+  = person-1 ] || fail "what a person did is not signed for a person"
+# With a shared key as well, or in place of SIGNET, it does not start.
+for with in "" "-e ICEBERG_LEDGER_SIGNET_SOCKET="; do
+  # shellcheck disable=SC2086
+  out="$(dc run --rm --no-deps -e ICEBERG_LEDGER_ATTESTATION_KEY="$(secret)" $with worker 2>&1)" \
+    && fail "the worker started with a shared key ($with)"
+  grep -q "SIGNET" <<<"$out" || { echo "$out"; fail "the refusal does not name SIGNET"; }
+done
+
+echo "== 6. With SIGNET down nothing is written, and it comes back whole"
+rows="$(owner "SELECT count(*) FROM ledger_entries")"
+dc stop signet
+other=("${floor[@]/#lens/evidence}")
+out="$(dc run --rm --no-deps --user operator worker "${other[@]}" 2>&1)" && fail "a row was written with SIGNET down"
+grep -q "no signature, so nothing was written" <<<"$out" || { echo "$out"; fail "not refused for want of SIGNET"; }
+[ "$rows" = "$(owner "SELECT count(*) FROM ledger_entries")" ] || fail "the ledger grew with SIGNET down"
+dc up -d --wait signet
+dc exec -T signet python3 -m signet status --config /var/lib/signet/config.json || fail "signet status"
+dc run --rm --no-deps --user operator worker "${other[@]}" || fail "the same command does not work with SIGNET back"
+
+echo "== 7. The running worker survives a bootstrap rerun, and the audit passes"
 dc run --rm ledger-bootstrap | grep -q '"result": "ready"' || fail "bootstrap rerun"
 dc restart worker && worker_runs 2 || fail "the worker did not restart"
 dc exec -T worker python3 scripts/verify_ledger.py || fail "the ledger does not verify"

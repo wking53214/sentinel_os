@@ -49,6 +49,7 @@ How to read them:
 | [`APPLY_ledger_conservation_boundary.md`](APPLY_ledger_conservation_boundary.md) | The conservation boundary at the ledger |
 | [`APPLY_connections.md`](APPLY_connections.md) | HERALD, UAI-2 and ZTS connected, opt-in: a denial the applicant can check |
 | [`APPLY_link_people_settings.md`](APPLY_link_people_settings.md) | The database refuses a row out of place, what a person did is signed apart, and a misspelt safety setting stops the start |
+| [`APPLY_signet_required.md`](APPLY_signet_required.md) | Production signs through SIGNET and no other way, and the compose file runs it |
 | [`APPLY_multi_worker_breaker_test_race.md`](APPLY_multi_worker_breaker_test_race.md) | The multi-worker breaker test offers jobs until both workers have probed |
 | [`APPLY_outcomes_and_blocking.md`](APPLY_outcomes_and_blocking.md) | Outcome results, proof of obligations, blocking prerequisites and linked corrections |
 | [`APPLY_outsider_ready_front_page.md`](APPLY_outsider_ready_front_page.md) | Outsider-ready front page |

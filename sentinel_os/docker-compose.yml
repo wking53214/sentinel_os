@@ -53,8 +53,8 @@ services:
   #
   #   docker compose run --rm ledger-bootstrap
   #
-  # It holds no attestation key and no anchor volume, and refuses to run with
-  # the key: nothing here can both rewrite the ledger and sign the result.
+  # It has no way to sign and no anchor volume, and refuses to run with
+  # either way to sign: nothing here can both rewrite the ledger and sign the result.
   ledger-bootstrap:
     build: .
     profiles: ["bootstrap"]
@@ -80,6 +80,70 @@ services:
     depends_on:
       ledger:
         condition: service_healthy
+
+  # --- the signer ---------------------------------------------------------
+  # SIGNET holds the keys that sign the ledger, under an account of its own
+  # (1001), and writes down every signature it makes. The worker asks it over a
+  # socket and holds no key. It needs no network and has none. Who may ask for
+  # what is in its config: account 1000 (the worker) for ordinary rows, account
+  # 1002 (the people's commands) for what a named person did. Start those with
+  # `run --user operator`, a fresh container, and never `exec` in the worker's.
+  #
+  # One machine, so whoever runs this machine still controls both. Before real
+  # customers SIGNET belongs on a machine of its own (DEPLOYMENT.md).
+  #
+  # Once, before the first start, with the name this ledger will keep:
+  #
+  #   docker compose run --rm signet-setup --ledger <name>
+  #
+  # It prints the two settings .env still needs, and where the root key is.
+  # Copy that key offline and delete it here (DEPLOYMENT.md says how).
+  signet-setup:
+    build: .
+    profiles: ["bootstrap"]
+    user: "1001:1001"
+    entrypoint: ["python3", "scripts/setup_signet.py"]
+    command: ["--help"]
+    network_mode: none
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - signet_private:/var/lib/signet
+      - signet_public:/var/lib/signet-public
+      # The root key's. No standing service has this volume.
+      - signet_root:/var/lib/signet-root
+    restart: "no"
+    healthcheck:
+      disable: true
+
+  signet:
+    build: .
+    container_name: sentinel-signet
+    user: "1001:1001"
+    command:
+      - sh
+      - -c
+      - >-
+        test -f /var/lib/signet/config.json || { echo "SIGNET is not set up. Run once:
+        docker compose run --rm signet-setup --ledger <name>" >&2; exit 2; };
+        exec python3 -m signet serve --config /var/lib/signet/config.json
+    network_mode: none
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - signet_private:/var/lib/signet
+      - signet_socket:/run/signet
+    restart: always
+    healthcheck:
+      # It is serving: it makes the socket when it starts and takes it away
+      # when it stops. `signet status` checks far more, but it reads the whole
+      # log each time, so it is a daily command and not this.
+      test: ["CMD", "test", "-S", "/run/signet/signet.sock"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
 
   # --- governed mortgage lane -------------------------------------------
   # ingress (api_server_v2) -> redis queue -> sentinel_worker ->
@@ -158,6 +222,9 @@ services:
     build: .
     container_name: sentinel-worker
     command: ["python3", "sentinel_worker.py"]
+    # SIGNET tells the worker from a person by account number, so nothing in
+    # this container may change its own.
+    security_opt: ["no-new-privileges:true"]
     environment:
       PYTHONUNBUFFERED: 1
       # The repo's production switch, also the image default. With it the
@@ -176,20 +243,24 @@ services:
       # ledger-bootstrap (above) has not set up, the worker stops and says so.
       ICEBERG_LEDGER_RUNTIME_USER: ledger_reader
       ICEBERG_LEDGER_RUNTIME_PASSWORD: ${ICEBERG_LEDGER_RUNTIME_PASSWORD:?set ICEBERG_LEDGER_RUNTIME_PASSWORD (see .env.example)}
-      # The worker constructs the ledger, so the attestation key belongs
-      # here for the rows it writes. Required: attestation is enforced by
-      # default (TACK Layer 5) and the ledger refuses to start without a
-      # signing key, so `docker compose up` stops here, by name, before
-      # anything starts. Generate with `openssl rand -hex 32`; one key per
-      # environment; never commit it. ICEBERG_LEDGER_ATTESTATION_DEV_OVERRIDE
-      # is deliberately NOT wired into this profile: it is for a developer's
-      # own machine, and a production profile that sets it writes
-      # accountable claims nobody can verify.
-      ICEBERG_LEDGER_ATTESTATION_KEY: ${ICEBERG_LEDGER_ATTESTATION_KEY:?set ICEBERG_LEDGER_ATTESTATION_KEY (openssl rand -hex 32) before starting the governed lane; the ledger signs every accountable claim with it}
+      # The worker constructs the ledger and signs every accountable claim in
+      # it, through SIGNET (above). It holds no signing key, and with
+      # FORTRESS_ENV=production the ledger refuses to start if it does.
+      # signet-setup prints the two values that come from .env. Until it has
+      # run, signet says so in its log and the worker is not started.
+      # Raise MIN_VERSION each time a registry is published: it is what keeps
+      # one from before a key was revoked from being put back.
+      ICEBERG_LEDGER_SIGNET_SOCKET: /run/signet/signet.sock
+      ICEBERG_LEDGER_SIGNET_UID: 1001
+      ICEBERG_LEDGER_SIGNET_REGISTRY: /var/lib/signet-public/registry.json
+      ICEBERG_LEDGER_SIGNET_ROOT_KEY: ${ICEBERG_LEDGER_SIGNET_ROOT_KEY:-}
+      ICEBERG_LEDGER_SIGNET_MIN_VERSION: ${ICEBERG_LEDGER_SIGNET_MIN_VERSION:-}
+      # Only for a ledger that was signed with a shared key before: that key,
+      # to check the old rows with. It can sign nothing that counts.
       ICEBERG_LEDGER_ATTESTATION_KEYS_PREVIOUS: ${ICEBERG_LEDGER_ATTESTATION_KEYS_PREVIOUS:-}
       # The external head anchor (TACK Layer 5). After every successful
       # append the chain's head hash and row count are sealed here, signed
-      # with the attestation key, so a chain truncated at the tail or
+      # by SIGNET, so a chain truncated at the tail or
       # rebuilt is detectable. Kept OUTSIDE the ledger database on its own
       # volume, mounted on this service only: the ledger service (Postgres,
       # the database writer role) has no path to it, so nothing that can
@@ -198,8 +269,12 @@ services:
       CLAUDE_API_KEY: ${CLAUDE_API_KEY:-}
     volumes:
       - ledger_anchor:/var/lib/sentinel/anchor
+      - signet_socket:/run/signet:ro
+      - signet_public:/var/lib/signet-public:ro
     restart: always
     depends_on:
+      signet:
+        condition: service_healthy
       redis:
         condition: service_healthy
       ledger:
@@ -226,6 +301,11 @@ volumes:
   # The head anchor, deliberately not inside ledger_data: see the worker's
   # ICEBERG_LEDGER_ANCHOR_PATH.
   ledger_anchor:
+  # SIGNET's. Only `public` (the signed registry) and `socket` reach the worker.
+  signet_private:
+  signet_public:
+  signet_socket:
+  signet_root:
 
 networks:
   default:
