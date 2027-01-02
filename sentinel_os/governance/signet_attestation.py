@@ -56,6 +56,7 @@ from __future__ import annotations
 
 import base64
 import os
+import re
 from typing import Any, Dict, Optional, Tuple
 
 from canonical_fields import PERSON_RECORD_KINDS
@@ -74,6 +75,9 @@ ROW_LABEL = b"sentinel-ledger-row/1 "
 HEAD_LABEL = b"sentinel-ledger-head/1 "
 PERSON_LABEL = b"sentinel-ledger-person/1 "
 FINGERPRINT_PREFIX = "signet:"
+#: A registry purpose no key signs for. Its label, signed by the root key, says up to which row a key that was revoked
+#: was still its owner's. A checker that does not know it believes nothing that key signed.
+CUT_PURPOSE = "sentinel-cut."
 
 #: What a ledger says when it is not set up the one way production accepts.
 REQUIRED_IN_PRODUCTION = (
@@ -96,6 +100,24 @@ class SignerUnavailable(RuntimeError):
     def __init__(self, message: str, refused: bool = False) -> None:
         super().__init__(message)
         self.refused = refused
+
+
+def cut_label(key_id: str, row_id: int, row_hash: str) -> bytes:
+    return f"sentinel-key-held-until/1 {key_id} {row_id} {row_hash}\n".encode("ascii")
+
+
+def _cuts(registry: Any) -> Dict[str, Tuple[int, str]]:
+    """{revoked key id: (row id, that row's hash)}. Only a label that is exactly one cut_label would write, for a key
+    that is revoked."""
+    found = {}
+    for purpose, label in registry.purposes.items():
+        key_id = purpose[len(CUT_PURPOSE):]
+        entry = registry.entry(key_id) if purpose.startswith(CUT_PURPOSE) else None
+        said = re.fullmatch(r"\S+ \S+ ([1-9][0-9]*) ([0-9a-f]{64})\n", label.decode("ascii"))
+        if entry is not None and entry.status == "revoked" and said \
+                and label == cut_label(key_id, int(said[1]), said[2]):
+            found[key_id] = (int(said[1]), said[2])
+    return found
 
 
 def encode_signature(envelope: bytes) -> str:
@@ -143,6 +165,8 @@ class SignetVerifier:
             raise RuntimeError("SIGNET's registry names two different ledgers in the row label and the head label")
         self.person_purpose = self._person_purpose()
         self._checks = {p: verifier(registry, p) for p in registry.purposes}
+        #: A reader of a chain also has to see that the row named there is in it, with that hash (CutWalk).
+        self.held_until = _cuts(registry)
 
     def _person_purpose(self) -> Optional[str]:
         """None for a ledger that does not sign a person's acts apart. Found by its label, which the root key signed:
@@ -188,9 +212,10 @@ class SignetVerifier:
         return tuple(e.key_id for e in self.registry.keys.values()
                      if e.purpose in (self.row_purpose, self.person_purpose))
 
-    def status(self, purpose: str, text: str, data: bytes) -> Tuple[Optional[bool], str]:
+    def status(self, purpose: str, text: str, data: bytes, row_id: Any = None) -> Tuple[Optional[bool], str]:
         """(True, "") when the signature holds; (False, why) when it does not; (None, why) when its key is not one
-        the registry trusts for this purpose, so this checker can say nothing about it."""
+        the registry trusts for this purpose, so this checker can say nothing about it. `row_id`: the row it is in,
+        for a key that was revoked from some row on."""
         envelope = decode_signature(text)
         if envelope is None:
             return False, "the signature is not in SIGNET's form"
@@ -202,10 +227,41 @@ class SignetVerifier:
         if entry is None or entry.purpose != purpose:
             return None, f"signed by SIGNET key {key_id}, which the registry does not list for {purpose}"
         if entry.status == "revoked":
-            return None, f"signed by SIGNET key {key_id}, which the registry revoked"
+            until = self.held_until.get(key_id)
+            if until is None:
+                return None, f"signed by SIGNET key {key_id}, which the registry revoked"
+            if type(row_id) is not int or row_id > until[0]:
+                return None, f"signed by SIGNET key {key_id}, which the registry revoked after row {until[0]}"
+            if self.row_key(text, data, purpose) is None:
+                return False, f"the signature does not hold under SIGNET key {key_id}"
+            return True, ""
         if self._checks[purpose](data, envelope):
             return True, ""
         return False, f"the signature does not hold under SIGNET key {key_id}"
+
+
+class CutWalk:
+    """Holds a chain to the row each revoked key was cut at. Rows that key signed up to there are believed because
+    that row, with that hash, comes after them: a thief with the key and the database could otherwise write the whole
+    stretch again. Give `see` every row, oldest first."""
+
+    def __init__(self, signet: Optional[SignetVerifier]) -> None:
+        self._due = sorted({cut: key_id for key_id, cut in (signet.held_until if signet else {}).items()}.items())
+
+    def see(self, row: Any) -> Optional[Tuple[Any, str]]:
+        """(row id, why), or None."""
+        found, row_id = None, row.get("id")
+        while self._due and type(row_id) is int and self._due[0][0][0] <= row_id:
+            (at, row_hash), key_id = self._due.pop(0)
+            if at != row_id or row.get("current_hash") != row_hash:
+                found = found or (row_id, f"this is not the chain SIGNET key {key_id} was revoked on: row {at} there "
+                                          f"has the hash {row_hash[:16]}..")
+        return found
+
+    def end(self) -> Optional[str]:
+        """For a reader that knows the chain is whole: it ends before the row a key was cut at."""
+        return f"it ends before row {self._due[0][0][0]}, which was on it when SIGNET key {self._due[0][1]} was " \
+               f"revoked" if self._due else None
 
 
 class SignetKey:

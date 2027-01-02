@@ -13,10 +13,12 @@ Whoever holds SIGNET's root key, with that key and a copy of the registry, offli
 
     python3 scripts/evidence_source.py register --registry registry.json --root-dir /mnt/root --source core_banking \\
         --role observer --key-id bank-1 --public-key <64 hex>
-    python3 scripts/evidence_source.py revoke   --registry registry.json --root-dir /mnt/root --key-id bank-1
+    python3 scripts/evidence_source.py revoke   --registry registry.json --root-dir /mnt/root --key-id bank-1 \\
+        --held-until 1234:<that row's hash>
 
 Roles: an `observer` saw what it states and gives the case as a whole. An `actor` (a decision engine, an AI) may only
-state its own claims. A source's second key replaces its first, which keeps checking what it signed.
+state its own claims. A source's second key replaces its first, which keeps checking what it signed. Revoking a stolen
+key asks which of its statements still count, as scripts/signet_keys.py does: those up to a named row, or none.
 
 `register` and `revoke` write the next version of the registry in place of the file given. Then put it where the worker
 and every checker read it, and raise ICEBERG_LEDGER_SIGNET_MIN_VERSION everywhere to the version printed: until then an
@@ -38,19 +40,21 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 def _registry(args) -> dict:
     """Register or revoke: the next version, signed with the root key, in place of the file."""
     from governance.signet_attestation import ROW_LABEL
+    from governance.signet_registry import cut_for, publish_next
     from governance.source_statement import PURPOSE, label_for
-    from signet.keys import load as load_key
     from signet.names import check_label, check_name
-    from signet.registry import load_registry, next_body, public_key_hex, sign_registry
+    from signet.registry import next_body
 
-    root = load_key(args.root_dir, args.root_key_id)
-    before = load_registry(args.registry.read_bytes(), public_key_hex(root))
-    if args.command == "revoke":
+    def revoke(before):
         entry = before.entry(args.key_id)
         if entry is None or not entry.purpose.startswith(PURPOSE):
             raise ValueError(f"{args.key_id!r} is not the key of a source in {args.registry}")
-        body = next_body(before, {}, {}, revoke=[args.key_id], approvals=before.approvals)
-    else:
+        if entry.status == "revoked":
+            raise ValueError(f"{args.key_id!r} is revoked already, and that is not taken back or changed")
+        return next_body(before, cut_for(args.key_id, args.held_until), {}, revoke=[args.key_id],
+                         approvals=before.approvals)
+
+    def register(before):
         rows = [label for label in before.purposes.values() if label.startswith(ROW_LABEL)]
         if len(rows) != 1:
             raise ValueError(f"{args.registry} names {len(rows)} ledgers, and a source is registered for one")
@@ -59,14 +63,12 @@ def _registry(args) -> dict:
         if before.purposes.get(purpose, label) != label:
             raise ValueError(f"{args.source!r} is registered already, in the other role: what it signed would change "
                              f"its meaning. Register it under another name")
-        body = next_body(before, {purpose: label}, {purpose: (args.key_id, args.public_key)},
+        return next_body(before, {purpose: label}, {purpose: (args.key_id, args.public_key)},
                          approvals=before.approvals)
-    text = sign_registry(body, root, args.root_key_id)
-    part = args.registry.with_name(f".{args.registry.name}.part")
-    part.write_text(text, encoding="ascii")
-    part.chmod(0o644)
-    os.replace(part, args.registry)
-    return {"registry": str(args.registry), "settings": {"ICEBERG_LEDGER_SIGNET_MIN_VERSION": str(body["version"])}}
+
+    version = publish_next(args.registry, args.root_dir, args.root_key_id,
+                           revoke if args.command == "revoke" else register)
+    return {"registry": str(args.registry), "settings": {"ICEBERG_LEDGER_SIGNET_MIN_VERSION": str(version)}}
 
 
 def _keygen(args) -> dict:
@@ -86,6 +88,7 @@ def _sign(args) -> dict:
 
 
 def main(argv=None) -> int:
+    from governance.signet_registry import held_until
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="command", required=True)
     keygen, sign = sub.add_parser("keygen"), sub.add_parser("sign")
@@ -102,6 +105,10 @@ def main(argv=None) -> int:
         p.add_argument("--root-dir", type=Path, required=True)
         p.add_argument("--root-key-id", default="root-1")
     register.add_argument("--public-key", required=True)
+    until = revoke.add_mutually_exclusive_group(required=True)
+    until.add_argument("--held-until", type=held_until, metavar="ROW:HASH",
+                       help="the newest decision known to rest on an honest statement")
+    until.add_argument("--nothing-counts", action="store_true", help="believe nothing this key signed")
     sign.add_argument("--ledger", required=True)
     sign.add_argument("--sequence", type=int, required=True, help="one more than this source's last")
     sign.add_argument("--events-only", action="store_true", help="vouch for this source's events, not for the case")

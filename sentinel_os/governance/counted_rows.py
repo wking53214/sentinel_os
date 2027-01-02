@@ -201,6 +201,22 @@ class RowJudge:
             return COUNTED, None
         return (UNCHECKED if self.keys.is_empty() else UNKNOWN_KEY), why
 
+    def _misplaced(self, cursor: Any, row: Dict[str, Any]) -> Optional[str]:
+        """Why a row may not be believed on a chain where a key was revoked from some row on, or None. Up to that
+        row a thief's signature looks like an honest one, so the row has to be in the chain that leads there:
+        the next row links to it, and the one the key was cut at has the hash the registry names."""
+        cuts = [] if self.keys.signet is None else list(self.keys.signet.held_until.values())
+        if row["id"] > max((at for at, _ in cuts), default=0):
+            return None
+        for at, row_hash in cuts:
+            if not whole_rows(cursor, "id = %s AND current_hash = %s", (at, row_hash)):
+                return f"row {at} is not the one a SIGNET key was revoked after"
+        following = whole_rows(cursor, "id > %s", (row["id"],), "ORDER BY id LIMIT 1")
+        if (row["id"], row.get("current_hash")) in cuts or (
+                following and following[0]["previous_hash"] == row.get("current_hash")):
+            return None
+        return "it is not a link of the chain a SIGNET key was revoked on"
+
     def judge(self, cursor: Any, rows: Iterable[Any]) -> Dict[int, Verdict]:
         """{row id: (answer, why)}. `rows` are whole rows, or the ids of rows
         to read only when they were not judged before."""
@@ -232,7 +248,8 @@ class RowJudge:
                     policies = self._source_policies(cursor) if policies is None else policies
                     sourced = self._sourced(cursor, row, policies)
                     answer, why = (answer, why) if sourced[0] == COUNTED else sourced
-                known[row["id"]] = answer, why
+                misplaced = self._misplaced(cursor, row) if answer in (COUNTED, RETIRED) else None
+                known[row["id"]] = (NOT_OURS, misplaced) if misplaced else (answer, why)
                 self.told(row, *known[row["id"]])
         return {row_id: known[row_id] for row_id in given}
 

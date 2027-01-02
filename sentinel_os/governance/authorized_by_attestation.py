@@ -636,7 +636,7 @@ def verify_authorized_by_signature(row: Dict[str, Any],
         held, why = ks.signet.status(
             ks.signet.purpose_of(row.get("record_kind")), str(sig)[len(_ENVELOPE_TAG_V4) + 1:],
             signet_row_payload(ks.signet.label_of(row.get("record_kind")), authorized_by, row.get("previous_hash"),
-                               row.get("record_kind"), content_prehash))
+                               row.get("record_kind"), content_prehash), row.get("id"))
         return ({True: STATUS_OK, False: STATUS_INVALID, None: STATUS_UNKNOWN_KEY}[held],
                 why or None)
 

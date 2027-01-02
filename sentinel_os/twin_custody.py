@@ -97,6 +97,7 @@ from governance.authorized_by_attestation import (
     verify_shuffle_seed as _verify_shuffle_seed,
 )
 from governance.event_coverage import EventWalk
+from governance.signet_attestation import CutWalk as _CutWalk
 from governance.source_statement import SourceWalk
 
 from cryptography.exceptions import InvalidSignature, InvalidTag
@@ -933,12 +934,16 @@ def verify_rows(rows: List[Dict[str, Any]], keys: Any = None, whole: bool = Fals
     bound_from = None
     signet_firsts: Dict[str, Any] = {}
     events, sources = EventWalk(), SourceWalk(keys)
+    cuts = _CutWalk(_as_keyset(keys).signet)
     for row in rows:
         row_id = row.get("id")
         if row.get("previous_hash") != prev:
             return (row_id, VIOLATION_TAMPERED,
                     f"chain broken: previous_hash {str(row.get('previous_hash'))[:16]}.. "
                     f"does not link to {str(prev)[:16]}..")
+        other = cuts.see(row)
+        if other:
+            return (row_id, VIOLATION_TAMPERED, other[1])
         ok, detail = deep_verify_row(row, keys)
         if not ok:
             kind = (detail or VIOLATION_TAMPERED).split(":", 1)[0]
@@ -982,6 +987,8 @@ def verify_rows(rows: List[Dict[str, Any]], keys: Any = None, whole: bool = Fals
                 and policy_from is None):
             policy_from = row_id
         prev = row.get("current_hash")
+    if whole and cuts.end():
+        return (None, VIOLATION_TRUNCATED, cuts.end())
     cut = (events.end() or sources.end()) if whole else None
     return (cut[0], VIOLATION_UNATTESTED, cut[1]) if cut else None
 

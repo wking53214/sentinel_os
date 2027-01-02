@@ -58,8 +58,8 @@ class Sources:
         assert self.run("register", "--source", name, "--role", role, "--key-id", key_id, "--public-key", public) == 0
         return self
 
-    def revoke(self, key_id="bank-1"):
-        assert self.run("revoke", "--key-id", key_id) == 0
+    def revoke(self, key_id="bank-1", *until):
+        assert self.run("revoke", "--key-id", key_id, *(until or ("--nothing-counts",))) == 0
 
     def run(self, command, *args):
         return evidence_source.main([command, "--registry", str(self.box.registry), "--root-dir", str(self.box.keys),
@@ -494,7 +494,7 @@ def test_signets_own_rotation_keeps_the_sources(place):
     ("register", "--source", "core_banking", "--role", "actor", "--key-id", "x", "--public-key", "ab" * 32),
     ("register", "--source", "two words", "--role", "actor", "--key-id", "x", "--public-key", "ab" * 32),
     ("register", "--source", "new", "--role", "actor", "--key-id", "row-1", "--public-key", "ab" * 32),
-    ("revoke", "--key-id", "row-1"), ("revoke", "--key-id", "nobody")])
+    ("revoke", "--key-id", "row-1", "--nothing-counts"), ("revoke", "--key-id", "nobody", "--nothing-counts")])
 def test_the_registry_command_refuses_and_leaves_the_registry_as_it_was(place, args):
     before = place.sources.box.registry.read_bytes()
     assert place.sources.run(*args) == 1

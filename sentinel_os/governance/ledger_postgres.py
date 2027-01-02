@@ -64,7 +64,7 @@ from .source_statement import (SOURCED, SourceWalk, check as check_sources, sour
 from .evidence_floor import UNEVIDENCED as EVIDENCE_FLOOR_UNEVIDENCED, evidence_floor_findings
 from .strictness_floor import DOWNGRADED as STRICTNESS_FLOOR_DOWNGRADED, strictness_floor_findings
 from .counted_rows import COUNTED, NOT_OURS, SIGNED_BY, UNCHECKED, UNKNOWN_KEY, RowJudge, whole_rows
-from .signet_attestation import REQUIRED_IN_PRODUCTION, SignerUnavailable
+from .signet_attestation import REQUIRED_IN_PRODUCTION, CutWalk, SignerUnavailable
 from .authorized_by_attestation import (
     SIGNATURE_FIELD as _AUTHORIZED_BY_SIG_FIELD,
     STATUS_INVALID as _ATT_STATUS_INVALID,
@@ -4963,6 +4963,7 @@ class PostgreSQLLedger:
             bound_from_row = None
             unbound: List[Any] = []
             events_walk, source_walk = EventWalk(), SourceWalk(_att_keys)
+            cut_walk = CutWalk(_att_keys.signet)
 
             for row in rows:
                 (row_id, record_kind, stored_prev, stored_current,
@@ -5059,6 +5060,7 @@ class PostgreSQLLedger:
                                 _AUTHORIZED_BY_SIG_FIELD: authorized_by_sig,
                                 "previous_hash": stored_prev,
                                 "record_kind": record_kind,
+                                "id": row_id,
                             },
                             _att_keys,
                             content_prehash=row_prehash,
@@ -5107,6 +5109,9 @@ class PostgreSQLLedger:
                         if unsigned:
                             not_ours.add(row_id)
                             violations.append(f"Entry {row_id}: UNATTESTED ({unsigned})")
+                    other = cut_walk.see(whole)
+                    if other:
+                        violations.append(f"Entry {row_id}: TAMPERED ({other[1]})")
                     late = outdated_signature(whole, signet_firsts_seen, _att_keys)
                     if late:
                         not_ours.add(row_id)
@@ -5136,6 +5141,8 @@ class PostgreSQLLedger:
 
                 prev_hash = stored_current
 
+            if cut_walk.end():
+                violations.append(f"Chain: TRUNCATED ({cut_walk.end()})")
             for cut in (events_walk.end(), source_walk.end()):
                 if cut:
                     violations.append(f"Entry {cut[0]}: UNATTESTED ({cut[1]})")

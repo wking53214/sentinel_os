@@ -122,7 +122,7 @@ def _from(body: Mapping[str, Any], source: str) -> bool:
     return isinstance(said, str) and (said == source or said.startswith(source + ":"))
 
 
-def _one(envelope: Mapping[str, Any], episode_id: Any, signet: Any,
+def _one(envelope: Mapping[str, Any], episode_id: Any, row_id: Any, signet: Any,
          bodies: Mapping[Any, Mapping[str, Any]]) -> Tuple[str, str]:
     """(SOURCED, "") when this statement holds for this episode and these events."""
     said = envelope["statement"]
@@ -130,7 +130,7 @@ def _one(envelope: Mapping[str, Any], episode_id: Any, signet: Any,
     source = sources_of(signet).get(name)
     if source is None:
         return UNCHECKABLE, f"the registry lists no source {name!r} for this ledger"
-    held, why = signet.status(PURPOSE + name, envelope["signature"], signing_input(source.label, said))
+    held, why = signet.status(PURPOSE + name, envelope["signature"], signing_input(source.label, said), row_id)
     if held is not True:
         return (FALSE if held is False else UNCHECKABLE), f"the statement of {name!r}: {why}"
     if said["ledger"] != ledger:
@@ -155,7 +155,7 @@ def _one(envelope: Mapping[str, Any], episode_id: Any, signet: Any,
 
 def check(decision: Mapping[str, Any], bodies: Sequence[Any], signet: Any) -> Tuple[str, str]:
     """(answer, why) for one decision row ("decision_output", "input_data",
-    "replaces_hash") and the bodies of its observed events.
+    "replaces_hash", and "id" once it is on a chain) and the bodies of its observed events.
 
     SOURCED      exactly one statement gives this case as a whole, and every
                  event is given by exactly one, each by a listed source that may
@@ -195,7 +195,7 @@ def check(decision: Mapping[str, Any], bodies: Sequence[Any], signet: Any) -> Tu
         return UNCHECKABLE, "there is no registry here to check its source statements with"
     asked = decision.get("input_data")
     episode_id = asked.get("episode_id") if isinstance(asked, dict) else None
-    answers = [_one(envelope, episode_id, signet, by_id) for envelope in envelopes]
+    answers = [_one(envelope, episode_id, decision.get("id"), signet, by_id) for envelope in envelopes]
     return next((a for a in answers if a[0] == FALSE), next((a for a in answers if a[0] != SOURCED), (SOURCED, "")))
 
 
