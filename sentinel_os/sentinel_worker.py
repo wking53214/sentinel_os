@@ -135,7 +135,8 @@ from episode import (
 from event_v1 import EventIntegrityError, EventV1, assemble_episode, make_event
 from governance_harness import GovernanceHarness, episode_digest
 from issue_count import count_issues
-from governance.ledger_postgres import (DecisionBlockedError, LedgerAnchorError, SourceRefused, UnvouchedRowError,
+from governance.ledger_postgres import (SOURCE_FLOOR_IN_PRODUCTION, DecisionBlockedError, LedgerAnchorError,
+                                        SourceRefused, UnvouchedRowError,
                                         recording_job, recording_statements)
 from governance.signet_attestation import ENV_SOCKET, SignerUnavailable, signer_answers
 from operational_resilience import setup_logging
@@ -266,6 +267,13 @@ def _require_every_decision_recorded(cassette, deck) -> None:
             f"cassette {cassette.get_config().name!r} requires a lens that records every "
             f"decision; unset SENTINEL_REGULATORY_LENS or set it to "
             f"{getattr(cassette, 'DEFAULT_REGULATORY_LENS', None)!r}")
+
+
+def _require_signed_cases(ledger) -> None:
+    """Refuse to start in production until a person has put the source floor on this ledger (owner decision 11).
+    Without it whoever takes this program over can record a case nobody submitted, and every checker passes it."""
+    if os.getenv("FORTRESS_ENV") == "production" and not ledger.source_required():
+        raise RuntimeError(f"Security Exception: {SOURCE_FLOOR_IN_PRODUCTION}. Refusing to start.")
 
 
 def _service_label(domain: str) -> str:
@@ -1067,6 +1075,7 @@ def main() -> None:
         _harness_config_from_env(), cassette, require_cassette_binding=True,
         service_identity=_service_label(cassette.get_config().domain),
     )
+    _require_signed_cases(governance_harness.ledger)
     # Bias/fair-lending screening (2026-08-07): see
     # _regulatory_deck_from_env's own docstring for the full design.
     # Only constructed when the harness actually has a ledger

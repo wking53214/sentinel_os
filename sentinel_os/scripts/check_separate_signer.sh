@@ -64,6 +64,13 @@ wait "$one"; wait "$two"
 echo "== 0. The signer machine sets itself up; the writer machine gets three public things from it"
 setup="$(signer run --rm signet-setup --ledger two-machines)" || { echo "$setup"; fail "signet-setup"; }
 sed -nE 's/^ *"(ICEBERG_LEDGER_SIGNET_[A-Z_]+)": "([0-9a-f]+)",?$/\1=\2/p' <<<"$setup" >> .env
+# A source is registered while the root key is at hand. Its own key would be made on its own machine; here it is thrown away.
+register='set -e; python3 scripts/evidence_source.py keygen --keys-dir /tmp/source --key-id bank-1 > /tmp/made
+  python3 scripts/evidence_source.py register --registry /var/lib/signet-public/registry.json --root-dir /var/lib/signet-root \
+    --source core_banking --role observer --key-id bank-1 --current-version 1 \
+    --public-key "$(sed -nE "s/.*\"public_key\": \"([0-9a-f]+)\".*/\1/p" /tmp/made)"'
+signer run --rm -T --entrypoint sh signet-setup -c "$register" >/dev/null || fail "a source could not be registered"
+sed -i 's/^ICEBERG_LEDGER_SIGNET_MIN_VERSION=.*/ICEBERG_LEDGER_SIGNET_MIN_VERSION=2/' .env
 signer run --rm --entrypoint rm signet-setup /var/lib/signet-root/root-1.key
 signer up -d --wait signet gate
 SIGNER_HOST_KEY="$(signer exec -T gate cut -d' ' -f1,2 /etc/signet-gate/host_ed25519.pub)"; export SIGNER_HOST_KEY
@@ -72,9 +79,18 @@ writer run --rm -T --no-deps --entrypoint bash signet /opt/separate-signer/link.
 registry="$(signer run --rm -T --entrypoint cat signet-setup /var/lib/signet-public/registry.json)"
 writer run --rm -T --no-deps --user 0 --entrypoint sh -v writer-check_signet_public:/p worker -c "cat > /p/registry.json" <<<"$registry"
 
-echo "== 1. The worker runs and signs, over the link"
+echo "== 1. The worker runs and signs, over the link, once a person has required signed cases from a machine of their own"
 writer up -d --wait ledger redis signet
 writer run --rm ledger-bootstrap | grep '"result": "ready"' || fail "bootstrap"
+refused "a worker before anybody required signed cases" "nobody has required" writer run --rm -T --no-deps worker
+docker run --rm --user 1001 -v people-check-link:/var/lib/signet-link -e SIGNER_ACCOUNT=ledger-people writer-check-signet \
+  bash /opt/separate-signer/link.sh keygen | admit ledger-people
+docker run -d --name people-link --network host --add-host signer.test:127.0.0.1 --user 1001 \
+  -v people-check-link:/var/lib/signet-link -v people-check-socket:/run/signet -e SIGNER_ACCOUNT=ledger-people \
+  -e SIGNER_HOST -e SIGNER_PORT -e SIGNER_HOST_KEY writer-check-signet >/dev/null
+for _ in $(seq 20); do docker exec people-link test -S /run/signet/signet.sock && break; sleep 0.5; done
+writer run --rm --no-deps --user operator -v people-check-socket:/run/signet worker \
+  python3 scripts/record_floor_policy.py --floor source --level enforced --by Dana || fail "a person could not require signed cases"
 writer up -d worker; worker_runs || fail "the worker did not start"
 ingest I-1
 writer exec -T worker python3 scripts/verify_ledger.py || fail "the ledger does not verify"
@@ -145,17 +161,11 @@ fi
 echo "$out" | tail -3
 
 echo "== 5. A person signs from a machine of their own, with a key the writer machine never had"
-docker run --rm --user 1001 -v people-check-link:/var/lib/signet-link -e SIGNER_ACCOUNT=ledger-people writer-check-signet \
-  bash /opt/separate-signer/link.sh keygen | admit ledger-people
-docker run -d --name people-link --network host --add-host signer.test:127.0.0.1 --user 1001 \
-  -v people-check-link:/var/lib/signet-link -v people-check-socket:/run/signet -e SIGNER_ACCOUNT=ledger-people \
-  -e SIGNER_HOST -e SIGNER_PORT -e SIGNER_HOST_KEY writer-check-signet >/dev/null
-for _ in $(seq 20); do docker exec people-link test -S /run/signet/signet.sock && break; sleep 0.5; done
 floor=(python3 scripts/record_floor_policy.py --floor lens --level enforced --by Dana)
 refused "what a person did, from the writer machine" "not-allowed|no signature" writer exec -T worker "${floor[@]}"
 writer run --rm --no-deps --user operator -v people-check-socket:/run/signet worker "${floor[@]}" \
   || fail "a person could not record"
-[ "$(owner "SELECT split_part(authorized_by_sig, '.', 2) FROM ledger_entries WHERE record_kind = 'floor_policy'")" \
+[ "$(owner "SELECT split_part(authorized_by_sig, '.', 2) FROM ledger_entries WHERE data->>'floor' = 'lens'")" \
   = person-1 ] || fail "what a person did is not signed for a person"
 
 echo "== 6. The signer's administrator alone shuts the writer out; then nothing is written"
