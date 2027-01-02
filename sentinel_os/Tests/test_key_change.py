@@ -93,6 +93,21 @@ def test_it_may_be_run_again_and_finishes_what_was_cut_short(box):
     assert box.config.read_text() == told and box.registry.read_bytes() == registry
 
 
+def test_every_key_can_be_made_anew_when_all_are_lost(world, harness, box):  # noqa: F811
+    """The root key and the config, which holds no secret, are left."""
+    started = harness()
+    _decide(started, "S-1")
+    for name in ("row", "person", "head", "log"):
+        (box.keys / f"{name}-1.key").unlink()
+    for name in ("row", "person", "head", "log"):
+        signet_keys.main(["--name", name, "--to", f"{name}-9", "--home", str(box.root), "--registry",
+                          str(box.registry), "--root-dir", str(box.keys), "--root-key-id", "root.1"])
+    box.stop()
+    box.start()
+    _decide(started, "S-2")
+    _clean(started.ledger, world[1], world[0].dbname)
+
+
 @pytest.mark.parametrize("args,why", [
     (("--name", "row", "--to", "row-1"), "in use already"),
     (("--name", "row", "--to", "head-1"), "one key for one purpose"),
@@ -108,6 +123,7 @@ def test_it_refuses_and_changes_nothing(box, capsys, args, why):
     ("--name", "row", "--to", "row-2", "--revoke-old"),
     ("--name", "row", "--to", "row-2", "--nothing-counts"),
     ("--name", "row", "--to", "row-2", "--revoke-old", "--held-until", "7:abc"),
+    ("--name", "log", "--to", "log-2", "--revoke-old", "--held-until", "7:" + "a" * 64),
     ("--name", "head", "--to", "head-2", "--revoke-old", "--held-until", "7:" + "a" * 64)])
 def test_a_cancelled_key_has_to_say_what_still_counts(box, args):
     with pytest.raises(SystemExit) as caught:

@@ -20,6 +20,9 @@ signature is ever made that a checker with the new registry would refuse. Run it
 short. Then: restart SIGNET, set ICEBERG_LEDGER_SIGNET_MIN_VERSION everywhere to the version printed, and take the root
 key away again. Until every checker has the new version, a checker with the old registry believes the old key.
 
+It reads no old key, so it is also the way back when SIGNET's keys are lost and its config is not: once for each of row,
+person, head and log (which signs SIGNET's own log).
+
 Exit codes: 0 done, 1 refused, 2 wrong usage.
 """
 import argparse
@@ -30,7 +33,8 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-PURPOSES = {"row": "sentinel-ledger-row", "person": "sentinel-ledger-person", "head": "sentinel-ledger-head"}
+PURPOSES = {"row": "sentinel-ledger-row", "person": "sentinel-ledger-person", "head": "sentinel-ledger-head",
+            "log": "signet-log"}
 
 
 def change(args) -> dict:
@@ -41,17 +45,18 @@ def change(args) -> dict:
 
     purpose, config_path = PURPOSES[args.name], args.home / "config.json"
     config = json.loads(config_path.read_text(encoding="ascii"))
-    keys, spec = Path(config["keys_dir"]), config["purposes"][purpose]
+    keys = Path(config["keys_dir"])
+    spec, field = (config, "log_key_id") if args.name == "log" else (config["purposes"][purpose], "key_id")
     made = keys / f"{args.to}.key"
     public = public_key_hex(load_key(keys, args.to)) if made.exists() else None
 
     def build(now):
         nonlocal public
         was = now.current(purpose)
-        if was is None or was.key_id != spec["key_id"] and was.key_id != args.to:
+        if was is None or was.key_id != spec[field] and was.key_id != args.to:
             raise ValueError(f"{config_path} signs {purpose} with {spec['key_id']!r}, and the registry says "
                              f"{was and was.key_id!r}: these two are not of one setup")
-        old = spec["key_id"]
+        old = spec[field]
         if old == args.to:
             old = args.old or old
         entry = now.entry(old)
@@ -73,8 +78,8 @@ def change(args) -> dict:
         version = publish_next(args.registry, args.root_dir, args.root_key_id, build)
     except _Done as done:
         version = done.version
-    if spec["key_id"] != args.to:
-        spec["key_id"] = args.to
+    if spec[field] != args.to:
+        spec[field] = args.to
         _whole(config_path, json.dumps(config, indent=1) + "\n")
     return {"signs_with": args.to, "registry": str(args.registry),
             "settings": {"ICEBERG_LEDGER_SIGNET_MIN_VERSION": str(version)},
@@ -106,9 +111,10 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     if args.revoke_old != bool(args.held_until or args.nothing_counts):
         ap.error("--revoke-old goes with --held-until or --nothing-counts: which of its signatures still count?")
-    if args.name == "head" and args.held_until:
-        ap.error("the head anchor is one file and not rows: cancel its key with --nothing-counts, then have a person "
-                 "check the ledger and seal it again (scripts/accept_and_reseal_anchor.py)")
+    if args.name in ("head", "log") and args.held_until:
+        ap.error("neither the head anchor nor SIGNET's log is made of rows: cancel the key with --nothing-counts. After "
+                 "that for the head, a person checks the ledger and seals it again "
+                 "(scripts/accept_and_reseal_anchor.py)")
     record = {"action": "signet_key_change", "signs": args.name}
     try:
         record.update(result="done", **change(args))
