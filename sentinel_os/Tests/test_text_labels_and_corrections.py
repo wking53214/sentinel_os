@@ -66,3 +66,49 @@ def test_labels_that_only_look_like_numbers_are_written_and_verified_by_both(tes
         assert test_ledger.append_decision(_with(field, "probe", looks), governance_params=_params())
     assert test_ledger.verify_chain()["ok"]
     assert tc.verify_rows(_rows()) is None
+
+
+# ---------------------------------------------------------------------------
+# Step 2: a rule set with such a label is refused before it governs
+# ---------------------------------------------------------------------------
+
+def _cassette(bands):
+    from cassette_interface import CassetteConfig
+    from cassettes.mortgage_cassette import MortgageCassette
+    tag = uuid.uuid4().hex[:8]
+
+    class _Cassette(MortgageCassette):
+        def get_config(self):
+            return CassetteConfig(name=f"labels-{tag}", version="1.0.0",
+                                  description="d", domain="mortgage")
+
+        def get_governance_parameters(self):
+            declared = super().get_governance_parameters()
+            if bands is not None:
+                declared["governance_trigger"]["metadata"]["score_bands"] = bands
+            return declared
+
+    return _Cassette()
+
+
+@requires_pg
+@pytest.mark.parametrize("bands", [{620: "fair", 1000: "ceiling"}, {620: "fair", "note": "x"}])
+def test_a_rule_set_with_a_label_that_is_not_text_does_not_start(bands):
+    from governance_harness import GovernanceHarness
+    with pytest.raises(ValueError, match=r"score_bands.* would not be stored as given"):
+        GovernanceHarness(PG_CONFIG, _cassette(bands))
+
+
+@requires_pg
+def test_a_refused_rule_set_leaves_the_current_one_governing():
+    from governance_harness import GovernanceHarness
+    current = _cassette(None)
+    harness = GovernanceHarness(PG_CONFIG, current)
+    try:
+        before = _count()
+        with pytest.raises(ValueError, match="would not be stored as given"):
+            harness.swap_cassette(_cassette({620: "fair", 1000: "ceiling"}))
+        assert harness.cassette is current
+        assert _count() == before
+    finally:
+        harness.shutdown()

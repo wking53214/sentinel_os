@@ -270,6 +270,12 @@ class GovernanceHarness:
     def _bind_cassette(self, cassette: Cassette) -> None:
         params = validate_cassette(cassette)
         snapshot = serialize_cassette_for_ledger(params)
+        # The same rule the decision writer holds the snapshot to, asked here:
+        # a rule set it would refuse must not start, or be swapped in, and
+        # then have every decision refused. Before the hash, which cannot
+        # sort mixed labels.
+        from governance.ledger_postgres import jsonb_stored_form
+        jsonb_stored_form(snapshot, "policy_parameters", "Cassette")
         cassette_hash = compute_cassette_hash(snapshot)
         code_hash = compute_cassette_code_hash(cassette)
         self.ledger.bind_cassette_version(
