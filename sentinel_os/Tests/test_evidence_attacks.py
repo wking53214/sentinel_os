@@ -2,7 +2,7 @@
 
 Each acts with what the attacker really has: the restricted login (SET ROLE), SIGNET asked for an ordinary row's
 signature, or the owner's login with a stolen key. Each asserts that every checker names it, so a failure is a hole. Most
-of these were holes when they were written (docs/assurance/ADVERSARIAL_FINDINGS.md, H1 to H9, R1 to R6).
+of these were holes when they were written (docs/assurance/ADVERSARIAL_FINDINGS.md, H1 to H15).
 """
 # ruff: noqa: F811  (fixtures)
 import copy

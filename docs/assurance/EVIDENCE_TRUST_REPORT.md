@@ -76,3 +76,167 @@ They are two scores. They are not averaged with each other.
 | Independent assurance | 2.5 | AI reviewers only. No person outside |
 | Deployment reproducibility | 6.5 | The compose file is tested in CI |
 | **Mean** | **4.6** | |
+
+---
+
+# What was done, and what holds now
+
+January 2, 2027. Code as tested: `d78e494`. The commit after it changes documents, and one comment in a test.
+
+## 5. Ranked weaknesses, and how each is used
+
+T1 to T15 and H1 to H15, with their state, are in `ADVERSARIAL_FINDINGS.md`, section 7. The attacks that mattered most, as trees.
+**[x]** closed and tested. **[~]** harder. **[ ]** open.
+
+```
+Goal A: have a case believed that nobody submitted
+  take over the writer
+    [x] type "verified" on an event                       the source did not sign it
+    [x] alter, drop or swap a signed event                digest; the whole-case statement lists them all
+    [x] replay a case, or put it on another ledger        episode, sequence and ledger name are signed
+    [ ] leave a case out                                  a gap in the source's count shows, a cut end does not
+    [ ] record a false finding about a true case          the verdict is the writer's own statement
+  [ ] take over the source                                its signature is then genuine
+  [x] send a case to the queue without a source key
+  [ ] any of these where the source floor is off          it is off until a person turns it on
+
+Goal B: make a person seem to have approved
+  [x] ask SIGNET with the worker's account                refused by account
+  [x] use the key that submits cases                      it may not review (step 7)
+  [ ] take over the web entrance or the operator account  it signs for everybody who uses it
+  [ ] type another operator's name
+
+Goal C: make forged history verify
+  [x] the owner's login alone
+  [x] the owner's login and a stolen key that was cut     the registry holds the hash of the chain up to the cut
+  [x] an older registry                                   MIN_VERSION, required in production
+  [~] everything set back together                        SIGNET's log on another machine shows it, if somebody compares
+  [ ] both administrators together
+```
+
+## 6. The trust model
+
+Six claims, and who can make each one true now:
+
+| Claim | Now | Rests on |
+|---|---|---|
+| A record was written | Yes | Chain and head anchor |
+| It was not modified | Yes | Chain, SIGNET, anchor. Against the writer machine's administrator only with SIGNET elsewhere |
+| A key authorized it | Yes | SIGNET, by the account the kernel reports |
+| A particular source produced the case | **Yes, with the source floor on** | The source's own Ed25519 key, which never touches Sentinel or SIGNET |
+| The source was authenticated | **Yes, with the floor on**: as the holder of that key | The registry, signed by the root key |
+| The event happened | **No** | Nothing here can show it. A source that lies, or was taken over, signs a lie that verifies |
+
+## 7. Decisions, and why
+
+| Decision | Instead of | Why |
+|---|---|---|
+| The source signs, outside SIGNET | One more SIGNET signature | A key the writer's side can ask for says nothing about the source |
+| One statement covers the whole case, and lists every event | Each event signed alone | Signed events can be left out. That was H1 |
+| A floor that a person's signature turns on | On by default | No real source signs yet, and a default that nothing can meet would be switched off. **Put to the owner** |
+| A cut that names a row **and the hash of the chain there** | "Revoked at a time" | `timestamp` is in no hash, and a row number alone lets the stretch before it be written again |
+| A forwarded socket over SSH to another machine | A network service of our own | No new protocol, and SIGNET is unchanged |
+| A split of who may submit and who may review | Personal signatures | The owner chose one account for people (decision 5) |
+
+## 8. What changed
+
+15 commits on `main` @ `d32b9e8`; steps, files and the older tests that were edited: `APPLY_evidence_trust.md`. Interfaces:
+
+- **Row format:** `decision_output` may hold `recorded_event_digests`, `source_statements` and `source_received_at`, in a slot that
+  was hashed already. No new column, no changed hash, no older row touched.
+- **Registry:** purposes `sentinel-source.<name>` and `sentinel-cut.<key id>`.
+- **Settings:** `ICEBERG_REVIEWERS`. **Commands:** `evidence_source.py`, `signet_keys.py`. **Deployment:** `deploy/separate-signer/`.
+- **CI:** the recovery drills and the separate signer run in containers on every pull request.
+
+CNS, SIGNET, HERALD, UAI-2, ZTS and Enforcer: not changed, same pins. The readers that act on a decision use one judge, so the
+letter step, the obligation jobs and the precedent lists got the new rules without a change of their own. STACK-Kernel's Rust
+checker does not know these rules. It was not changed or run.
+
+## 9. Results
+
+EXECUTED on January 1 and 2, 2027. Python 3.12, PostgreSQL 16, 4 processors.
+
+| What | Command | Result |
+|---|---|---|
+| Whole suite | `pytest . ../tools` in `sentinel_os/`, in 8 parts at once | 3,468 passed, 0 failed, 0 skipped |
+| BISG | `SENTINEL_BISG_RESEARCH_MODE=true pytest Tests/test_bisg_estimator.py Tests/test_bisg_estimator_live.py` | 16 passed, 6 skipped: they need the Census Bureau's key and site |
+| Attacks on the new controls | `pytest Tests/test_evidence_attacks.py` | 45 passed |
+| Boundary, real containers | `scripts/check_compose_boundary.sh` | PASS: 17 attacks on the database refused, the worker cannot sign as a person, an outage and a second bootstrap change nothing |
+| Signer on its own machine, containers | `scripts/check_separate_signer.sh` | PASS: root on the writer machine finds no key and no way to one |
+| Recovery, 8 drills, containers | `scripts/check_recovery_drills.sh` | PASS |
+| ruff, bandit | `ruff check .`; `bandit -q -r . -c bandit.yaml` in `sentinel_os/` | exit 0 |
+| CI | on the pull request | see there |
+
+The container checks ran with a stand-in for the base image, because this machine reaches the network through a proxy. CI uses the
+real one.
+
+**Key and recovery operations that cannot be undone:** cancelling a key; choosing its cut; `docker compose down -v`; accepting a
+shorter chain (it stays on the record for good). `DEPLOYMENT.md` says what each does when it goes wrong.
+
+## 10. Three passes
+
+| Pass | By | Method | Outcome |
+|---|---|---|---|
+| A | The author of the changes | Every new line, asking what an attacker can put in front of it | Two faults: an odd event id stopped the audit; a wrong name in an error message |
+| B | A separate AI agent, twice | Its own attack scripts, with the real login, SIGNET and key files | First round: 15 of 35 cases got through (H1 to H9). Second, on the corrections: five smaller ones (H11 to H15), and **no way to have an unsigned case counted under the floor** |
+| C | Another AI agent | A checker written from `ledger_format_v1.md` alone, without reading the code | The same verdict on 652 of 652 ledgers, 448 of them altered, 204 sound. Its questions led to H10 and to a dozen gaps filled in the document |
+
+**How independent.** A is not. B and C did not write the code and did not see each other's work, but they are the same kind of AI,
+were briefed by the author, and may share its blind spots. C's checker was written before steps 9 to 11, then changed from the
+document by its own author. 105 of the 652 ledgers are refused by both at a different row: each names the first fault its
+own order meets. **No person and no outside firm has checked any of this.**
+
+## 11. What each guarantee rests on
+
+| Guarantee | Enforced by | Shown by a test | Checked another way | Assumed |
+|---|---|---|---|---|
+| The restricted login cannot change or remove a row | PostgreSQL | Yes | | |
+| The worker holds no signing key | Deployment (accounts, volumes); the writer refuses otherwise in production | In containers | | The worker is not root |
+| The worker cannot sign as a person | SIGNET, by account | In containers | | Accounts are set up as in the compose file |
+| A case was signed by its source | Code, **if the floor is on** | Yes | Pass C | The source guards its key |
+| Every event is the one that was judged | Code | Yes | Pass C | |
+| A cancelled key's later rows do not count | Code and the root key | Yes | Pass C | Checkers have the newest registry |
+| A cut end of the chain is seen | The anchor; SIGNET's log | In containers | | Somebody keeps and compares them |
+| The writer's administrator cannot sign | Deployment: a second machine | Between containers on one host | | Two people really run the two |
+| A named person was there | **Nothing** | | | All of it |
+| The case is true | **Nothing** | | | All of it |
+
+## 12. Scores after
+
+The same categories, equal weights and the same reviewer as in section 4. They are two scores and are not averaged.
+
+| A. Architecture and engineering quality | Before | After | Why |
+|---|---|---|---|
+| 1. Architecture | 9.0 | 9.2 | The writer is no longer the only witness to a case. The ledger file is still one of 5,700 lines |
+| 2. Governance integration | 9.3 | 9.3 | Not touched |
+| 3. CNS integration | 9.5 | 9.5 | Not touched |
+| 4. Evidence integrity and replay | 8.3 | 9.2 | T1, T2, T4, T5 and replay closed with the floor on. It is off by default |
+| 5. Twin custody | 9.2 | 9.4 | The customer's detector checks signatures |
+| 6. Test infrastructure | 9.5 | 9.6 | 45 attacks kept as tests, drills in CI |
+| 7. Security posture | 8.6 | 9.1 | 29 findings closed or reduced. That 15 of them were in this campaign's own work is a reason for caution |
+| 8. Documentation accuracy | 8.8 | 9.2 | The format document was enough to write a second checker |
+| 9. Deployment and product readiness | 7.0 | 7.6 | Key changes and recovery are drilled. Never deployed |
+| **Mean** | **8.8** | **9.1** | |
+
+| B. Production readiness | Before | After | Why |
+|---|---|---|---|
+| Security boundary enforcement | 7.0 | 8.5 | Attacked in containers, in CI |
+| Evidence provenance | 2.0 | 6.5 | Built and attacked. Off by default, and no real source has signed anything |
+| Signer isolation | 7.0 | 8.0 | Runs on its own machine, keys can be changed and cancelled |
+| Administrative separation | 2.0 | 5.0 | Possible and tested between containers. Nobody has run it as two people |
+| Human authority | 5.0 | 5.5 | Submitting and reviewing are apart. A name is still a key or typed |
+| Operational recovery | 5.0 | 7.5 | Eight drills. No drill by an operator on real machines |
+| Real integration validation | 4.0 | 4.0 | No real source, AI provider or letter sender |
+| Independent assurance | 2.5 | 2.5 | Still no person outside |
+| Deployment reproducibility | 6.5 | 7.5 | Three container checks in CI |
+| **Mean** | **4.6** | **6.1** | **Not ready for production.** The three lowest lines need people, not code |
+
+## 13. Not proven
+
+- That any case is true, or that a named person took part.
+- Two real machines under two administrators. A real source system. A real AI provider. Days of running. A real restore by an
+  operator. Kubernetes.
+- That no hole of this kind is left. The first round of attack found nine after the author's own tests had passed, and the
+  second found five more.
+- The corrections of step 11 against a separate attacker.
+- The rest is in `PRODUCTION_READINESS.md`, "Residual risks".

@@ -1,31 +1,105 @@
-# Production readiness, January 1, 2027
+# Production readiness, January 2, 2027
 
-**Not ready for production. Conditionally ready for a supervised pilot in which no real outcome depends on it.** Code assessed:
-`f24c9e9`. Baseline: `52310f7`.
+**Not ready for production. Ready for a supervised pilot in which no real outcome depends on it.** Code assessed: `d78e494`.
+How it was tested, and the two scorecards in full: `EVIDENCE_TRUST_REPORT.md`.
 
-## Executive summary
+| | Before this campaign | Now |
+|---|---|---|
+| Architecture and engineering quality (nine categories) | 8.8 | 9.1 |
+| Production readiness (nine categories) | 4.6 | 6.1 |
 
-**What was broken?** The ledger could tell a false row from a real one, and the programs that act on rows never asked. Whoever
-held the worker's database password could, with one row, close a real lending obligation for good or make a real job vanish.
-One malformed row could stop the whole integrity check. A denial letter could go out for a decision a person had overruled.
-A frozen signer could send jobs to dead letter.
+They answer different questions and are not averaged. Both are this review's own. An outside assessment before it gave 9.6 and
+5.8, and how it scored each category is not known here.
 
-**What was fixed?** Every reader now asks one question first: did this ledger write this row? Every named row is signed over
-its content. All three checkers share one reading of a row and name the same one first. A replaced signing key no longer
-counts. Letters, figures and AI answers are checked more strictly. Outside calls have a real time limit.
+## 1. In short
 
-**What was proved?** Under test, on one machine: the attacks above fail. A checker written by somebody else, from the
-documents and then the code, agrees with ours on 8,627 random rows. 1,053 malformed rows stop no reader.
+**What was broken?** Sentinel kept a record intact and could not say where it came from. A writer that was taken over could invent
+a case, or change a real one, and have it signed, marked "verified" and passed by every check.
 
-**What could not be proved?** Anything about two machines, a real AI provider, days of running, or production data. And that
-no fault remains: the last reading still found a serious one after 3,232 tests had passed.
+**What was fixed?** The system a case comes from can sign it, with a key Sentinel never holds, and a person can require that.
+Then a case nobody signed, or one that was altered, is refused by the worker and named by every checker. A stolen key can be
+cancelled from a chosen row on. The signer can run on another machine. A key that submits cases cannot review them.
 
-**What remains dangerous?** A writer that was taken over can have any false record signed, a person's approval included, and
-every check passes. One database password can stop all writing. Everything on one machine falls with that machine.
+**What was proved?** That those attacks fail, against a real database and a real signer, in tests that stay. A second AI attacked
+it twice and found fourteen holes, all closed and kept as tests. Another wrote a checker from the document alone, and
+it agrees on 652 of 652 ledgers.
 
-**What needs the owner?** Section 4.
+**What could not be proved?** That a case is true. That a named person was there. Anything about two real machines, two real
+administrators, a real source, a real AI provider, or days of running.
 
-## 1. Scorecard
+**What remains dangerous?** The source floor is **off until a person turns it on**, and no real source signs yet. Until both, a
+writer that was taken over can still invent a case.
+
+## 2. Residual risks
+
+| # | Risk | Who can use it | What limits it |
+|---|---|---|---|
+| 1 | The source floor is off, or a source does not sign | Whoever takes over the writer | Turn it on with the first real source. **Owner: should production refuse to run without it?** |
+| 2 | A source that lies, or was taken over, signs false cases that verify | The source | Nothing here. Its name is on them |
+| 3 | A case left out or held back | The writer, or whoever holds the queue | A gap in the source's count. A cut at the end does not show: compare with the source |
+| 4 | Sentinel's own finding misstated about a true case | The writer | The case is sealed, so it can be judged again |
+| 5 | A review in another person's name | Whoever holds the web entrance, the operator account or a reviewer's API key | Separate accounts. Personal signatures were not chosen |
+| 6 | Signer and writer under one administrator | That administrator | `deploy/separate-signer/`, if two people run it |
+| 7 | Ledger, anchor and signer log set back together | Both administrators, or one where there is one | A copy held by the customer |
+| 8 | Writing stopped: a held lock, a crowded signer, the shared head-anchor allowance, thousands of false rows | The worker's login or account | Stops, and loses nothing |
+| 9 | A cut chosen too late lets some forged rows count; too early drops honest ones | | Choose from a copy the thief could not reach |
+| 10 | A checker with an old registry believes a cancelled key | | `MIN_VERSION`, by hand, everywhere |
+| 11 | The queue has no password inside the compose network | Any container there | With the floor on, a forged case is refused |
+| 12 | Conflicting reviews by one reviewer are all kept, and none can be taken back | A reviewer | Nothing acts on them yet |
+| 13 | The root key is held by one person | That person, or a thief | Offline. Two people before real customers (decision 4) |
+| 14 | STACK-Kernel's Rust checker does not know the new rules | | Use the checkers here |
+| 15 | Harm events and shadow runs without a name are unsigned | The worker's login | Nothing in Sentinel writes them yet |
+| 16 | Every dependency runs inside the worker | A hostile release | Pinned versions |
+
+## 3. Production blockers
+
+1. No review by a person outside the project.
+2. No real source signs, and the source floor is off until somebody turns it on.
+3. Signer and writer were never run on two real machines by two people.
+4. Nothing runs the checks on a schedule, or keeps anchors and SIGNET's log somewhere else.
+5. No run with a real AI provider, real volume, or for longer than hours.
+6. The web entrance has no signing of its own in the compose file, so it records no human review there.
+7. The letter step is not connected to anything that sends letters.
+8. COMPLIANCE.md's legal mappings have had no lawyer's review.
+
+**For a supervised pilot:** have the source sign, turn the source floor on, run SIGNET as the compose file does, run
+`verify_ledger.py` and the comparison with SIGNET's log every day, copy each anchor off the machine, and have a person decide every
+real case without relying on this.
+
+## 4. The owner's decisions
+
+Made on January 1, 2027. Each recommendation was attacked before it was put to the owner, and nine of the first twelve changed.
+**Built since:** numbers 5, 6 and 10 (`APPLY_link_people_settings.md`), number 1 (`APPLY_signet_required.md`), and numbers 2, 7
+and the first half of 9 (`APPLY_evidence_trust.md`). Number 3 is how it always worked. **Not built:** number 8, the two people of
+number 4, and the harm and shadow kinds of number 9.
+
+| | Decision | Chosen | What it does not do |
+|---|---|---|---|
+| 1 | Kind of signature | SIGNET's key pair, required in production | SIGNET still signs a false record it is asked to sign |
+| 2 | Where the signer runs | One machine for a pilot, a separate one before real customers | Built and tested between containers. Two real machines and two people are still to be had |
+| 3 | When the signer is down | Stop until it is back | An outage stops decisions |
+| 4 | Who holds the root key | The owner now, offline. Two people before real customers | SIGNET cannot require two people for its registry: a procedure, or new work there |
+| 5 | Signing accounts | One for human approvals, another for the worker | A web entrance that was taken over still forges an approval |
+| 6 | The link checked at insert (EV-4) | Yes, **under the append lock** | The worker's login can still add junk rows and hold the lock |
+| 7 | Revoking a stolen key | From a chosen row on, approved with the root key | A row chosen too late lets some forgeries count |
+| 8 | A receipt for one decision | Built before applicants are promised a check | It cannot show a later correction, and a whole row shows the lender's rules |
+| 9 | Kinds not signed yet | Observed events first, then harm and shadow kinds once something writes them | An event is sealed in its signed decision, and signed by its source where the floor is on |
+| 10 | A safety setting missing or misspelt in production | Refuse to start | A setting that is present but old still passes |
+
+**Dropped.** What to do with rows from before, and with 32-bit row numbers. The owner says no ledger is running outside tests, and
+a new one starts with SIGNET and 64-bit numbers.
+
+**What the red team ran** (EXECUTED, on `f24c9e9`, throwaway scripts):
+
+- Number 6 as first recommended, a trigger that only compares the link, **did not stop EV-4**: the honest row still broke and
+  writing stopped. With the append lock taken first, the honest row waited and was written. Under it a row with a wrong link was
+  refused. A row with a right link and a wrong hash was accepted and reported. A held lock stopped writing until it was let go.
+- Number 5: the worker's account recorded an approval in a reviewer's name, and every check passed.
+- Number 8: as in C5 of `INDEPENDENT_VALIDATION.md`.
+
+## 5. The earlier scorecard
+
+Of the trust review of January 1, on `f24c9e9`, with its own categories and weights. Kept as it was; not taken again.
 
 | Category | Weight | Before | After | Change | Evidence for the score after |
 |---|---|---|---|---|---|
@@ -42,63 +116,3 @@ every check passes. One database password can stop all writing. Everything on on
 
 An earlier outside assessment gave 9.8. It scored the quality of a change and its tests. This one scores whether the system
 holds when a part of it is hostile, which is a harder question, so the two numbers do not compare.
-
-## 2. Critical weaknesses that remain
-
-| # | Weakness | Who can use it |
-|---|---|---|
-| 1 | Any false record can be signed, approvals and overrides included. SIGNET records it and does not judge it | Whoever takes over the writer |
-| 2 | Ledger, anchor and signer log set back together pass every check | Whoever runs the machine or its backups |
-| 3 | Writing can be stopped by holding the lock, or by changing the login's own password or settings until the owner sets them back. A junk row with a right link and a wrong hash can be added, and then stays as a finding for good | Anybody with the worker's database login |
-| 4 | With the shared key, whoever can check can also forge | Everybody given the key |
-| 5 | Harm events without a name, shadow runs and scores without a name, and observed events are not signed | Anybody with the worker's database login |
-
-## 3. Production blockers
-
-1. No review by a person outside the project.
-2. SIGNET was never run on a machine of its own. (It was also off by default: production requires it since
-   `APPLY_signet_required.md`.)
-3. The worker and the web entrance need accounts of their own for the signer. The code asks for it since step 2 of
-   `APPLY_link_people_settings.md`, and the compose file gives the worker, SIGNET and people's commands one each. It does not
-   set up signing at the web entrance.
-4. Nothing runs the checks on a schedule or keeps anchors somewhere else.
-5. No run with a real AI provider, real volume, or for longer than hours.
-6. The letter step is not connected to anything that sends letters.
-7. COMPLIANCE.md's legal mappings have had no lawyer's review.
-
-**For a supervised pilot:** run SIGNET under its own account, as the compose file does, run `verify_ledger.py` and the comparison with
-SIGNET's log every day, copy each anchor off the machine, and have a person decide every real case without relying on this.
-
-## 4. The owner's decisions
-
-Made on January 1, 2027. Each recommendation was attacked before it was put to the owner, and nine of the first twelve changed.
-**Built since: numbers 5, 6 and 10 (`APPLY_link_people_settings.md`), and number 1 (`APPLY_signet_required.md`).** Number 3 is
-how it always worked. The others are decided and not built. The scores in section 1 are from before and were not taken again.
-
-| | Decision | Chosen | What it does not do |
-|---|---|---|---|
-| 1 | Kind of signature | SIGNET's key pair, required in production | SIGNET still signs a false record it is asked to sign |
-| 2 | Where the signer runs | One machine for a pilot, a separate one before real customers | The connection works on one machine only today |
-| 3 | When the signer is down | Stop until it is back | An outage stops decisions |
-| 4 | Who holds the root key | The owner now, offline. Two people before real customers | SIGNET cannot require two people for its registry: a procedure, or new work there |
-| 5 | Signing accounts | One for human approvals, another for the worker | A web entrance that was taken over still forges an approval |
-| 6 | The link checked at insert (EV-4) | Yes, **under the append lock** | The worker's login can still add junk rows and hold the lock |
-| 7 | Revoking a stolen key | From a chosen row on, approved with the root key | A row chosen too late lets some forgeries count |
-| 8 | A receipt for one decision | Built before applicants are promised a check | It cannot show a later correction, and a whole row shows the lender's rules |
-| 9 | Kinds not signed yet | Observed events first, then harm and shadow kinds once something writes them | Every checker upgrades first |
-| 10 | A safety setting missing or misspelt in production | Refuse to start | A setting that is present but old still passes |
-
-**Dropped.** What to do with rows from before, and with 32-bit row numbers. The owner says no ledger is running outside tests, and
-a new one starts with SIGNET and 64-bit numbers.
-
-**What the red team ran** (EXECUTED, on `f24c9e9`, throwaway scripts):
-
-- Number 6 as first recommended, a trigger that only compares the link, **did not stop EV-4**: the honest row still broke and
-  writing stopped. With the append lock taken first, the honest row waited and was written. Under it a row with a wrong link was
-  refused. A row with a right link and a wrong hash was accepted and reported. A held lock stopped writing until it was let go.
-- Number 5: the worker's account recorded an approval in a reviewer's name, and every check passed.
-- Number 8: as in C5 of `INDEPENDENT_VALIDATION.md`.
-
-## 5. Final commit
-
-Code: `f24c9e9`. The branch's later commits hold documents only; the pull request names its last one.
