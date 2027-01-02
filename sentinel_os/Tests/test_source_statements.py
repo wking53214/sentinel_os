@@ -62,8 +62,9 @@ class Sources:
         assert self.run("revoke", "--key-id", key_id, *(until or ("--nothing-counts",))) == 0
 
     def run(self, command, *args):
+        version = json.loads(self.box.registry.read_text())["registry"]["version"]
         return evidence_source.main([command, "--registry", str(self.box.registry), "--root-dir", str(self.box.keys),
-                                     "--root-key-id", "root.1", *args])
+                                     "--root-key-id", "root.1", "--current-version", str(version), *args])
 
     def signed(self, body, name="core_banking", role="observer", key_id="bank-1", ledger=LEDGER, **more):
         self.count += 1
@@ -295,22 +296,22 @@ def _revoked(s):
 ATTACKS = {
     "invented": (lambda s: _case("A-1"), "no source signed the case"),
     "invented, with an empty list": (lambda s: {**_case("A-1"), "source_statements": []}, "not a list that fits"),
-    "the figure changed": (_changed(lambda b: b["events"][0]["fields"].update(amount=90000.0)), "is not the one"),
+    "the figure changed": (_changed(lambda b: b["events"][0]["fields"].update(amount=90000.0)), "is not what"),
     "what was asked for changed": (_changed(lambda b: b["requested"].update(amount=260000.0)), "is not the one"),
     "the reason changed": (_changed(lambda b: b.update(outcome_reasons=["another reason altogether, in words"])),
                            "is not the one"),
     "an attribute added": (_changed(lambda b: b.update(attributes={"note": "x"})), "is not the one"),
     "the event's source renamed": (_changed(lambda b: b["events"][0].update(source="core_banking:other")),
-                                   "is not the one"),
+                                   "is not what"),
     "an event added": (_changed(lambda b: b["events"].append({**b["events"][0], "event_id": "A-1:x"})),
-                       "each of its events exactly once"),
-    "a real statement on another case": (_reuse, "each of its events exactly once"),
+                       "not exactly those of the case"),
+    "a real statement on another case": (_reuse, "not exactly those of the case"),
     "the statement edited": (_with(sequence=77), "does not hold"),
     "the statement for another ledger": (lambda s: s.signed(_case("A-1"), ledger="other"), "does not hold"),
     "a key of its own": (_own_key, "does not list"),
     "a key of its own, renamed": (_named, "does not hold"),
     "SIGNET asked for the source's signature": (_worker_signs, "does not hold"),
-    "one source in another's name": (_other_speaks, "is not the one"),
+    "one source in another's name": (_other_speaks, "each of its events exactly once"),
     "an AI's claim as a fact": (_actor("verified", False), "give the case as a whole"),
     "an AI gives the case": (_actor("attested", True), "may state its own claims and not the case"),
     "a revoked key": (_revoked, "revoked"),
@@ -347,7 +348,7 @@ def test_a_statement_that_does_not_hold_is_found_without_the_floor(place, monkey
     body["events"][0]["fields"]["amount"] = 90000.0
     _taken_over(monkeypatch)
     assert place.process_call(body)["error"] is None
-    assert "is not the one" in _every_checker(place, monkeypatch)[1]
+    assert "is not what" in _every_checker(place, monkeypatch)[1]
 
 
 def test_a_signed_correction_cannot_be_turned_on_another_case(place, monkeypatch):

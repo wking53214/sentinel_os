@@ -150,7 +150,8 @@ says, in the same order. The digest is the hash of the spaced JSON of the keys t
 `observed_event`, all of them, without `previous_hash`.
 
 Their rows come directly after the decision, in that order, each with its `event_id` and its digest. From the first decision
-with `recorded_event_digests` on, no `observed_event` row may stand anywhere else. Event rows carry no signature: this is what
+with `recorded_event_digests` on, no `observed_event` row may stand anywhere else, and the event of such a row has no other key
+than those, since no hash would cover it. Event ids are text. Event rows carry no signature: this is what
 holds them. A decision older than that lists the ids only, or nothing.
 
 ### Who it came from
@@ -163,16 +164,22 @@ purpose `sentinel-source.<source>`. That purpose's label is `sentinel-source-obs
 A statement has exactly `schema` (`sentinel-source-statement/1`), `ledger`, `source`, `episode_id`, `episode_digest` (64 hex, or
 empty), `correction`, `sequence`, `issued_at` and `events`, a list of `{"event_id", "sha256"}`. They hold together when:
 
-- each of the decision's events is in exactly one statement, a statement names no other event, and `sha256` is the digest above;
-- that event's `source` is the statement's `source`, or starts with it and `:`;
 - exactly one statement has an `episode_digest`, and it is `decision_output.episode_digest`. That is a hash of the whole case as
   it was judged (`episode_digest` in `governance_harness.py`). The ledger does not hold the whole case, so compare the two;
+- that statement, the whole one, lists **every** event of the decision and no other, at least one, whoever reported it;
+- any other statement lists events of its own source only: the event's `source` is the statement's `source`, or starts with it
+  and `:`;
+- each event is given once by its own source. An event of the whole statement's source is given by that one, and stands in no
+  other. An event of another source stands in exactly one of that source's statements as well;
+- each `sha256` is the digest above, and each event's `domain` is the decision's `node`;
 - `ledger` is this ledger's name, and `episode_id` is that of the decision's `input_data`;
 - an `actor` has no `episode_digest`, and its events have `provenance` = `attested`;
 - where the decision has a `replaces_hash`, the statement with the digest has `correction` = `true`, and the decision it replaces
   is about the same `episode_id`.
 
-`sequence` and `issued_at` are the source's own count and clock. A gap in the count is a question to ask the source, not a fault.
+`sequence` and `issued_at` are the source's own count and clock. The whole statement's `sequence` has to be higher than that of
+every whole statement by the same source about the same `episode_id` on an earlier decision that held: an older figure does not
+replace a newer one. A gap in the count is a question to ask the source, not a fault.
 
 One that does not hold is a violation. A decision without any is one only after a signed `floor_policy` row with `floor` = `source`
 and `level` = `enforced`, until one with another level.

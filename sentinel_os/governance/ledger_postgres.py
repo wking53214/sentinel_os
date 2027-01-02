@@ -59,8 +59,8 @@ from .ledger_locks import (HOW_TO_RESTORE, LOCKS, SCHEMA_OPEN, account_problems,
                            lock_problems)
 from .lens_floor import UNSCREENED as LENS_FLOOR_UNSCREENED, lens_floor_findings
 from .event_coverage import EventWalk
-from .source_statement import (SOURCED, SourceWalk, check as check_sources, sources_of,
-                               unaccounted)
+from .source_statement import (SOURCED, SourceWalk, check as check_sources, out_of_order, sources_of,
+                               unaccounted, whole_case)
 from .evidence_floor import UNEVIDENCED as EVIDENCE_FLOOR_UNEVIDENCED, evidence_floor_findings
 from .strictness_floor import DOWNGRADED as STRICTNESS_FLOOR_DOWNGRADED, strictness_floor_findings
 from .counted_rows import COUNTED, NOT_OURS, SIGNED_BY, UNCHECKED, UNKNOWN_KEY, RowJudge, whole_rows
@@ -2570,10 +2570,10 @@ class PostgreSQLLedger:
 
     @staticmethod
     def _source_fault(statements: Any, episode_id: Any, digest: Any, bodies: List[Dict[str, Any]],
-                      replaces_hash: Optional[str]) -> Optional[str]:
+                      replaces_hash: Optional[str], node: Any) -> Optional[str]:
         """Why these statements are not the case given, or None."""
         answer, why = check_sources(
-            {"input_data": {"episode_id": episode_id}, "replaces_hash": replaces_hash, "decision_output": {
+            {"input_data": {"episode_id": episode_id}, "replaces_hash": replaces_hash, "node": node, "decision_output": {
                 "episode_digest": digest, RECORDED_EVENTS_KEY: [body["event_id"] for body in bodies],
                 SOURCE_STATEMENTS_KEY: statements}}, bodies, attestation_keyset().signet)
         if answer != SOURCED:
@@ -2595,16 +2595,17 @@ class PostgreSQLLedger:
                            "AND record_kind = 'governance_decision'", (replaces_hash,))
             if cursor.fetchone() != (episode_id,):
                 return "it replaces no earlier decision of this ledger about the same episode"
-        return None
+        said = whole_case({"decision_output": {SOURCE_STATEMENTS_KEY: statements}})
+        return said and out_of_order(said, self._judge().last_statement(cursor, said))
 
     def source_fault(self, statements: Any, episode_id: str, digest: str, events: List[Any],
-                     replaces_hash: Optional[str] = None) -> Optional[str]:
+                     replaces_hash: Optional[str] = None, node: Any = None) -> Optional[str]:
         """Why append_decision would refuse this case for want of its source's
         signature, or None. For a caller that wants to know before the work is
         done; append_decision asks again."""
         if statements is not None:
             fault = self._source_fault(statements, episode_id, digest,
-                                       [event_v1_to_body(event) for event in events], replaces_hash)
+                                       [event_v1_to_body(event) for event in events], replaces_hash, node)
             if fault:
                 return fault
         conn = self.pool.getconn()
@@ -2789,7 +2790,7 @@ class PostgreSQLLedger:
         statements = _current_statements.get()
         if statements is not None:
             fault = self._source_fault(statements, episode_id, output.get("episode_digest"), event_bodies,
-                                       record.replaces_hash)
+                                       record.replaces_hash, record.node)
             if fault:
                 raise SourceRefused(f"Governance decision rejected: {fault}")
             output[SOURCE_STATEMENTS_KEY] = jsonb_stored_form(statements, "source_statements")
@@ -5574,8 +5575,10 @@ class PostgreSQLLedger:
         """The newest governance_decision for this episode_id, whole, and
         what its signature says (authorized_by_attestation's statuses; a row
         whose hash is not the hash of its content is "invalid"), or None when
-        there is no decision. One row is checked, not the chain it sits in:
-        verify_chain answers for that."""
+        there is no decision. A signature that holds on a decision that is not
+        to be acted on for another reason, such as a case no source signed,
+        gives the answer of counted_rows instead. The chain it sits in is not
+        checked: verify_chain answers for that."""
         conn = self.pool.getconn()
         try:
             cursor = conn.cursor()
@@ -5588,7 +5591,9 @@ class PostgreSQLLedger:
             if values is None:
                 return None
             row = dict(zip(SHIPPED_COLUMNS, values))
-            return row, self._judge().checker(cursor)(row)[0]
+            status = self._judge().checker(cursor)(row)[0]
+            judged = self._judged(cursor, [row])[row["id"]][0]
+            return row, judged if status == _SEED_STATUS_OK and judged != COUNTED else status
         finally:
             self.pool.putconn(conn)
 

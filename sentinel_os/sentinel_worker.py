@@ -670,7 +670,8 @@ class GovernanceHarnessJobAdapter:
             # Only to save the governor's fee. What refuses is the ledger, in append_decision, under its
             # lock, so one that does not answer this question loses nothing but the money.
             ask = getattr(self.harness.ledger, "source_fault", None)
-            fault = ask and ask(statements, episode.episode_id, episode_digest(episode), events or [], replaces_hash)
+            fault = ask and ask(statements, episode.episode_id, episode_digest(episode), events or [], replaces_hash,
+                                episode.domain)
             if fault:
                 raise SourceRefused(fault)
             extra = {} if replaces_hash is None else {"replaces_hash": replaces_hash}

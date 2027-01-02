@@ -20,8 +20,11 @@ holds the decision to it.
 
 One statement of a submission carries the episode digest (governance_harness
 .episode_digest): what was asked for, the reasons, the attributes and every
-event. Others may each vouch for their own events only, with "" there, so a
-credit bureau can sign its report without knowing the case.
+event. It lists every event of the case, whoever reported it: the chain does
+not hold the whole case, so without that list a report could be left out or
+another put in its place, and nobody could tell. Others may each vouch for
+their own events only, with "" there, so a credit bureau can sign its report
+without knowing the case.
 
 WHO MAY SAY WHAT. A source is a purpose in SIGNET's registry, signed by the
 root key. Its label names the source, the ledger and one of two roles:
@@ -35,7 +38,8 @@ An event's `source` must be the signing source's name, or that name and ":"
 and more.
 
 WHAT THIS SHOWS: this source, by this key, said exactly this, for this ledger,
-once (an event id is on a ledger one time). WHAT IT DOES NOT: that it is true.
+once (an event id is on a ledger one time, and what a source says of a case
+counts up). WHAT IT DOES NOT: that it is true.
 A source that was taken over, or is wrong, signs what it says all the same.
 Nor does it show what Sentinel found about the case, which is the worker's own.
 
@@ -141,6 +145,8 @@ def _one(envelope: Mapping[str, Any], episode_id: Any, row_id: Any, signet: Any,
         return FALSE, f"{name!r} is listed as an actor, which may state its own claims and not the case as a whole"
     for item in said["events"]:
         event_id, body = item["event_id"], bodies.get(item["event_id"])
+        if said["episode_digest"] and body is not None and not _from(body, name):
+            continue    # the case names it; its own source vouches for it
         if body is None:
             return FALSE, f"{name!r} states event {event_id!r}, which is not among the decision's"
         if observed_event_digest(dict(body)) != item["sha256"]:
@@ -155,11 +161,12 @@ def _one(envelope: Mapping[str, Any], episode_id: Any, row_id: Any, signet: Any,
 
 def check(decision: Mapping[str, Any], bodies: Sequence[Any], signet: Any) -> Tuple[str, str]:
     """(answer, why) for one decision row ("decision_output", "input_data",
-    "replaces_hash", and "id" once it is on a chain) and the bodies of its observed events.
+    "node", "replaces_hash", and "id" once it is on a chain) and the bodies of its observed events.
 
-    SOURCED      exactly one statement gives this case as a whole, and every
-                 event is given by exactly one, each by a listed source that may
-                 say it, with a signature that holds.
+    SOURCED      exactly one statement gives this case as a whole, with every
+                 event in it, and for every event its own source gives it once,
+                 each a listed source that may say it, with a signature that
+                 holds.
     UNSOURCED    it carries no statement.
     FALSE        it carries one that does not hold, or they do not add up to it.
     UNCHECKABLE  there is no registry here (`signet` is None), or it does not
@@ -172,21 +179,32 @@ def check(decision: Mapping[str, Any], bodies: Sequence[Any], signet: Any) -> Tu
         return UNSOURCED, "no source signed the case it was made on"
     ids = output.get(RECORDED_EVENTS_KEY)
     if not isinstance(envelopes, list) or not envelopes or not isinstance(ids, list) \
-            or len(envelopes) > len(ids) + 1:
+            or not all(isinstance(event_id, str) for event_id in ids) or len(envelopes) > len(ids) + 1:
         return FALSE, "its source statements are not a list that fits its events"
     for envelope in envelopes:
         fault = _malformed(envelope)
         if fault:
             return FALSE, fault
-    by_id = {body.get("event_id"): body for body in bodies if isinstance(body, dict)}
+    by_id = {body.get("event_id"): body for body in bodies
+             if isinstance(body, dict) and isinstance(body.get("event_id"), str)}
     if len(ids) != len(bodies) or set(ids) != set(by_id):
         return FALSE, "the events it seals are not the events on the chain"
-    stated = [item["event_id"] for envelope in envelopes for item in envelope["statement"]["events"]]
     whole = [e["statement"] for e in envelopes if e["statement"]["episode_digest"]]
-    if sorted(stated) != sorted(ids):
-        return FALSE, "its source statements do not give each of its events exactly once"
     if len(whole) != 1:
         return FALSE, f"{len(whole)} of its source statements give the case as a whole, and one must"
+    if not ids or sorted(item["event_id"] for item in whole[0]["events"]) != sorted(ids):
+        return FALSE, f"its events are not exactly those of the case {whole[0]['source']!r} signed"
+    stated = [item["event_id"] for envelope in envelopes for item in envelope["statement"]["events"]
+              if envelope["statement"] is not whole[0] or _from(by_id[item["event_id"]], whole[0]["source"])]
+    if sorted(stated) != sorted(ids):
+        return FALSE, "its source statements do not give each of its events exactly once"
+    for item in whole[0]["events"]:
+        if observed_event_digest(dict(by_id[item["event_id"]])) != item["sha256"]:
+            return FALSE, f"event {item['event_id']!r} is not what {whole[0]['source']!r} signed"
+    for event_id, body in by_id.items():
+        if body.get("domain") != decision.get("node"):
+            return FALSE, f"event {event_id!r} is about {body.get('domain')!r}, and it was decided as " \
+                          f"{decision.get('node')!r}"
     if whole[0]["episode_digest"] != output.get("episode_digest"):
         return FALSE, f"the case it was made on is not the one {whole[0]['source']!r} signed"
     if decision.get("replaces_hash") and not whole[0]["correction"]:
@@ -197,6 +215,25 @@ def check(decision: Mapping[str, Any], bodies: Sequence[Any], signet: Any) -> Tu
     episode_id = asked.get("episode_id") if isinstance(asked, dict) else None
     answers = [_one(envelope, episode_id, decision.get("id"), signet, by_id) for envelope in envelopes]
     return next((a for a in answers if a[0] == FALSE), next((a for a in answers if a[0] != SOURCED), (SOURCED, "")))
+
+
+def whole_case(decision: Mapping[str, Any]) -> Optional[Mapping[str, Any]]:
+    """The statement that gives the whole case a decision was made on, when it carries one that can be read."""
+    output = decision.get("decision_output")
+    envelopes = output.get(SOURCE_STATEMENTS_KEY) if isinstance(output, dict) else None
+    for envelope in envelopes if isinstance(envelopes, list) else ():
+        if _malformed(envelope) is None and envelope["statement"]["episode_digest"]:
+            return envelope["statement"]
+    return None
+
+
+def out_of_order(said: Mapping[str, Any], last: Optional[int]) -> Optional[str]:
+    """Why this statement about a case comes too late, given the number of the last one the same source made about the
+    same episode that is on the chain. An older figure would otherwise replace the newer one."""
+    if last is None or said["sequence"] > last:
+        return None
+    return f"{said['source']!r} numbered it {said['sequence']}, and its number {last} about the same episode is " \
+           f"recorded before it"
 
 
 class SourceWalk:
@@ -215,8 +252,9 @@ class SourceWalk:
     def __init__(self, keys: Any) -> None:
         self._signet, self._blind = (None, True) if keys is None else (_as_keyset(keys).signet, False)
         self._since: Any = None
-        self._open: Optional[Tuple[Mapping[str, Any], int, List[Any], Any]] = None
+        self._open: Optional[Tuple[Mapping[str, Any], int, List[Any], Any, bool]] = None
         self._episodes: Dict[Any, Any] = {}
+        self._last: Dict[Tuple[str, str], int] = {}
 
     def see(self, row: Mapping[str, Any], believed: bool = True) -> Optional[Tuple[Any, str]]:
         """(the decision's row id, why), or None. Comes with the decision's last event."""
@@ -232,7 +270,7 @@ class SourceWalk:
         if kind == "governance_decision":
             output = row.get("decision_output")
             ids = output.get(RECORDED_EVENTS_KEY) if isinstance(output, dict) else None
-            self._open = (row, len(ids) if isinstance(ids, list) else 0, [], self._since)
+            self._open = (row, len(ids) if isinstance(ids, list) else 0, [], self._since, believed)
         if self._open is not None and len(self._open[2]) >= self._open[1]:
             found = found or self.end()
         return found
@@ -241,14 +279,21 @@ class SourceWalk:
         """Judge the decision that is open, if one is: the chain has no more rows for it."""
         if self._open is None:
             return None
-        (row, _, bodies, since), self._open = self._open, None
+        (row, _, bodies, since, believed), self._open = self._open, None
         asked = row.get("input_data")
         episode = asked.get("episode_id") if isinstance(asked, dict) else None
         answer, why = check(row, bodies, self._signet)
         replaced = row.get("replaces_hash")
-        if answer == SOURCED and replaced and self._episodes.get(replaced) != episode:
+        if answer == SOURCED and replaced and self._episodes.get(str(replaced)) != episode:
             answer, why = FALSE, "it replaces no earlier decision of this ledger about the same episode"
-        self._episodes[row.get("current_hash")] = episode
+        self._episodes[str(row.get("current_hash"))] = episode
+        if answer == SOURCED:
+            said = whole_case(row)
+            late = out_of_order(said, self._last.get((episode, said["source"])))
+            if late:
+                answer, why = FALSE, late
+            elif believed:
+                self._last[episode, said["source"]] = said["sequence"]
         if answer == SOURCED or (answer == UNSOURCED and since is None) or (answer == UNCHECKABLE and self._blind):
             return None
         if answer == UNSOURCED:
@@ -282,8 +327,8 @@ def sign(payload: Mapping[str, Any], *, source: str, role: str, ledger: str, key
          whole: bool = True, issued_at: Optional[int] = None) -> Dict[str, Any]:
     """The statement of `source` about one submission, for its
     "source_statements" list. For the source's own side: `key` is its private
-    key. It covers the events that name this source; with `whole` also the case,
-    as the worker will judge it. Raises ValueError for a submission no worker
+    key. It covers the events that name this source; with `whole` the case as the
+    worker will judge it, with every event in it. Raises ValueError for a submission no worker
     would record as given."""
     from event_v1 import assemble_episode, make_event
     from governance_harness import episode_digest
@@ -298,7 +343,7 @@ def sign(payload: Mapping[str, Any], *, source: str, role: str, ledger: str, key
         "episode_digest": episode_digest(episode) if whole else "", "correction": payload.get("correction") is True,
         "sequence": sequence, "issued_at": int(time.time() * 1000) if issued_at is None else issued_at,
         "events": [{"event_id": body["event_id"], "sha256": observed_event_digest(body)}
-                   for body in bodies if _from(body, source)]}
+                   for body in bodies if whole or _from(body, source)]}
     data = signing_input(label_for(role, source, ledger).encode("ascii"), statement)
     envelope = {"statement": statement, "signature": encode_signature(key_id.encode("ascii") + b":" + key.sign(data))}
     fault = _malformed(envelope)

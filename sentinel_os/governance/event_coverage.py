@@ -30,8 +30,8 @@ from __future__ import annotations
 
 from typing import Any, Iterable, List, Mapping, Optional, Tuple
 
-from canonical_fields import (EVIDENCE_ATTESTATION_RECORD_KIND, RECORDED_EVENT_DIGESTS_KEY,
-                              RECORDED_EVENTS_KEY, observed_event_digest)
+from canonical_fields import (EVIDENCE_ATTESTATION_RECORD_KIND, OBSERVED_EVENT_CANONICAL_FIELDS,
+                              RECORDED_EVENT_DIGESTS_KEY, RECORDED_EVENTS_KEY, observed_event_digest)
 
 UNLISTED = "UNLISTED"
 
@@ -105,6 +105,9 @@ class EventWalk:
             if observed_event_digest(body) != digest:
                 return row.get("id"), (f"observed event {event_id!r} does not say what entry "
                                        f"{self._decision} sealed")
+            beside = sorted(str(key) for key in set(body) - set(OBSERVED_EVENT_CANONICAL_FIELDS))
+            if beside:
+                return row.get("id"), f"observed event {event_id!r} also says {beside[0]!r}, which no hash covers"
             return None
         found = None
         if self._due:
@@ -115,7 +118,8 @@ class EventWalk:
             digests = output.get(RECORDED_EVENT_DIGESTS_KEY)
             if digests is not None:
                 ids = output.get(RECORDED_EVENTS_KEY)
-                if not isinstance(ids, list) or not isinstance(digests, list) or len(ids) != len(digests):
+                if not isinstance(ids, list) or not isinstance(digests, list) or len(ids) != len(digests) \
+                        or not all(isinstance(said, str) for said in [*ids, *digests]):
                     return found or (row.get("id"), "its event ids and event digests do not pair up")
                 self._decision, self._due = row.get("id"), list(zip(ids, digests))
                 if self._since is None:

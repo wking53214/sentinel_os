@@ -661,7 +661,8 @@ SIGNET shows which program asked for a signature. It cannot show that anybody su
 comes from signs it, with a key of its own that no machine here holds:
 
 1. On that system: `python3 scripts/evidence_source.py keygen --help`. The private half never leaves it.
-2. With the root key at hand: `evidence_source.py register`. An `observer` saw what it reports and may state a whole case. An
+2. With the root key at hand: `evidence_source.py register`, with `--current-version` the version every checker has now, so that an
+   old copy of the registry cannot bring back a key that was cancelled since. An `observer` saw what it reports and may state a whole case. An
    `actor` (a decision engine, an AI) may only state its own claims, which are never judged as fact.
 3. That system adds its signed statement to each submission. `governance/source_statement.py` has the exact form, and `sign`.
 4. When every source signs: `scripts/record_floor_policy.py --floor source --level enforced --by <name>`, as a person. From that row

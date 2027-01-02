@@ -12,9 +12,9 @@ The source, where its own system runs. Its private key never leaves there, and n
 Whoever holds SIGNET's root key, with that key and a copy of the registry, offline:
 
     python3 scripts/evidence_source.py register --registry registry.json --root-dir /mnt/root --source core_banking \\
-        --role observer --key-id bank-1 --public-key <64 hex>
+        --role observer --key-id bank-1 --public-key <64 hex> --current-version 3
     python3 scripts/evidence_source.py revoke   --registry registry.json --root-dir /mnt/root --key-id bank-1 \\
-        --held-until 1234:<that row's hash>
+        --held-until 1234:<that row's hash> --current-version 4
 
 Roles: an `observer` saw what it states and gives the case as a whole. An `actor` (a decision engine, an AI) may only
 state its own claims. A source's second key replaces its first, which keeps checking what it signed. Revoking a stolen
@@ -67,7 +67,7 @@ def _registry(args) -> dict:
                          approvals=before.approvals)
 
     version = publish_next(args.registry, args.root_dir, args.root_key_id,
-                           revoke if args.command == "revoke" else register)
+                           revoke if args.command == "revoke" else register, current=args.current_version)
     return {"registry": str(args.registry), "settings": {"ICEBERG_LEDGER_SIGNET_MIN_VERSION": str(version)}}
 
 
@@ -104,6 +104,9 @@ def main(argv=None) -> int:
         p.add_argument("--registry", type=Path, required=True)
         p.add_argument("--root-dir", type=Path, required=True)
         p.add_argument("--root-key-id", default="root-1")
+        p.add_argument("--current-version", type=int, required=True,
+                       help="the version in use now, which every worker and checker has as "
+                            "ICEBERG_LEDGER_SIGNET_MIN_VERSION; an older copy of the registry is refused")
     register.add_argument("--public-key", required=True)
     until = revoke.add_mutually_exclusive_group(required=True)
     until.add_argument("--held-until", type=held_until, metavar="ROW:HASH",

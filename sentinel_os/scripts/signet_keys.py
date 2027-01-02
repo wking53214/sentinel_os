@@ -49,16 +49,21 @@ def change(args) -> dict:
     spec, field = (config, "log_key_id") if args.name == "log" else (config["purposes"][purpose], "key_id")
     made = keys / f"{args.to}.key"
     public = public_key_hex(load_key(keys, args.to)) if made.exists() else None
+    cancelled = []
 
     def build(now):
-        nonlocal public
+        nonlocal public, cancelled
         was = now.current(purpose)
         if was is None or was.key_id != spec[field] and was.key_id != args.to:
-            raise ValueError(f"{config_path} signs {purpose} with {spec['key_id']!r}, and the registry says "
+            raise ValueError(f"{config_path} signs {purpose} with {spec[field]!r}, and the registry says "
                              f"{was and was.key_id!r}: these two are not of one setup")
         old = spec[field]
         if old == args.to:
             old = args.old or old
+        if args.old and args.old != old:
+            raise ValueError(f"this would cancel {old!r}, which signs now, and not {args.old!r}. To cancel {args.old!r}, "
+                             f"give the key in use as --to")
+        cancelled = [old] if args.revoke_old else []
         entry = now.entry(old)
         if old == args.to or entry is None or entry.purpose != purpose:
             raise ValueError(f"{args.to!r} is the key in use already. To cancel an older one now, name it with --old")
@@ -71,7 +76,7 @@ def change(args) -> dict:
             raise _Done(now.version)
         public = public or generate(keys, args.to)
         cut = cut_for(old, args.held_until)
-        return next_body(now, cut, {purpose: (args.to, public)}, revoke=[old] if args.revoke_old else [],
+        return next_body(now, cut, {purpose: (args.to, public)}, revoke=cancelled,
                          approvals=now.approvals)
 
     try:
@@ -81,7 +86,7 @@ def change(args) -> dict:
     if spec[field] != args.to:
         spec[field] = args.to
         _whole(config_path, json.dumps(config, indent=1) + "\n")
-    return {"signs_with": args.to, "registry": str(args.registry),
+    return {"signs_with": args.to, "cancelled": cancelled, "registry": str(args.registry),
             "settings": {"ICEBERG_LEDGER_SIGNET_MIN_VERSION": str(version)},
             "now": ["restart SIGNET", "set the version above everywhere a worker or a checker runs",
                     "delete the root key here"]}
