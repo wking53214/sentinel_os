@@ -17,15 +17,21 @@ This reads the lists and does not check the signatures on them. A false
 decision that lists a false event is found as a false decision: verify_chain
 fails it as UNATTESTED, once the worker has written its decision_attestation row.
 
-A report, never a violation: verify_chain names each such row under
-"unlisted". It says the row was added outside a decision. It does not say
-what the row was for, and it does not undo it.
+That is a report: verify_chain names each such row under "unlisted". It says
+the row was added outside a decision. It does not say what the row was for,
+and it does not undo it.
+
+EventWalk is the check, and it can fail a chain. A decision now seals the
+digest of each of its events too, and they are the rows directly after it. So
+from the first decision that seals digests on, an event row holds only in the
+place, under the id and with the content that the decision before it sealed.
 """
 from __future__ import annotations
 
-from typing import Any, Iterable, List, Mapping, Tuple
+from typing import Any, Iterable, List, Mapping, Optional, Tuple
 
-from canonical_fields import EVIDENCE_ATTESTATION_RECORD_KIND, RECORDED_EVENTS_KEY
+from canonical_fields import (EVIDENCE_ATTESTATION_RECORD_KIND, OBSERVED_EVENT_CANONICAL_FIELDS,
+                              RECORDED_EVENT_DIGESTS_KEY, RECORDED_EVENTS_KEY, observed_event_digest)
 
 UNLISTED = "UNLISTED"
 
@@ -72,3 +78,69 @@ def unlisted_findings(rows: Iterable[Mapping[str, Any]]) -> List[Tuple[Any, str]
                 found.append((row.get("id"), f"an observed event that the decision before it "
                               f"(entry {decision}) does not list"))
     return found
+
+
+def events_fault(decision: Mapping[str, Any], events: Iterable[Mapping[str, Any]], begun: bool = False
+                 ) -> Optional[str]:
+    """Why the event rows after a decision are not the ones it seals, or None. `begun`: an earlier decision of this
+    chain sealed digests, so one that does not may have no events."""
+    events = list(events)
+    output = decision.get("decision_output")
+    if begun and events and (not isinstance(output, dict) or output.get(RECORDED_EVENT_DIGESTS_KEY) is None):
+        return "it has events and does not seal what they say, as decisions before it do"
+    walk = EventWalk()
+    found = next((f for f in map(walk.see, [decision, *events]) if f), None) or walk.end()
+    return found and found[1]
+
+
+class EventWalk:
+    """Holds each event row to what its decision sealed. Give `see` every row
+    of a chain, oldest first, with parsed "decision_output" and "input_data"."""
+
+    def __init__(self) -> None:
+        self._since: Any = None
+        self._decision: Any = None
+        self._due: List[Tuple[Any, Any]] = []
+
+    def see(self, row: Mapping[str, Any]) -> Optional[Tuple[Any, str]]:
+        """(row id, why) when a row breaks the rule, or None. A chain that ends
+        before a decision's last event breaks nothing here: a copy may still be
+        on its way, and a cut end is what the head anchor is for."""
+        kind, body = row.get("record_kind"), row.get("input_data")
+        if kind == "observed_event" and (self._due or self._since is not None):
+            if not self._due:
+                return row.get("id"), ("an observed event that no decision sealed; each has been sealed "
+                                       f"by its decision since entry {self._since}")
+            event_id, digest = self._due.pop(0)
+            if not isinstance(body, dict) or body.get("event_id") != event_id:
+                return row.get("id"), (f"an observed event in the place where entry {self._decision} "
+                                       f"sealed {event_id!r}")
+            if observed_event_digest(body) != digest:
+                return row.get("id"), (f"observed event {event_id!r} does not say what entry "
+                                       f"{self._decision} sealed")
+            beside = sorted(str(key) for key in set(body) - set(OBSERVED_EVENT_CANONICAL_FIELDS))
+            if beside:
+                return row.get("id"), f"observed event {event_id!r} also says {beside[0]!r}, which no hash covers"
+            return None
+        found = None
+        if self._due:
+            found, self._due = self.end(), []
+        if kind == "governance_decision":
+            output = row.get("decision_output")
+            output = output if isinstance(output, dict) else {}
+            digests = output.get(RECORDED_EVENT_DIGESTS_KEY)
+            if digests is not None:
+                ids = output.get(RECORDED_EVENTS_KEY)
+                if not isinstance(ids, list) or not isinstance(digests, list) or len(ids) != len(digests) \
+                        or not all(isinstance(said, str) for said in [*ids, *digests]):
+                    return found or (row.get("id"), "its event ids and event digests do not pair up")
+                self._decision, self._due = row.get("id"), list(zip(ids, digests))
+                if self._since is None:
+                    self._since = row.get("id")
+        return found
+
+    def end(self) -> Optional[Tuple[Any, str]]:
+        """For a reader that knows the chain is whole: the decision whose events did not all come."""
+        if not self._due:
+            return None
+        return self._decision, f"it seals observed event {self._due[0][0]!r}, which is not after it"

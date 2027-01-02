@@ -1,5 +1,8 @@
 # Independent validation, January 1, 2027
 
+**This is the record of the trust review, on `f24c9e9`.** The later campaign, with its own three passes, is in
+`EVIDENCE_TRUST_REPORT.md`, sections 9 and 10.
+
 Three passes over the corrected code, each with a different method, then what was run. Code as tested: `f24c9e9`, except
 where a line says otherwise. Commits after it change documents only.
 
@@ -46,8 +49,8 @@ It attacked Step 5 (`923781a`) and found 15 things. Its scripts ran again on Ste
 | B8 | Medium | A signer at its rate limit sent every job to dead letter | One attempt for each outage, one more at a stop. None lost |
 | B9 | Medium | Readers that were missed: a false correction blocked the real one, a false row set a floor for an honest one, a false score hid a run, and four more | Fixed, except: an **unnamed** false score still hides a run, `recorded_event_ids` still takes an id at its word, and `reconstruct_decision` (which nothing calls) does not ask who wrote the row |
 | B10 | Medium | The three checkers disagreed on 23 of 2,000 odd rows | Fixed for each case at the time. **The cause was fixed only in Step 13** |
-| B11 | Medium | Revoking a SIGNET key drops the honest decisions it signed | **Stays. Owner decision** |
-| B12 | Medium | An older registry works in every fresh process | **Stays** unless `MIN_VERSION` is set |
+| B11 | Medium | Revoking a SIGNET key drops the honest decisions it signed | Stayed. Since then a key can be cancelled from a chosen row on (`APPLY_evidence_trust.md`) |
+| B12 | Medium | An older registry works in every fresh process | **Stays** unless `MIN_VERSION` is set, as production requires since |
 | B13 | Low | On a ledger in development mode, without a key, one false marker makes later decisions uncounted | **Stays.** Production refuses to run without a key |
 | B14 | Low | Each outside call that is late leaves a thread and a connection behind | **Stays**: 20 late calls left 20. The breaker opens after 5 in a row |
 | B15 | Low | A new test set a floor with a misspelt level, so it could not fail | Fixed |
@@ -71,7 +74,7 @@ Method: read only the documents, write a verifier, compare it with the product's
 |---|---|
 | C1. A whole number in two number columns, or `-0.0`, made an honest row fail: 2,004 of 11,473 random rows | Fixed, Step 10 |
 | C2. The offline tool stopped at a malformed anchor | Fixed, Step 10 |
-| C3. The offline tool checks no floors, and accepts a retired key if it is listed as trusted | Documented in `AUDIT_PLAYBOOK.md` |
+| C3. The offline tool checks no floors, and accepts a retired key if it is listed as trusted | Documented in `AUDIT_PLAYBOOK.md`. It checks the floors since `APPLY_evidence_trust.md` |
 | C4. The documents called more columns protected than are | Corrected |
 | C5. Nobody can check one decision alone: it takes the whole export | **Too strong, tested afterwards.** A row signed through SIGNET checks out alone, and an altered one does not. A decision that was corrected since also checks out alone, so a receipt must say that it does not show this. To be built (decision 8) |
 | C6. With a shared key, an outsider who can check can also forge | **Stays.** SIGNET answers it |

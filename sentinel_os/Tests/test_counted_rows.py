@@ -490,7 +490,7 @@ def test_a_false_row_is_read_once(world, decided, monkeypatch):  # noqa: F811
     seen, read = [], cr.whole_rows
     monkeypatch.setattr(cr, "whole_rows", lambda *a, **k: seen.append(1) or read(*a, **k))
     assert ledger.episode_decision_exists("S-1") and len(ledger.get_decisions()) == 1
-    assert seen == []
+    assert seen == [1]      # the decision, which is read again each time it is believed, and no false row
 
 
 def test_the_look_ups_have_an_index(world, decided, raw):  # noqa: F811

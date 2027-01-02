@@ -1,0 +1,74 @@
+# The signer machine, whole. Run it on a machine whose administrator is not the
+# administrator of the machine that writes the ledger: what this separates is
+# two people, and on one machine, or under one person, it separates nothing.
+#
+#   docker compose -f deploy/separate-signer/signer.yml ...     (DEPLOYMENT.md, "The signer on its own machine")
+name: sentinel-signer
+
+services:
+  # Once, by a person. Also changes and cancels keys: --entrypoint python3.
+  signet-setup:
+    build: ../..
+    profiles: ["bootstrap"]
+    user: "1001:1001"
+    entrypoint: ["python3", "scripts/setup_signet.py"]
+    command: ["--help"]
+    network_mode: none
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      # Which registry is in use now: a key change does not start from an older one.
+      ICEBERG_LEDGER_SIGNET_MIN_VERSION: ${ICEBERG_LEDGER_SIGNET_MIN_VERSION:-}
+    volumes:
+      - signet_private:/var/lib/signet
+      - signet_public:/var/lib/signet-public
+      - signet_root:/var/lib/signet-root
+    restart: "no"
+    healthcheck:
+      disable: true
+
+  signet:
+    build: ../..
+    user: "1001:1001"
+    command: ["python3", "-m", "signet", "serve", "--config", "/var/lib/signet/config.json"]
+    network_mode: none
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - signet_private:/var/lib/signet
+      - signet_socket:/run/signet
+    restart: always
+    healthcheck:
+      test: ["CMD", "test", "-S", "/run/signet/signet.sock"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  # The only thing here with a network. It starts as root because it has to
+  # become the account that knocked; it holds no signing key and not SIGNET's
+  # directory.
+  gate:
+    build: .
+    command: ["sh", "/opt/separate-signer/gate.sh"]
+    read_only: true
+    cap_drop: ["ALL"]
+    cap_add: ["SETUID", "SETGID", "SYS_CHROOT"]
+    security_opt: ["no-new-privileges:true"]
+    ports:
+      - "${SIGNER_LISTEN:-2222}:2222"
+    volumes:
+      - gate_keys:/etc/signet-gate
+      - signet_socket:/run/signet:ro
+    restart: always
+    depends_on:
+      signet:
+        condition: service_healthy
+
+volumes:
+  signet_private:
+  signet_public:
+  signet_socket:
+  signet_root:
+  gate_keys:

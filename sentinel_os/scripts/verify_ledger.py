@@ -70,6 +70,10 @@ def main() -> int:
     # decision. Reported the same way.
     for u in result.get("unlisted", []):
         print(f"  ? {u}")
+    # Statements a source numbered that this chain does not hold. Reported the
+    # same way: one may have been refused, or is still waiting.
+    for u in result.get("unaccounted", []):
+        print(f"  ? {u}")
 
     # Times a person accepted a chain that did not match its head anchor
     # (scripts/accept_and_reseal_anchor.py). Reported the same way.

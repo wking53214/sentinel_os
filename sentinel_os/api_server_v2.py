@@ -218,6 +218,46 @@ else:
     )
 
 # --------------------------------------------------------------------------
+# Who may answer as a person. ICEBERG_REVIEWERS lists the names, out of
+# ICEBERG_API_KEYS, whose key belongs to somebody who reviews decisions. Such a
+# key reviews and submits nothing; every other key submits and reviews nothing.
+# Without the split, the program that sends a case could also record that a
+# human agreed with it.
+#
+# A key is still not a person: it shows that somebody held the reviewer's key.
+# --------------------------------------------------------------------------
+def _reviewers() -> Optional[frozenset]:
+    """The names that may review. None: nobody said, which only a development profile lets pass."""
+    names = frozenset(name.strip() for name in os.getenv("ICEBERG_REVIEWERS", "").split(",") if name.strip())
+    if names:
+        return names
+    return frozenset() if os.getenv("FORTRESS_ENV") == "production" else None
+
+
+def _check_reviewers() -> None:
+    """A reviewer's name with no key is a misspelt setting, and the key it meant would count as a program's."""
+    named = {pair.split(":", 1)[1].strip() for pair in os.getenv("ICEBERG_API_KEYS", "").split(",") if ":" in pair}
+    unknown = sorted((_reviewers() or frozenset()) - named)
+    if unknown:
+        raise RuntimeError(f"ICEBERG_REVIEWERS names {', '.join(unknown)}, and no key in ICEBERG_API_KEYS has that name")
+
+
+_check_reviewers()
+
+
+def _submits_cases(principal: Any) -> None:
+    name = principal.get("name") if isinstance(principal, dict) else None
+    if name in (_reviewers() or ()):
+        raise HTTPException(status_code=403, detail="a_reviewers_key_submits_nothing")
+
+
+SUBMIT_GUARDS: List[Any] = list(INGRESS_GUARDS)
+if INGRESS_GUARDS:
+    def _submitter_guard(principal: Dict[str, Any] = Depends(require_api_key)) -> None:
+        _submits_cases(principal)
+    SUBMIT_GUARDS.append(Depends(_submitter_guard))
+
+# --------------------------------------------------------------------------
 # App + queue lifecycle. The queue client is constructed at startup and is
 # the process's ONLY shared state: a connection pool (max 64) whose every
 # call carries socket timeouts. TransmissionQueue's constructor performs no
@@ -361,6 +401,12 @@ class HumanSelectionSubmission(BaseModel):
         return value
 
 
+def _reviewing(principal: Dict[str, Any] = Depends(require_api_key)) -> Dict[str, Any]:
+    """Who may not review is told so before the ledger is opened for them."""
+    _reviewer_name(principal)
+    return principal
+
+
 def get_human_review_ledger_dependency():
     """Resolve the shared, integrity-preserving governance ledger adapter."""
     return get_human_review_ledger()
@@ -408,7 +454,7 @@ def _ingress_pause(q: TransmissionQueue) -> None:
 # --------------------------------------------------------------------------
 # POST /submit-call
 # --------------------------------------------------------------------------
-@app.post("/submit-call", status_code=202, dependencies=INGRESS_GUARDS)
+@app.post("/submit-call", status_code=202, dependencies=SUBMIT_GUARDS)
 def submit_call(call: CallSubmission, q: TransmissionQueue = Depends(get_queue)) -> Dict[str, Any]:
     """Accept a Twilio-style call record and enqueue it.
 
@@ -437,8 +483,8 @@ def submit_call(call: CallSubmission, q: TransmissionQueue = Depends(get_queue))
 # POST /submit-decision  (also served at /submit-mortgage-decision, its
 # original path, kept so existing clients keep working)
 # --------------------------------------------------------------------------
-@app.post("/submit-decision", status_code=202, dependencies=INGRESS_GUARDS)
-@app.post("/submit-mortgage-decision", status_code=202, dependencies=INGRESS_GUARDS,
+@app.post("/submit-decision", status_code=202, dependencies=SUBMIT_GUARDS)
+@app.post("/submit-mortgage-decision", status_code=202, dependencies=SUBMIT_GUARDS,
           include_in_schema=False)
 def submit_decision(
     decision: DecisionSubmission, q: TransmissionQueue = Depends(get_queue)
@@ -598,7 +644,7 @@ _SELECTION_PARENT_MISSING = "does not match any governance_decision row"
 def submit_human_selection(
         decision_id: int,
         selection: HumanSelectionSubmission,
-        principal: Dict[str, Any] = Depends(require_api_key),
+        principal: Dict[str, Any] = Depends(_reviewing),
         ledger=Depends(get_human_review_ledger_dependency)) -> Dict[str, Any]:
     """Record an authenticated human's selection against the stored hash."""
     selected_by = _reviewer_name(principal)
@@ -654,6 +700,9 @@ def _reviewer_name(principal: Dict[str, Any]) -> str:
     name = principal.get("name") if isinstance(principal, dict) else None
     if not isinstance(name, str) or not name.strip():
         raise HTTPException(status_code=403, detail="authenticated_reviewer_identity_missing")
+    allowed = _reviewers()
+    if allowed is not None and name.strip() not in allowed:
+        raise HTTPException(status_code=403, detail="not_a_reviewers_key")
     return name.strip()
 
 

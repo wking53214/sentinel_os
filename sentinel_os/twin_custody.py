@@ -96,6 +96,9 @@ from governance.authorized_by_attestation import (
     verify_authorized_by_signature as _verify_authorized_by_signature,
     verify_shuffle_seed as _verify_shuffle_seed,
 )
+from governance.event_coverage import EventWalk
+from governance.signet_attestation import CutWalk as _CutWalk
+from governance.source_statement import SourceWalk
 
 from cryptography.exceptions import InvalidSignature, InvalidTag
 from cryptography.hazmat.primitives import hashes, serialization
@@ -864,17 +867,23 @@ def outdated_signature(row: Dict[str, Any], firsts: Dict[str, Any], keys: Any) -
     has the old key can make a signature that holds, and no honest row carries
     one: a writer does not sign with a key that was replaced, so an operator who
     wants the old one back makes a new one. A key for a person's acts and one for
-    other rows replace nothing of each other. `firsts` is note_signet_key's."""
+    other rows replace nothing of each other. The key the registry has in use is the
+    newest whenever its first row came: one it replaced may never have signed
+    before. `firsts` is note_signet_key's."""
     if not firsts:
         return None
     late = shared_key_after_signet(row, min(
         (first for first in firsts.values() if first < row.get("id")), default=None))
-    key_id = _signet_key_id(row.get(_SIGNATURE_FIELD))
-    if late or key_id not in firsts:
+    key_id, signet = _signet_key_id(row.get(_SIGNATURE_FIELD)), _as_keyset(keys).signet
+    purpose = signet and signet.key_purpose(key_id)
+    if late or purpose is None:
         return late
-    purpose_of = _as_keyset(keys).signet.key_purpose
+    began, in_use = firsts.get(key_id, row.get("id")), signet.registry.current(purpose)
+    if in_use is not None and in_use.key_id == key_id:
+        return None
     taken_over = min(((first, other) for other, first in firsts.items()
-                      if firsts[key_id] < first < row.get("id") and purpose_of(other) == purpose_of(key_id)),
+                      if first < row.get("id") and signet.key_purpose(other) == purpose and other != key_id
+                      and (first > began or in_use is not None and other == in_use.key_id)),
                      default=None)
     return taken_over and (f"signed with SIGNET key {key_id}, which {taken_over[1]} replaced at row "
                            f"{taken_over[0]}")
@@ -898,7 +907,7 @@ def verify_shuffle_seed_row(row: Dict[str, Any], keys: Any = None) -> Tuple[bool
     return False, f"{VIOLATION_SEED_FORGED}: {detail or status}"
 
 
-def verify_rows(rows: List[Dict[str, Any]], keys: Any = None
+def verify_rows(rows: List[Dict[str, Any]], keys: Any = None, whole: bool = False
                 ) -> Optional[Tuple[Any, str, str]]:
     """The witness's walk over a whole chain, in id order: the first failing
     (row id, violation kind, detail), or None when every row holds.
@@ -916,7 +925,12 @@ def verify_rows(rows: List[Dict[str, Any]], keys: Any = None
     or disclosure row after an evidence_attestation row, and a
     row naming no one of a kind that always does (UNATTESTED), and, once a
     row's SIGNET signature has held, a row signed with the shared key or with
-    a SIGNET key that another has replaced (UNATTESTED). Rows before the markers are untouched.
+    a SIGNET key that another has replaced (UNATTESTED), and, once a decision
+    has sealed what its events say, an event row that no decision sealed
+    (UNATTESTED), and a decision whose source statement does not hold, or that
+    has none once a person required them (UNATTESTED). Rows before the markers
+    are untouched. `whole`: these rows are the chain to its end, not a copy that
+    may still be growing, so a last decision without its events fails as well.
     """
     prev = "genesis"
     policy_from = None
@@ -925,12 +939,17 @@ def verify_rows(rows: List[Dict[str, Any]], keys: Any = None
     evidence_signed_from = None
     bound_from = None
     signet_firsts: Dict[str, Any] = {}
+    events, sources = EventWalk(), SourceWalk(keys)
+    cuts = _CutWalk(_as_keyset(keys).signet)
     for row in rows:
         row_id = row.get("id")
         if row.get("previous_hash") != prev:
             return (row_id, VIOLATION_TAMPERED,
                     f"chain broken: previous_hash {str(row.get('previous_hash'))[:16]}.. "
                     f"does not link to {str(prev)[:16]}..")
+        other = cuts.see(row)
+        if other:
+            return (row_id, VIOLATION_TAMPERED, other[1])
         ok, detail = deep_verify_row(row, keys)
         if not ok:
             kind = (detail or VIOLATION_TAMPERED).split(":", 1)[0]
@@ -958,6 +977,9 @@ def verify_rows(rows: List[Dict[str, Any]], keys: Any = None
         nameless = nameless_row(row, policy_from)
         if nameless:
             return (row_id, VIOLATION_UNATTESTED, nameless)
+        stray = events.see(row) or sources.see(row)
+        if stray:
+            return (stray[0], VIOLATION_UNATTESTED, stray[1])
         note_signet_key(row, keys, signet_firsts)
         if row.get("record_kind") == _DECISION_ATTESTATION_RECORD_KIND and signed_from is None:
             signed_from = row_id
@@ -971,7 +993,10 @@ def verify_rows(rows: List[Dict[str, Any]], keys: Any = None
                 and policy_from is None):
             policy_from = row_id
         prev = row.get("current_hash")
-    return None
+    if whole and cuts.end():
+        return (None, VIOLATION_TRUNCATED, cuts.end())
+    cut = (events.end() or sources.end()) if whole else None
+    return (cut[0], VIOLATION_UNATTESTED, cut[1]) if cut else None
 
 
 # ---------------------------------------------------------------------------

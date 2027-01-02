@@ -18,6 +18,7 @@
 | `GOVERNOR_TIMEOUT_S` | `20` | The most one governor call may take, in total. Then the decision is recorded not approved. |
 | `TWILIO_ACCOUNT_SID` / `TWILIO_API_KEY` / `TWILIO_API_SECRET` | unset | Twilio call-log ingestion moved to the **GSA-815** repo. |
 | `ICEBERG_API_KEYS` | unset | Keys the ingress (`api_server_v2.py`) accepts, written `key:name,key:name`. Docker-compose refuses to start without it. Run bare with it unset, the ingress starts with authentication and rate limiting off and logs a warning, which is for development only. With `FORTRESS_ENV=production` and it unset, the ingress refuses to start. |
+| `ICEBERG_REVIEWERS` | unset | The names in `ICEBERG_API_KEYS` whose key belongs to a person who reviews decisions, separated by commas. Such a key records human selections and submits nothing; every other key submits and reviews nothing. With `FORTRESS_ENV=production` and it unset, nobody can review over HTTP. A name that has no key stops the start. It separates keys, and does not show who held one. |
 | `ICEBERG_REQUIRE_API_KEYS` | unset | Set to `true` in production. The ingress then refuses to start without `ICEBERG_API_KEYS` instead of running open. |
 | `ICEBERG_LEDGER_ATTESTATION_KEY` | unset | Current signing key for the ledger `authorized_by` attestation and the head anchor. **Outside production, required**: attestation is enforced by default and the ledger refuses to start without it. **In production a ledger that writes refuses to start with it**: it signs through SIGNET. See below. |
 | `ICEBERG_LEDGER_ATTESTATION_KEY_FILE` | unset | Path to a file holding the current key; used only when `ICEBERG_LEDGER_ATTESTATION_KEY` is unset. For file-projecting secret managers (Vault Agent, CSI driver, Docker secrets). |
@@ -624,9 +625,89 @@ Then the two commands under "The comparison is the point", below, for each of th
 keys and the root key is needed to name new ones. Lose the newest registry and `signet-setup` refuses to write a first one
 over it, because that would forget which keys were revoked. `docker compose down -v` deletes it.
 
-**Changing or revoking a key** is as below, and has no command of its own here yet: put the root key back beside the others
-in `signet_private`, edit SIGNET's config there, write the next registry, raise `ICEBERG_LEDGER_SIGNET_MIN_VERSION`, and take
-the root key away again.
+#### Changing or cancelling a key
+
+One command, run by a person. Put the root key back for it, and take it away again after:
+
+    docker compose run --rm -T --entrypoint sh signet-setup -c 'umask 077; cat > /var/lib/signet-root/root-1.key' < root-1.key
+    docker compose run --rm --entrypoint python3 signet-setup scripts/signet_keys.py --name row --to row-2
+    docker compose run --rm --entrypoint rm signet-setup /var/lib/signet-root/root-1.key
+
+`--name` is `row`, `person`, `head` or `log` (which signs SIGNET's own log). Put the `ICEBERG_LEDGER_SIGNET_MIN_VERSION` it
+prints into `.env` at once, restart `signet`, then `docker compose up -d`, and give every checker the new registry and version.
+The next change starts from that version or refuses: from an older registry it could bring a cancelled key back.
+What the old key signed keeps counting. If it was cut short, run it again with the same words.
+
+**If a key was stolen, or may have been**, add `--revoke-old` and say what still counts. This cannot be taken back:
+
+- `--held-until <row>:<hash>` names the newest row known to be honest. Rows up to it count, in the chain that leads to that hash
+  and in no other. Everything the key signed after it is a violation. **Choose the row from a copy the thief could not reach**
+  (the customer's twin, an anchor kept elsewhere, SIGNET's log). Too late, and some forged rows count. Too early, and honest
+  ones do not. Honest rows after it have to be recorded again.
+- `--nothing-counts` believes none of it.
+
+A checker older than this knows only "revoked", and believes nothing the key signed. Until a checker has the new registry it
+believes the thief, so hand that out first.
+
+**If all of SIGNET's keys are lost**, its config (which holds no secret) and the root key are enough. Put the config back at
+`/var/lib/signet/config.json`, make the folder `/var/lib/signet/keys`, run the command once for each of the four names, and
+only then start SIGNET. SIGNET's old log is gone with the volume unless it was backed up, and with it the comparison for every
+row before.
+
+`scripts/check_recovery_drills.sh` carries out all of this, and a lost database, on the compose file. It runs in CI.
+
+#### Who may say what a case is
+
+SIGNET shows which program asked for a signature. It cannot show that anybody submitted the case. For that the system a case
+comes from signs it, with a key of its own that no machine here holds:
+
+1. On that system: `python3 scripts/evidence_source.py keygen --help`. The private half never leaves it.
+2. With the root key at hand: `evidence_source.py register`, with `--current-version` the version every checker has now, so that an
+   old copy of the registry cannot bring back a key that was cancelled since. An `observer` saw what it reports and may state a whole case. An
+   `actor` (a decision engine, an AI) may only state its own claims, which are never judged as fact.
+3. That system adds its signed statement to each submission. `governance/source_statement.py` has the exact form, and `sign`.
+4. When every source signs: `scripts/record_floor_policy.py --floor source --level enforced --by <name>`, as a person. From that row
+   on a case without a source's signature is refused, and one on the ledger is a violation in every checker.
+
+Without step 4 an unsigned case is recorded as before, and a worker that was taken over can invent one. **What it shows is that
+this source said exactly this. It does not show that it is true**, nor that what Sentinel then found was recorded honestly.
+
+### The signer on its own machine
+
+`deploy/separate-signer/` splits the two. It is worth doing only if **two different people** administer the two machines: two
+containers, two accounts or two machines under one person separate programs, not authority.
+
+Needs Docker Compose 2.24 or later. On the signer machine:
+
+1. `docker compose -f deploy/separate-signer/signer.yml run --rm signet-setup --ledger <name>`, and the root key away as above.
+2. `docker compose -f deploy/separate-signer/signer.yml up -d`, then `... exec gate cat /etc/signet-gate/host_ed25519.pub`.
+3. By hand, not through the writer machine: give the writer's administrator that key, the two printed settings and the registry.
+
+On the writer machine, with `-f docker-compose.yml -f deploy/separate-signer/writer.yml` in every command:
+
+4. Put the two settings, `SIGNER_HOST` and `SIGNER_HOST_KEY` in `.env`, and the registry in the volume `signet_public`.
+5. `run --rm -T --no-deps --entrypoint bash signet /opt/separate-signer/link.sh keygen` prints this machine's public key. The
+   signer's administrator writes it to `/etc/signet-gate/accounts/ledger-worker` in the gate's volume (owner root, not writable
+   by others).
+6. `run --rm ledger-bootstrap`, then `up -d`.
+
+**People sign from a machine of their own**, never the writer's: the same link with `SIGNER_ACCOUNT=ledger-people`, its key in
+`accounts/ledger-people`. Open the port to those machines only. Removing a file from `accounts` and restarting the gate shuts
+that machine out at once.
+
+| | Writer machine's administrator | Signer machine's administrator |
+|---|---|---|
+| Read a signing key | No | **Yes** |
+| Have any ordinary row signed, true or not | **Yes** | **Yes** |
+| Sign as a person | No, if people sign from elsewhere | **Yes** |
+| Change or remove signed rows unseen | No: SIGNET's log shows it, if somebody compares | Not without the ledger's database |
+| Stop everything | **Yes** | **Yes** |
+| Make a case a source did not sign pass | No, with the source floor enforced | With the ledger's database, **yes**: by signing a row that lifts the floor. That row stays on the chain |
+| Decide which keys are believed | No | No: that is the root key, which is on neither |
+
+Both together can rewrite everything, except that they cannot make a source's signature, and cannot reach what somebody else
+already holds a copy of.
+`scripts/check_separate_signer.sh` attacks this as root on the writer's side. It runs in CI, both sides on one host.
 
 **An older `ledger_anchor` volume** is closed to the `operator` account. Open it once, with the worker stopped:
 `docker compose run --rm --no-deps worker chmod 0770 /var/lib/sentinel/anchor`.
@@ -667,12 +748,11 @@ the root key away again.
 6. Set SIGNET's `max_connections_per_account` (16 is enough for a worker, an ingress and a command). Without it, any
    account on the machine can hold all of SIGNET's 64 connections, and nothing is written meanwhile.
 
-**Changing SIGNET's key.** Publish the next registry with `--previous`, naming the new key as the current one. From the
-new key's first row, a row signed with the old key counts nowhere and every check names it. Until that first row exists,
-a row signed with the old key still counts, so write one at once. **Never make an old key current again**: the writer
-refuses, before it asks SIGNET, and says to make a new one. Its rows could not be told from those of whoever copied it.
-**Revoking** a key says that none of its signatures
-can be believed, so every honest row it signed is reported as well. There is no "revoked from row N".
+**Changing SIGNET's key.** `scripts/signet_keys.py`, as above, with `--home`, `--registry`, `--root-dir` and, where
+`ICEBERG_LEDGER_SIGNET_MIN_VERSION` is not set, `--current-version`. From the new key's
+first row, a row signed with the old key counts nowhere and every check names it. Until that first row exists, a row signed with
+the old key still counts, so write one at once. **Never make an old key current again**: the writer refuses, before it asks
+SIGNET, and says to make a new one. Its rows could not be told from those of whoever copied it.
 
 **The comparison is the point; schedule it.** Nothing in this repository runs it. Copy SIGNET's log first, export the
 ledger second, then, as the person who looks after SIGNET and not the one who looks after the writer:

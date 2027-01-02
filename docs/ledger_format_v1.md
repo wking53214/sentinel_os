@@ -87,13 +87,20 @@ For a `governance_decision`, `parameter_changed` is `true` or `false`, never `nu
 
 **The row's purpose** is `sentinel-ledger-person` for `human_selection`, `decision_supersession`, `reviewer_revocation`,
 `floor_policy`, `contract_approval`, `anchor_reseal` and `regulatory_cassette_removed` when the registry lists a purpose, under
-any name, whose label is `sentinel-ledger-person/1 <ledger name>` and a newline. Otherwise it is `sentinel-ledger-row`. A signature by a key of the other purpose is worthless, wherever in the ledger it stands.
+any name, whose label is `sentinel-ledger-person/1 <ledger name>` and a newline. Otherwise it is `sentinel-ledger-row`, whose label is
+`sentinel-ledger-row/1 <ledger name>` and a newline; the ledger's name comes from there. A signature by a key of the other purpose is worthless, wherever in the ledger it stands.
 
 A shared key's **fingerprint** is the first 16 hex digits of the hash of `sentinel_os.authorized_by.keyid.v1`, `0x00`, the key.
 
 **SIGNET's registry** is an object with `registry` and `signature`. The signature is hex; decoded, it is a key id, `:`, and 64 bytes
-of Ed25519 by the root key over `signet-registry/1`, a newline, and the compact JSON of `registry`. That object holds `keys`
-(`key_id`, `public_key`, `purpose`, `status`: `current`, `previous` or `revoked`) and `purposes`, each with its `label`.
+of Ed25519 by the root key over `signet-registry/1`, a newline, and the compact JSON of `registry`. That object holds `keys`, a list
+(`key_id`, `public_key`, `purpose`, `status`: `current`, `verify-only` or `revoked`) and `purposes`, an object by name, each with its
+`label`. `public_key` is 64 hex digits. A `verify-only` key was replaced: it signs no more, and what it signed while it was in use counts.
+
+**A revoked key.** Nothing it signed counts, unless `purposes` has one named `sentinel-cut.<key id>` whose label is exactly
+`sentinel-key-held-until/1 <key id> <row> <64 hex>` and a newline, with no leading zero in the number. Then a row with an `id` up
+to `<row>` counts as if the key were `verify-only`, and the chain must hold a row with that `id` and that `current_hash`. Where
+it holds another one there, or passes that `id` without it, history was written again. A whole chain that ends before it was cut.
 
 **Markers.** A row of these kinds says from where on a rule holds. Use the first one of each.
 
@@ -104,7 +111,7 @@ of Ed25519 by the root key over `signet-registry/1`, a newline, and the compact 
 | `binding_attestation` | `cassette_binding` is named and signed |
 | `evidence_attestation` | `contract_ingest`, `contract_egress`, `contract_approval`, `contract_deletion`, `regulatory_disclosure` is signed by content (`abv3`, `abv4`) |
 | row signed `abv4` | signature is `abv4` too |
-| row signed by a newer SIGNET key | signature by the one of the same purpose that it replaced is worthless |
+| row signed by a newer SIGNET key | signature by the one of the same purpose that it replaced is worthless. Newest is the one the registry calls `current`, wherever its first row is. Of two others, the one whose first row comes later |
 
 ## 5. The anchor
 
@@ -131,10 +138,56 @@ It says how many rows there were and what the last one's `current_hash` was. Row
 
 With a `subject_digest`, a decision's `decision_output.gate` must be `name` = `cassette_version`, `position` = `omega`, and
 `outcome` = `pass` if `approved` is `true`, else `terminal_breach`; where there is no `approved`, `safe` stands for it. Where
-`decision_reading` is `cns_gate`, both, if present, are `true` or `false` and agree. From the first decision with a
+`decision_output.decision_reading` is `cns_gate`, both, if present, are `true` or `false` and agree. From the first decision with a
 `subject_digest`, every later decision has one.
 
 `shuffle_seed` is an HMAC over `sentinel_os.shuffle_seed.v1`, `0x00`, and the compact JSON of `previous_hash` and `record_kind`.
+
+### Its events
+
+A decision's `decision_output.recorded_events` lists the ids of its events and `recorded_event_digests` the hash of what each one
+says, in the same order. The digest is the hash of the spaced JSON of the keys the table in section 3 lists for
+`observed_event`, all of them, without `previous_hash`.
+
+Their rows come directly after the decision, in that order, each with its `event_id` and its digest. From the first decision
+with `recorded_event_digests` on, no `observed_event` row may stand anywhere else, not even after a decision that has no
+digests (or `null` there), and the event of such a row has no other key
+than those, since no hash would cover it. Event ids are text. Event rows carry no signature: this is what
+holds them. A decision older than that lists the ids only, or nothing.
+
+### Who it came from
+
+`decision_output.source_statements`, where there is one, is a list of `{"statement", "signature"}`. `signature` is
+`<key id>.<86 characters>`, as in `abv4`, over a label and then the compact JSON of `statement`, by a key the registry lists for the
+purpose `sentinel-source.<source>`. That purpose's label is `sentinel-source-observer/1 <source> <ledger name>` or
+`sentinel-source-actor/1 <source> <ledger name>`, and a newline. What is revoked and from where on is as for a row, by the decision's `id`.
+The order of keys is not asked here: a source's replaced key keeps counting until it is revoked.
+
+A statement has exactly `schema` (`sentinel-source-statement/1`), `ledger`, `source`, `episode_id`, `episode_digest` (64 hex, or
+empty), `correction`, `sequence`, `issued_at` and `events`, a list of `{"event_id", "sha256"}`. They hold together when:
+
+- exactly one statement has an `episode_digest`, and it is `decision_output.episode_digest`. That is a hash of the whole case as
+  it was judged (`episode_digest` in `governance_harness.py`). The ledger does not hold the whole case, so compare the two;
+- that statement, the whole one, lists **every** event of the decision and no other, at least one, whoever reported it;
+- any other statement lists events of its own source only: the event's `source` is the statement's `source`, or starts with it
+  and `:`;
+- each event is given once by its own source. An event of the whole statement's source is given by that one, and stands in no
+  other. An event of another source stands in exactly one of that source's statements as well;
+- each `sha256` is the digest above, and each event's `domain` is the decision's `node`;
+- `ledger` is this ledger's name, and `episode_id` is that of the decision's `input_data`;
+- an `actor` has no `episode_digest`, and its events have `provenance` = `attested`;
+- where the decision has a `replaces_hash`, the statement with the digest has `correction` = `true`, and the decision it replaces
+  is about the same `episode_id`.
+
+`sequence` and `issued_at` are the source's own count and clock. The whole statement's `sequence` has to be higher than that of
+every whole statement by the same source about the same `episode_id` on an earlier decision that held, by this section and by the one before ("Its events"): an older figure does not
+replace a newer one. A gap in the count is a question to ask the source, not a fault.
+
+One that does not hold is a violation. A decision without any is one only after a signed `floor_policy` row with `floor` = `source`
+and `level` = `enforced`, until one with another level.
+
+**It shows that the named source signed exactly this case. It does not show that the case is true**, and it says nothing about
+what Sentinel then found, which is the writer's own statement.
 
 ## 7. What no hash covers
 

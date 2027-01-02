@@ -16,20 +16,28 @@ One of five answers for a row:
 * ``UNKNOWN_KEY``: signed by a key that is not held here, while others are, or
   by a retired one after the current key began. It may be real, from before a
   key change nobody listed. It may be made up.
-* ``NOT_OURS``: no writer of this ledger leaves such a row.
+* ``NOT_OURS``: no writer of this ledger leaves such a row. So is a decision
+  that is not followed by the events it seals, as it seals them, an event of
+  such a decision or of none (governance/event_coverage.py), and a decision
+  whose source did not sign the case it rests on, where one should have
+  (governance/source_statement.py).
 
 What to do with the middle three is the reader's choice, because the safe side
 differs: an old revocation should still revoke, and nothing should be closed for
 good on a row that was not checked.
 
 It says nothing about a row written by a holder of the signing key: that one is
-COUNTED.
+COUNTED, unless it is a decision on a case no source signed, on a ledger where a
+person required that.
 """
+from array import array
+from bisect import bisect_left
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 import readable_json
 from canonical_fields import (ATTESTATION_POLICY_RECORD_KIND, BINDING_ATTESTATION_RECORD_KIND,
-                              DECISION_ATTESTATION_RECORD_KIND, EVIDENCE_ATTESTATION_RECORD_KIND)
+                              DECISION_ATTESTATION_RECORD_KIND, EVIDENCE_ATTESTATION_RECORD_KIND,
+                              FLOOR_POLICY_RECORD_KIND, RECORDED_EVENT_DIGESTS_KEY, RECORDED_EVENTS_KEY)
 from twin_custody import (SHIPPED_COLUMNS, nameless_row, outdated_signature, recompute_current_hash,
                           signet_row_key, unsigned_binding, unsigned_decision, unsigned_evidence,
                           verify_row_attestation)
@@ -38,6 +46,9 @@ from .authorized_by_attestation import (SIGNATURE_FIELD, STATUS_ABSENT, STATUS_I
                                         STATUS_RETIRED_KEY, STATUS_UNATTESTED, STATUS_UNKNOWN_KEY,
                                         STATUS_UNVERIFIABLE, KeySet, attestation_keyset, covers_content,
                                         key_fingerprint)
+from .event_coverage import events_fault
+from .floor_policy import LEVEL_ENFORCED, SOURCE_FLOOR, policy_of_row
+from .source_statement import FALSE, SOURCED, UNSOURCED, check as check_sources, out_of_order, whole_case
 
 COUNTED = "counted"
 RETIRED = "retired"
@@ -100,7 +111,8 @@ class RowJudge:
         """`told` hears of each row once, when it is first judged."""
         self.keys, self.told = keys, told
         self._held: Dict[Tuple[Any, int], bool] = {}
-        self._standing: Tuple[Any, Dict[int, Verdict]] = (None, {})
+        self._standing: Tuple[Any, Dict[int, Tuple[Any, Verdict]]] = (None, {})
+        self._stretch: Optional[Tuple[array, bytes]] = None
 
     def first(self, cursor: Any, where: str, value: Any, what: Any,
               holds: Optional[Callable[[Dict[str, Any]], bool]]) -> Optional[int]:
@@ -154,9 +166,137 @@ class RowJudge:
                 if found is not None), default=None)
         return current_from
 
+    def _source_policies(self, cursor: Any) -> List[Tuple[int, bool]]:
+        """[(row id, enforced)] of the floor_policy rows about the source floor
+        that may be believed, oldest first. One signed by a key not held here
+        can raise the floor and never lower it."""
+        rows = whole_rows(cursor, "record_kind = %s AND data->>'floor' = %s", (FLOOR_POLICY_RECORD_KIND, SOURCE_FLOOR))
+        if not rows:
+            return []
+        verdicts, found = self.judge(cursor, rows), []
+        for row in rows:
+            policy, answer = policy_of_row(row), verdicts[row["id"]][0]
+            raises = policy is not None and policy[1] == LEVEL_ENFORCED
+            if policy is not None and answer != NOT_OURS and (raises or answer != UNKNOWN_KEY):
+                found.append((row["id"], raises))
+        return found
+
+    def source_required(self, cursor: Any) -> bool:
+        """Whether a decision written now has to rest on a case its source signed."""
+        policies = self._source_policies(cursor)
+        return bool(policies) and policies[-1][1]
+
+    def _sourced(self, cursor: Any, row: Dict[str, Any], policies: List[Tuple[int, bool]]) -> Verdict:
+        """COUNTED, or why this decision is not to be acted on for want of its source."""
+        fault, events = self._events_of(cursor, row)
+        if fault:
+            return NOT_OURS, fault
+        answer, why = check_sources(row, [event["input_data"] for event in events], self.keys.signet)
+        if answer == SOURCED:
+            said = whole_case(row)
+            late = out_of_order(said, self.last_statement(cursor, said, row["id"]))
+            answer, why = (FALSE, late) if late else (answer, why)
+        if answer == SOURCED and row.get("replaces_hash"):
+            cursor.execute("SELECT count(*) AS n FROM ledger_entries WHERE current_hash = %s "
+                           "AND record_kind = 'governance_decision' AND input_data->>'episode_id' = %s AND id < %s",
+                           (row["replaces_hash"], row["input_data"]["episode_id"], row["id"]))
+            found = cursor.fetchone()
+            if not (found["n"] if isinstance(found, dict) else found[0]):
+                answer, why = FALSE, "it replaces no earlier decision of this ledger about the same episode"
+        required = next((on for since, on in reversed(policies) if since < row["id"]), False)
+        if answer == FALSE or (answer == UNSOURCED and required):
+            return NOT_OURS, why
+        if answer in (SOURCED, UNSOURCED):
+            return COUNTED, None
+        return (UNCHECKED if self.keys.is_empty() else UNKNOWN_KEY), why
+
+    def last_statement(self, cursor: Any, said: Dict[str, Any], before: Optional[int] = None) -> Optional[int]:
+        """The number of the last statement the same source made about the same whole case, on a decision that counts."""
+        rows = whole_rows(cursor, "record_kind = 'governance_decision' AND input_data->>'episode_id' = %s "
+                                  "AND (%s IS NULL OR id < %s)", (said["episode_id"], before, before))
+        rows = [(row, other["sequence"]) for row in rows for other in [whole_case(row)]
+                if other and other["source"] == said["source"]]
+        verdicts = self.judge(cursor, [row for row, _ in rows]) if rows else {}
+        return max((number for row, number in rows if verdicts[row["id"]][0] == COUNTED), default=None)
+
+    def _events_of(self, cursor: Any, row: Dict[str, Any]) -> Tuple[Optional[str], List[Dict[str, Any]]]:
+        """(why the rows after this decision are not the events it seals, or None; those rows)."""
+        output = row.get("decision_output")
+        output = output if isinstance(output, dict) else {}
+        ids, events = output.get(RECORDED_EVENTS_KEY), []
+        many = max(len(ids) if isinstance(ids, list) else 0, 1)
+        for event in whole_rows(cursor, "id > %s", (row["id"], many), "ORDER BY id LIMIT %s"):
+            if event["record_kind"] != "observed_event":
+                break
+            events.append(event)
+        since = self._sealed_since(cursor)
+        return events_fault(row, events, since is not None and since < row["id"]), events
+
+    def _sealed_since(self, cursor: Any) -> Optional[int]:
+        """The first decision that seals what its events say."""
+        return self.first(cursor, f"record_kind = 'governance_decision' AND jsonb_typeof(decision_output->"
+                                  f"'{RECORDED_EVENT_DIGESTS_KEY}') <> 'null' AND id > %s", 0, "digests", None)
+
+    def _event(self, cursor: Any, row: Dict[str, Any]) -> Optional[Verdict]:
+        """What to think of an event row, which no signature covers: what its decision is worth, once decisions seal
+        their events. None before that."""
+        since = self._sealed_since(cursor)
+        if since is None or since > row["id"]:
+            return None
+        before = whole_rows(cursor, "record_kind IS DISTINCT FROM 'observed_event' AND id < %s", (row["id"],),
+                            "ORDER BY id DESC LIMIT 1")
+        fault, events = self._events_of(cursor, before[0]) if before \
+            and before[0]["record_kind"] == "governance_decision" else (None, [])
+        if any(event["id"] == row["id"] for event in events):
+            if fault:
+                return NOT_OURS, f"its decision, row {before[0]['id']}: {fault}"
+            answer, why = self.judge(cursor, before)[before[0]["id"]]
+            return answer, why and f"its decision, row {before[0]['id']}: {why}"
+        return NOT_OURS, "an observed event that no decision sealed"
+
+    def _leads_to(self, cursor: Any, cuts: List[Tuple[int, str]]) -> Tuple[array, bytes]:
+        """(ids, hashes) of the rows that lead, link by link and each with the hash of its content, to the last row a
+        key was cut at; empty when a cut row is not there. Read once: a row written again since has another hash."""
+        ids, hashes, before, due, after = array("q"), bytearray(), None, dict(cuts), 0
+        end = max(due)
+        while True:
+            page = whole_rows(cursor, "id > %s AND id <= %s", (after, end), "ORDER BY id LIMIT 500")
+            for row in page:
+                try:
+                    own, now = recompute_current_hash(row), bytes.fromhex(row["current_hash"])
+                except Exception:    # a row of any shape
+                    own, now = None, b""
+                if own != row["current_hash"] or row["previous_hash"] != before:
+                    del ids[:], hashes[:]
+                if own == row["current_hash"] and len(now) == 32:
+                    ids.append(row["id"])
+                    hashes += now
+                before = row["current_hash"]
+                if due.pop(row["id"], before) != before:
+                    return array("q"), b""
+            if len(page) < 500:
+                return (array("q"), b"") if due or not ids or ids[-1] != end else (ids, bytes(hashes))
+            after = page[-1]["id"]
+
+    def _misplaced(self, cursor: Any, row: Dict[str, Any]) -> Optional[str]:
+        """Why a row may not be believed on a chain where a key was revoked from some row on, or None. Up to that
+        row a thief's signature looks like an honest one, so the row has to be in the chain that leads there."""
+        cuts = [] if self.keys.signet is None else list(self.keys.signet.held_until.values())
+        if row["id"] > max((at for at, _ in cuts), default=0):
+            return None
+        if self._stretch is None:
+            self._stretch = self._leads_to(cursor, cuts)
+        ids, hashes = self._stretch
+        at = bisect_left(ids, row["id"])
+        if at < len(ids) and ids[at] == row["id"] and hashes[32 * at:32 * at + 32].hex() == row.get("current_hash"):
+            return None
+        return "it is not a link of the chain a SIGNET key was revoked on"
+
     def judge(self, cursor: Any, rows: Iterable[Any]) -> Dict[int, Verdict]:
-        """{row id: (answer, why)}. `rows` are whole rows, or the ids of rows
-        to read only when they were not judged before."""
+        """{row id: (answer, why)}. `rows` are whole rows, or the ids of rows.
+        An answer given before is given again for the same content only: the
+        owner of the database may have written the row anew since. One that was
+        not believed needs no second look at its content."""
         firsts, current_from = self.signet_firsts(cursor), self._current_from(cursor)
         check = self._checker(firsts)
         # The first marker of each kind that may be believed. The policy marker is
@@ -168,22 +308,41 @@ class RowJudge:
         basis = (firsts, current_from, began)
         if self._standing[0] != basis:
             self._standing = (basis, {})
-        known = self._standing[1]
+        known, policies = self._standing[1], None
         given = {row["id"] if isinstance(row, dict) else row: row for row in rows}
-        new = [row for row_id, row in given.items() if row_id not in known]
+
+        def same(row_id, row):
+            was, (answer, _) = known.get(row_id, (None, (None, None)))
+            if answer in (NOT_OURS, UNKNOWN_KEY):
+                return not isinstance(row, dict) or row.get("current_hash") == was
+            if answer is None or not isinstance(row, dict):
+                return False
+            try:
+                return row.get("current_hash") == was == recompute_current_hash(row)
+            except Exception:    # a row of any shape
+                return False
+        new = [row for row_id, row in given.items() if not same(row_id, row)]
         unread = [row for row in new if not isinstance(row, dict)]
         pages = [[row for row in new if isinstance(row, dict)]]
         pages += [unread[start:start + 500] for start in range(0, len(unread), 500)]
         for page in pages:
             if page and not isinstance(page[0], dict):
-                page = whole_rows(cursor, "id = ANY(%s)", (page,))
+                page = [row for row in whole_rows(cursor, "id = ANY(%s)", (page,)) if not same(row["id"], row)]
             for row in page:
                 answer, why = _judge(cursor, row, began, check)
                 if answer == RETIRED and row["id"] > (current_from or row["id"]):
                     answer, why = UNKNOWN_KEY, f"{why}; the current key has signed since row {current_from}"
-                known[row["id"]] = answer, why
-                self.told(row, *known[row["id"]])
-        return {row_id: known[row_id] for row_id in given}
+                if row["record_kind"] == "governance_decision" and answer in (COUNTED, RETIRED, UNCHECKED):
+                    policies = self._source_policies(cursor) if policies is None else policies
+                    sourced = self._sourced(cursor, row, policies)
+                    answer, why = (answer, why) if sourced[0] == COUNTED else sourced
+                elif row["record_kind"] == "observed_event" and answer == COUNTED:
+                    answer, why = self._event(cursor, row) or (answer, why)
+                misplaced = self._misplaced(cursor, row) if answer in (COUNTED, RETIRED) else None
+                verdict = (NOT_OURS, misplaced) if misplaced else (answer, why)
+                known[row["id"]] = (row.get("current_hash"), verdict)
+                self.told(row, *verdict)
+        return {row_id: known[row_id][1] for row_id in given}
 
 
 def judge_over(ledger_conn: Any, rows: List[Dict[str, Any]]) -> Dict[int, Verdict]:

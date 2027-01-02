@@ -13,7 +13,12 @@ connection, and prints exactly one of
     UNATTESTED    an accountable claim without a signature after enforcement
                   began, a decision with no service name or signature after
                   a decision_attestation row, a row naming no one of a
-                  kind that always does, or a key that is not trusted
+                  kind that always does, a key that is not trusted, or a case
+                  its source did not sign
+    UNSCREENED, UNEVIDENCED, DOWNGRADED
+                  a decision below a floor a person had enforced: no regulatory
+                  lens, no observed event, or a weaker reasoning mode than its
+                  node was held to
 
 followed, for a failure, by the first failing row id and the reason. Exit code
 zero only on VERIFIED. A VERIFIED chain holding decisions written before
@@ -64,12 +69,18 @@ if _KERNEL not in sys.path:
 
 import twin_custody as tc  # noqa: E402
 from governance import authorized_by_attestation as att  # noqa: E402
+from governance.evidence_floor import UNEVIDENCED  # noqa: E402
+from governance.lens_floor import UNSCREENED  # noqa: E402
 from governance.signet_attestation import ENV_REGISTRY, ENV_ROOT_KEY  # noqa: E402
+from governance.strictness_floor import DOWNGRADED  # noqa: E402
+from witness_checks import floor_findings  # noqa: E402
 
 EXPORT_FORMAT = "sentinel_os.ledger_export.v1"
 UNKEYED_TAIL = "rows_after_last_anchor_unkeyed"
 VERDICTS = ("VERIFIED", tc.VIOLATION_TAMPERED, tc.VIOLATION_TRANSPLANTED,
-            tc.VIOLATION_SEED_FORGED, tc.VIOLATION_TRUNCATED, tc.VIOLATION_UNATTESTED)
+            tc.VIOLATION_SEED_FORGED, tc.VIOLATION_TRUNCATED, tc.VIOLATION_UNATTESTED,
+            UNSCREENED, UNEVIDENCED, DOWNGRADED)
+FLOOR_WORDS = {"lens": UNSCREENED, "evidence": UNEVIDENCED, "strictness": DOWNGRADED}
 
 
 def _once_each(pairs: List[Any]) -> Dict[str, Any]:
@@ -113,10 +124,18 @@ def trusted_keys(key_file: str | None, fingerprints: List[str]) -> att.KeySet:
                       signet=env.signet)
 
 
+def below_floor(rows: List[Dict[str, Any]]):
+    """(row_id, verdict, reason) of the first decision below a floor enforced
+    before it, or None. For rows that verify: a false one sets no floor."""
+    found = [(row_id, FLOOR_WORDS[name], f"{detail}; the {name} floor has been enforced since row {since}")
+             for name, findings in floor_findings(rows).items() for row_id, detail, since in findings["enforced"]]
+    return min(found, key=lambda f: f[0], default=None)
+
+
 def verify(rows: List[Dict[str, Any]], anchor: Dict[str, Any], keys: att.KeySet):
     """(verdict, row_id, reason, note). note is a second finding worth
     printing beside the verdict (the anchor, when a row failed first)."""
-    failing = tc.verify_rows(rows, keys)
+    failing = tc.verify_rows(rows, keys, whole=True) or below_floor(rows)
     anchored = tc.check_head_anchor(rows, anchor, keys, tc.signet_switch_row(rows, keys))
     if failing is not None:
         row_id, kind, detail = failing

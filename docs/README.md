@@ -43,7 +43,7 @@ Each of these describes the tree on its own date. Read them for how and why some
 | [history-scrub-record-v2.md](history-scrub-record-v2.md) | The 2026-10-21 history rewrite and what it changed |
 | `../sentinel_os/PHASE2_MIGRATION_NOTES.md` | Phase 2 database migration notes |
 | `../sentinel_os/*_report_v1.md`, `twin_failure_taxonomy_v1.md`, `twin_w_reconciliation_v1.md` | July 18, 2026 verification reports for the twin and the rate limiter. Each carries a banner. |
-| [assurance/](assurance/PRODUCTION_READINESS.md) | The trust review of January 1, 2027: [readiness and scores](assurance/PRODUCTION_READINESS.md), [threat model](assurance/THREAT_MODEL.md), [findings](assurance/ADVERSARIAL_FINDINGS.md), [changes](assurance/IMPLEMENTATION_RECORD.md), [validation and test report](assurance/INDEPENDENT_VALIDATION.md), [baseline](assurance/BASELINE_ASSESSMENT.md) |
+| [assurance/](assurance/PRODUCTION_READINESS.md) | The trust review of January 1, 2027: [readiness and scores](assurance/PRODUCTION_READINESS.md), [threat model](assurance/THREAT_MODEL.md), [findings](assurance/ADVERSARIAL_FINDINGS.md), [changes](assurance/IMPLEMENTATION_RECORD.md), [validation and test report](assurance/INDEPENDENT_VALIDATION.md), [baseline](assurance/BASELINE_ASSESSMENT.md). Since January 2: [who a case comes from](assurance/EVIDENCE_TRUST_REPORT.md), with the newest results and scores |
 | [`delivery-records/`](delivery-records/) (the `APPLY_*.md` files) | Delivery records, one per agent-run feature (for example attestation, conservation boundary, operator secret, registration pinning, twin read token, verdict receipts), written under the rules in [`../CLAUDE.md`](../CLAUDE.md). They say what a run changed on its date. |
 
 ## Not documentation

@@ -362,3 +362,19 @@ jobs:
           # then starts with the restricted account only, and the attacks run
           # from inside its container with everything it holds.
           sentinel_os/scripts/check_compose_boundary.sh
+
+  drills:
+    # Each on its own runner, with the shipped compose files and real
+    # containers. separate_signer: root on the writer machine is the attacker;
+    # both "machines" are container sets on one runner, so it shows what crosses
+    # the wire, not that two real machines have two administrators.
+    # recovery_drills: key change, theft, outage, backup, loss and restore.
+    strategy:
+      fail-fast: false
+      matrix:
+        drill: [separate_signer, recovery_drills]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: sentinel_os/scripts/check_${{ matrix.drill }}.sh

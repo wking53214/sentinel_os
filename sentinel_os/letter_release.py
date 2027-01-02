@@ -105,7 +105,7 @@ def check_letter(ledger: Any, episode: Any, letter: str) -> CheckedLetter:
         raise LetterRefused(NO_DECISION, "nothing is recorded for this episode")
     row, signature = found
     if signature != STATUS_OK:
-        raise LetterRefused(NOT_VERIFIED, f"the decision row's signature is {signature!r}")
+        raise LetterRefused(NOT_VERIFIED, f"the decision row is not one to act on: its signature is {signature!r}")
     output = row["decision_output"] or {}
     if output.get("approved") is not True:
         raise LetterRefused(WITHHELD, "the recorded decision was withheld, so there is nothing to announce")

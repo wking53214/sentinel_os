@@ -41,7 +41,9 @@ LEVELS: Tuple[str, ...] = (LEVEL_ENFORCED, LEVEL_REPORT)
 LENS_FLOOR = "lens"
 EVIDENCE_FLOOR = "evidence"
 STRICTNESS_FLOOR = "strictness"
-KNOWN_FLOORS: Tuple[str, ...] = (LENS_FLOOR, EVIDENCE_FLOOR, STRICTNESS_FLOOR)
+# Every decision rests on a case its source signed (governance/source_statement.py).
+SOURCE_FLOOR = "source"
+KNOWN_FLOORS: Tuple[str, ...] = (LENS_FLOOR, EVIDENCE_FLOOR, STRICTNESS_FLOOR, SOURCE_FLOOR)
 
 
 def policy_of_row(row: Mapping[str, Any]) -> Optional[Tuple[str, str]]:

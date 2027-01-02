@@ -1,0 +1,33 @@
+# The signer machine's door. An account let in here is handed to SIGNET's socket
+# and can do nothing else: no shell, no command, no file, no other port or host.
+# SIGNET then sees that account's number, as it would on one machine, and
+# signs only what its config allows that number.
+Port 2222
+AddressFamily inet
+HostKey /etc/signet-gate/host_ed25519
+PidFile none
+AllowUsers ledger-worker ledger-people
+AuthorizedKeysFile /etc/signet-gate/accounts/%u
+AuthenticationMethods publickey
+PubkeyAuthentication yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+UsePAM no
+StrictModes yes
+
+# Whatever is asked for, this runs, as the account that knocked. No forwarding
+# of any kind: SSH cannot allow a socket here and refuse every port behind it.
+ForceCommand exec /usr/bin/socat -t 10 STDIO UNIX-CONNECT:/run/signet/signet.sock
+DisableForwarding yes
+PermitTTY no
+PermitUserRC no
+PermitUserEnvironment no
+MaxSessions 16
+
+LoginGraceTime 10
+MaxAuthTries 2
+MaxStartups 5:50:20
+ClientAliveInterval 10
+ClientAliveCountMax 2
+LogLevel VERBOSE

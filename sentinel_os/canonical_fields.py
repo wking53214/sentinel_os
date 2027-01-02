@@ -36,6 +36,8 @@ json.dumps(sort_keys=True, default=str); the twin's _ledger_dumps mirrors that
 exactly. canonical_json's compact separators are a DIFFERENT serialization for
 the envelope layer and are deliberately not touched.
 """
+import hashlib
+import json
 from typing import Any, Dict, Optional
 
 from cns.gate import GateOutcome, GatePosition
@@ -307,6 +309,13 @@ def observed_event_canonical(event_body: Dict[str, Any],
     return canonical
 
 
+def observed_event_digest(event_body: Dict[str, Any]) -> str:
+    """SHA-256 of what one event says, wherever it stands on a chain: the
+    fields of its row's canonical form, without the link to the row before."""
+    body = {key: event_body.get(key) for key in OBSERVED_EVENT_CANONICAL_FIELDS}
+    return hashlib.sha256(json.dumps(body, sort_keys=True, default=str).encode()).hexdigest()
+
+
 # ---------------------------------------------------------------------------
 # attestation_policy rows: the chain-native marker that authorized_by
 # attestation is enforced from this row forward (TACK Layer 5, step 2.5).
@@ -418,6 +427,15 @@ SUBMISSION_JOB_ID_KEY = "submission_job_id"
 #: decision's signature covers it, so it says which event rows are genuine
 #: (governance/event_coverage.py).
 RECORDED_EVENTS_KEY = "recorded_events"
+#: The digest of each of those rows' events, in the same order
+#: (observed_event_digest). Under the decision's signature it says what each
+#: event was, where the ids alone only say which ones there were.
+RECORDED_EVENT_DIGESTS_KEY = "recorded_event_digests"
+#: What the systems a case came from signed about it
+#: (governance/source_statement.py), and when the ledger got them, by its own
+#: clock in milliseconds. Stamped by the ledger, never taken from a caller.
+SOURCE_STATEMENTS_KEY = "source_statements"
+SOURCE_RECEIVED_AT_KEY = "source_received_at"
 DECISION_READING_GATE = "cns_gate"
 
 

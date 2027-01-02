@@ -1,0 +1,27 @@
+# The writer machine, when SIGNET is on another. Laid over docker-compose.yml:
+#
+#   docker compose -f docker-compose.yml -f deploy/separate-signer/writer.yml up -d
+#
+# In place of the signer, `signet` is now the link to it. There is no SIGNET
+# key, config, log or root key on this machine, and no command here makes one.
+services:
+  signet:
+    build: !override {context: ./deploy/separate-signer}
+    container_name: sentinel-signet-link
+    command: !override ["bash", "/opt/separate-signer/link.sh"]
+    network_mode: !reset null
+    environment:
+      SIGNER_HOST: ${SIGNER_HOST:?the signer machine's name or address}
+      SIGNER_PORT: ${SIGNER_PORT:-2222}
+      SIGNER_HOST_KEY: ${SIGNER_HOST_KEY:?the key the signer machine's gate printed}
+      SIGNER_ACCOUNT: ledger-worker
+    volumes: !override
+      - signet_link:/var/lib/signet-link
+      - signet_socket:/run/signet
+
+  signet-setup:
+    entrypoint: !override ["sh", "-c", "echo 'SIGNET is set up on the signer machine, not here' >&2; exit 2"]
+    volumes: !override []
+
+volumes:
+  signet_link:

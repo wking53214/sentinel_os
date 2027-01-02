@@ -1,5 +1,8 @@
 # Implementation record, January 1, 2027
 
+Of the trust review. What the evidence-trust campaign changed is in
+[`APPLY_evidence_trust.md`](../delivery-records/APPLY_evidence_trust.md).
+
 What was changed, against which attack, and how it is shown. The numbers are those of `ADVERSARIAL_FINDINGS.md`. Upgrade,
 rollback and edited tests are in
 [`APPLY_trust_review.md`](../delivery-records/APPLY_trust_review.md).
